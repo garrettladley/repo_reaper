@@ -115,6 +115,10 @@ diff --git a/new b/new
         self.assertAlmostEqual(summary['recall'], 2 / 3)
         self.assertAlmostEqual(summary['ndcg_delta'], 2 / 3)
         self.assertEqual(summary['repo_mean']['recall'], 0.5)
+        self.assertEqual(summary['repo_mean']['recall_delta'], 0.5)
+        self.assertEqual(summary['repo_mean']['map_delta_ci95'], [0, 1])
+        self.assertEqual(summary['repo_mean']['wins'], 1)
+        self.assertEqual(summary['wins'], 2)
         self.assertEqual(summary['f1_delta_ci95'], [0, 1])
         rows['one']['binary'] = 'other'
         with self.assertRaises(ValueError):

@@ -39,8 +39,33 @@ The development split contains 83 balanced and 332 additional issues.
 The test split contains 182 balanced and 203 additional issues. No repository
 crosses splits. Treat the additional issues from development repositories
 as a within-repository check, even if their texts were never used for tuning.
-Report repository means alongside task means. One development repository
-alone supplies 231 issues in the full set.
+Use `repo_mean` for comparisons across projects and report task means alongside
+it. One development repository alone supplies 231 issues in the full set.
+The outer fields give each task equal weight and count task wins and losses.
+Inside `repo_mean` the unit is one repository, including paired changes,
+bootstrap confidence intervals and recall wins and losses.
+
+### Compare fresh searches across repositories
+
+Use a direct run on prepared trees. The timing panel selects the upper median
+tree by bytes per repository, breaking ties by task ID. Selection ignores both
+rankings and elapsed time. The default query uses the full issue. Also run
+`--query literals` to exercise the short synthetic searches.
+
+```sh
+RAYON_NUM_THREADS=1 python3 benchmarks/measure_repos.py target/dev.jsonl \
+  --baseline target/before/rr --binary target/release/rr --runs 7 > target/timings.json
+```
+
+Each program gets a discarded warm-up. Alternate launch order within a
+repository and reverse the initial order on successive repositories. Time
+each fresh process through exit, with warm filesystem caches and no saved
+index. Check byte-identical output on the warm-up. For a deliberate change
+to ranking or display, pass `--allow-output-change` and compare retrieval
+separately. The report keeps every sample, the hashes of both programs and
+outputs, and the geometric mean of candidate over baseline median ratios.
+Values below one indicate a reduction. Look at the worst ratio and individual
+project results alongside the mean for wall time, CPU time and peak RSS.
 
 For example, after preparing the balanced sample, use a saved reference
 binary to compare the file rankings on the rest of the development set.

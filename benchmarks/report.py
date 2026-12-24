@@ -38,6 +38,13 @@ def means(values):
     return {key: statistics.mean(v[key] for v in values) for key in values[0]}
 
 
+def repo_scores(rows, values):
+    groups = defaultdict(list)
+    for ident, scores in values.items():
+        groups[rows[ident]['repo']].append(scores)
+    return {repo: means(group) for repo, group in groups.items()}
+
+
 def paired(rows, current, previous, key):
     deltas = defaultdict(list)
     wins = losses = 0
@@ -190,13 +197,13 @@ def summarize(rows, baseline=None, k=10, *, compare_probes=False, compare_alloca
         if 'given_probes' in summary:
             summary['given_probes'][query] = means([score for ident, score in current.items() if ident in active])
         aggregate = means(list(current.values()))
-        by_repo = defaultdict(list)
-        for ident, score in current.items():
-            by_repo[rows[ident]['repo']].append(score)
-        aggregate['repo_mean'] = means([means(scores) for scores in by_repo.values()])
+        by_repo = repo_scores(rows, current)
+        aggregate['repo_mean'] = means(list(by_repo.values()))
         if baseline is not None:
             previous = {ident: values(row) for ident, row in baseline.items()}
             aggregate.update(paired_files(rows, current, previous))
+            units = {repo: {'repo': repo} for repo in by_repo}
+            aggregate['repo_mean'].update(paired_files(units, by_repo, repo_scores(rows, previous)))
         summary[query] = aggregate
     if 'agent' in summary:
         if compare_probes:

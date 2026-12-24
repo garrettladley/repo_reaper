@@ -8,21 +8,21 @@ import sys
 import time
 
 
-def run(command, input_fd=None, first_byte=False):
+def run(command, input_fd=None, first_byte=False, *, env=None):
     if first_byte:
         read, write = os.pipe()
         with os.fdopen(read, 'rb') as reader, os.fdopen(write, 'wb') as writer:
-            return _run(command, input_fd, reader, writer)
-    return _run(command, input_fd, None, None)
+            return _run(command, input_fd, reader, writer, env)
+    return _run(command, input_fd, None, None, env)
 
 
-def _run(command, input_fd, reader, writer):
+def _run(command, input_fd, reader, writer, env):
     actions = ([(os.POSIX_SPAWN_DUP2, writer.fileno(), 1)] if writer is not None else
                [(os.POSIX_SPAWN_OPEN, 1, os.devnull, os.O_WRONLY, 0)])
     if input_fd is not None:
         actions.append((os.POSIX_SPAWN_DUP2, input_fd, 0))
     start = time.perf_counter_ns()
-    pid = os.posix_spawnp(command[0], command, os.environ, file_actions=actions)
+    pid = os.posix_spawnp(command[0], command, os.environ if env is None else env, file_actions=actions)
     first_ms = None
     if writer is not None:
         writer.close()
@@ -43,7 +43,7 @@ def _run(command, input_fd, reader, writer):
     return sample
 
 
-def interleave(commands, runs, input_fd=None, first_byte=False):
+def interleave(commands, runs, input_fd=None, first_byte=False, *, env=None):
     """Collect independent process samples after the caller's discarded warm-up."""
     if runs < 1:
         raise ValueError('expected a positive run count')
@@ -52,7 +52,7 @@ def interleave(commands, runs, input_fd=None, first_byte=False):
         for j in range(len(commands))[::1 if i % 2 == 0 else -1]:
             if input_fd is not None:
                 os.lseek(input_fd, 0, os.SEEK_SET)
-            results[j].append(run(commands[j], input_fd, first_byte))
+            results[j].append(run(commands[j], input_fd, first_byte, env=env))
     return [dict(samples=rows, median={key: statistics.median(row[key] for row in rows)
                                        for key in rows[0]}) for rows in results]
 

@@ -8,6 +8,35 @@ from unittest.mock import patch
 import latency
 import measure
 import measure_cache
+import measure_repos
+
+
+class RepositoryTest(unittest.TestCase):
+    def test_representatives_ignore_ranks_and_use_deterministic_ties(self):
+        rows = [dict(repo=repo, id=ident, bytes=size, score=i)
+                for i, (repo, ident, size) in enumerate([
+                    ('b', 'm', 5), ('a', 'c', 100), ('a', 'y', 10),
+                    ('a', 'a', 10), ('b', 'z', 4),
+                ])]
+        for order in (rows, reversed(rows)):
+            self.assertEqual([r['id'] for r in measure_repos.representatives(order)], ['y', 'm'])
+
+    def test_ratios_give_each_repository_one_vote(self):
+        def value(n):
+            return dict(median=dict(ms=n, cpu_ms=n, rss_mib=n))
+        samples = [dict(repo='a', baseline=value(900), candidate=value(300)),
+                   dict(repo='b', baseline=value(1), candidate=value(3))]
+        timing = measure_repos.ratios(samples)['ms']
+        self.assertAlmostEqual(timing['candidate_over_baseline'], 1)
+        self.assertEqual((timing['worst_repo'], timing['faster_or_smaller']), ('b', 1))
+        with self.assertRaises(ValueError):
+            measure_repos.ratios(samples + samples)
+
+    def test_measurement_uses_child_environment_without_mutating_parent(self):
+        check = 'import os,sys; sys.exit(os.environ["HOME"] != "isolated")'
+        before = os.environ.get('HOME')
+        measure.interleave([[sys.executable, '-c', check]], 1, env={**os.environ, 'HOME': 'isolated'})
+        self.assertEqual(os.environ.get('HOME'), before)
 
 
 class CacheTest(unittest.TestCase):
