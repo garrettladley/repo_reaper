@@ -1,0 +1,12 @@
+[package]
+name = "repo-reaper-documents"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[lints]
+workspace = true
+
+[dependencies]
+repo-reaper-types.workspace = true
+serde.workspace = true

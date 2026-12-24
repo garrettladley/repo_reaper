@@ -1,0 +1,24 @@
+[package]
+name = "repo-reaper-ranking"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[lints]
+workspace = true
+
+[dependencies]
+repo-reaper-documents.workspace = true
+repo-reaper-index.workspace = true
+repo-reaper-query.workspace = true
+repo-reaper-types.workspace = true
+dashmap.workspace = true
+rayon.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+repo-reaper-index = { workspace = true, features = ["test-support"] }
+repo-reaper-tokenizer.workspace = true
+rust-stemmers.workspace = true
+stop-words.workspace = true
+tempfile.workspace = true

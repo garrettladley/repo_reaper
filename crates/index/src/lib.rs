@@ -1,0 +1,23 @@
+//! Fielded inverted index and its on-disk formats.
+
+pub mod compression;
+pub mod corpus;
+pub mod event_log;
+pub mod inverted_file;
+pub mod inverted_index;
+pub mod reader;
+pub mod skips;
+pub mod snapshot;
+mod weighting;
+
+pub use corpus::{
+    FileSystemIndexCorpus, IndexCorpus, IndexCorpusDocument, IndexCorpusScan, IndexSkipReason,
+    SkippedDocument,
+};
+pub use event_log::IndexEvent;
+pub use inverted_index::{
+    CorpusStats, IndexBuildReport, IndexBuildResult, InvertedIndex, PositionList, TermDocument,
+    TermFrequencySummary,
+};
+pub use reader::{OwnedPostingList, PostingList, RankedIndexReader};
+pub use weighting::idf;

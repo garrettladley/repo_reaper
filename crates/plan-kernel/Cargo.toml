@@ -1,0 +1,9 @@
+[package]
+name = "repo-reaper-plan-kernel"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Pure regex-shape to trigram-plan kernel, verified with Verus"
+
+[lints]
+workspace = true

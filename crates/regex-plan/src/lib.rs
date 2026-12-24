@@ -1,0 +1,191 @@
+//! Trigram candidate plans for regex patterns.
+
+use regex_syntax::hir::{Class, Hir, HirKind, Repetition};
+pub use repo_reaper_plan_kernel::{Plan, Shape, Trigram, plan};
+
+/// Classes up to this size are enumerated, which covers case folding.
+const MAX_CLASS_CHARS: usize = 8;
+/// Copies of a repeated body spelled out before the repetition is summarized.
+const MAX_UNROLLED_COPIES: u32 = 4;
+/// Characters a repetition may spell out, bounding nested repetitions.
+const MAX_UNROLLED_CHARS: usize = 64;
+
+/// Returns a plan satisfied by every document the pattern matches in.
+///
+/// A pattern `regex` would reject matches nothing, but gets [`Plan::All`] so
+/// that the matcher stays responsible for reporting the error.
+pub fn plan_pattern(pattern: &str) -> Plan {
+    match regex_syntax::parse(pattern) {
+        Ok(hir) => plan(&shape(&hir)),
+        Err(_) => Plan::All,
+    }
+}
+
+/// Returns the text of a pattern that matches one fixed string and nothing else.
+pub fn literal_pattern(pattern: &str) -> Option<String> {
+    let hir = regex_syntax::parse(pattern).ok()?;
+    let HirKind::Literal(literal) = hir.kind() else {
+        return None;
+    };
+    std::str::from_utf8(&literal.0).ok().map(str::to_string)
+}
+
+/// Checks a plan against a document directly, without an index.
+pub fn plan_admits(plan: &Plan, content: &str) -> bool {
+    fn admits(plan: &Plan, chars: &[char]) -> bool {
+        match plan {
+            Plan::All => true,
+            Plan::And(trigrams) => trigrams
+                .iter()
+                .all(|trigram| chars.windows(3).any(|window| window == trigram.0)),
+            Plan::Or(plans) => plans.iter().any(|plan| admits(plan, chars)),
+            Plan::AllOf(plans) => plans.iter().all(|plan| admits(plan, chars)),
+        }
+    }
+    admits(plan, &content.chars().collect::<Vec<_>>())
+}
+
+/// Over-approximates the texts a parsed regex can match.
+pub fn shape(hir: &Hir) -> Shape {
+    match hir.kind() {
+        // Look-around restricts where a match can sit, never what it consumes.
+        HirKind::Empty | HirKind::Look(_) => Shape::Literal(Vec::new()),
+        HirKind::Literal(literal) => match std::str::from_utf8(&literal.0) {
+            Ok(text) => Shape::Literal(text.chars().collect()),
+            Err(_) => Shape::Opaque,
+        },
+        HirKind::Class(class) => class_shape(class),
+        HirKind::Repetition(repetition) => repetition_shape(repetition),
+        HirKind::Capture(capture) => shape(&capture.sub),
+        HirKind::Concat(parts) => Shape::Concat(parts.iter().map(shape).collect()),
+        HirKind::Alternation(branches) => Shape::Alternate(branches.iter().map(shape).collect()),
+    }
+}
+
+fn class_shape(class: &Class) -> Shape {
+    // Classes that match nothing are byte classes, even in Unicode mode.
+    let class = match class {
+        Class::Unicode(class) => class.clone(),
+        Class::Bytes(class) => match class.to_unicode_class() {
+            Some(class) => class,
+            None => return Shape::Opaque,
+        },
+    };
+    let count = class.iter().map(|range| range.len()).sum::<usize>();
+    if count > MAX_CLASS_CHARS {
+        return Shape::Opaque;
+    }
+    Shape::Alternate(
+        class
+            .iter()
+            .flat_map(|range| range.start()..=range.end())
+            .map(|char_| Shape::Literal(vec![char_]))
+            .collect(),
+    )
+}
+
+fn repetition_shape(repetition: &Repetition) -> Shape {
+    if repetition.max == Some(0) {
+        return Shape::Literal(Vec::new());
+    }
+
+    let body = shape(&repetition.sub);
+    if repetition.min == 0 {
+        let repeated = if repetition.max == Some(1) {
+            body
+        } else {
+            Shape::AtLeastOnce(Box::new(body))
+        };
+        return Shape::Alternate(vec![Shape::Literal(Vec::new()), repeated]);
+    }
+
+    let affordable = MAX_UNROLLED_CHARS / size(&body);
+    let copies = repetition
+        .min
+        .min(MAX_UNROLLED_COPIES)
+        .min(affordable as u32)
+        .max(1);
+    let mut parts = vec![body; copies as usize];
+    if repetition.max != Some(copies) {
+        // Any extra copies go in the middle, keeping both edges precise.
+        let middle = parts.len() / 2;
+        parts[middle] = Shape::AtLeastOnce(Box::new(parts[middle].clone()));
+    }
+    Shape::Concat(parts)
+}
+
+fn size(shape: &Shape) -> usize {
+    match shape {
+        Shape::Opaque => 1,
+        Shape::Literal(chars) => chars.len().max(1),
+        Shape::Concat(shapes) | Shape::Alternate(shapes) => {
+            1 + shapes.iter().map(size).sum::<usize>()
+        }
+        Shape::AtLeastOnce(body) => 1 + size(body),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use regex::Regex;
+
+    use super::{Plan, Trigram, literal_pattern, plan_admits, plan_pattern};
+
+    fn and(trigrams: &[&str]) -> Plan {
+        Plan::And(
+            trigrams
+                .iter()
+                .map(|trigram| {
+                    let chars = trigram.chars().collect::<Vec<_>>();
+                    Trigram([chars[0], chars[1], chars[2]])
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn plans_admit_text_the_hand_written_scanner_dropped() {
+        for (pattern, text) in [
+            (r"abcd+efg", "abcdddefg"),
+            (r"abcd*efg", "abcefg"),
+            (r"foobar{2}baz", "foobarrbaz"),
+            (r"(?mi)foobar", "FOOBAR"),
+            (r"(?si)foobar", "FooBar"),
+            (r"(?x) foo bar", "foobar"),
+            (r"\x41BCD", "ABCD"),
+            (r"\pLabc", "zabc"),
+        ] {
+            assert!(Regex::new(pattern).unwrap().is_match(text), "{pattern}");
+            assert!(plan_admits(&plan_pattern(pattern), text), "{pattern}");
+        }
+    }
+
+    #[test]
+    fn groups_contribute_trigrams() {
+        assert_eq!(plan_pattern("(foobar)"), and(&["bar", "foo", "oba", "oob"]));
+        assert_eq!(
+            plan_pattern("(AKIA|ABIA)[0-9]{4}"),
+            Plan::Or(vec![and(&["AKI", "KIA"]), and(&["ABI", "BIA"])])
+        );
+    }
+
+    #[test]
+    fn trigrams_span_group_and_quantifier_boundaries() {
+        assert_eq!(plan_pattern("ab(c)de"), and(&["abc", "bcd", "cde"]));
+        assert_eq!(plan_pattern("abc+d"), and(&["abc"]));
+        assert_eq!(plan_pattern("ab{2}c"), and(&["abb", "bbc"]));
+    }
+
+    #[test]
+    fn patterns_that_cannot_match_admit_nothing() {
+        assert_eq!(plan_pattern("[a&&b]"), Plan::Or(Vec::new()));
+    }
+
+    #[test]
+    fn literal_patterns_are_recognized_after_parsing() {
+        assert_eq!(literal_pattern("(?x) foo bar").as_deref(), Some("foobar"));
+        assert_eq!(literal_pattern(r"a\.b").as_deref(), Some("a.b"));
+        assert_eq!(literal_pattern("foo$"), None);
+        assert_eq!(literal_pattern("fo+"), None);
+    }
+}

@@ -8,13 +8,10 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use eval::{EvalOutputFormat, evaluate_training};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
-use repo_reaper_core::{
-    config::Config as ReaperConfig,
-    index::{CorpusStats, InvertedIndex},
-    ranking::RankingAlgo,
-    regex_search::{RegexSearchEngine, RegexSearchMatch},
-    tokenizer::n_gram_transform,
-};
+use repo_reaper_index::{CorpusStats, InvertedIndex};
+use repo_reaper_ranking::RankingAlgo;
+use repo_reaper_regex_search::{RegexSearchEngine, RegexSearchMatch};
+use repo_reaper_tokenizer::{Config as ReaperConfig, n_gram_transform};
 use rust_stemmers::{Algorithm, Stemmer};
 
 mod eval;
@@ -174,7 +171,7 @@ fn live_search_options(args: &Args) -> live_search::LiveSearchOptions {
 
 fn print_directory_stats(directory: &Path, config: &ReaperConfig, respect_gitignore: bool) {
     println!("Indexing files in {}", directory.display());
-    let corpus = repo_reaper_core::index::FileSystemIndexCorpus::new(directory, None::<&Path>)
+    let corpus = repo_reaper_index::FileSystemIndexCorpus::new(directory, None::<&Path>)
         .with_respect_gitignore(respect_gitignore);
     let index =
         InvertedIndex::from_corpus(&corpus, |content: &str| n_gram_transform(content, config))

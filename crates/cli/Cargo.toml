@@ -9,16 +9,23 @@ default-run = "repo-reaper-cli"
 workspace = true
 
 [dependencies]
-repo-reaper-core = { path = "../core", version = "0.1.0" }
-clap = { version = "^4.6", features = ["derive"] }
+repo-reaper-engine.workspace = true
+repo-reaper-evaluation.workspace = true
+repo-reaper-index = { workspace = true, features = ["tree-sitter"] }
+repo-reaper-query.workspace = true
+repo-reaper-ranking.workspace = true
+repo-reaper-regex-search.workspace = true
+repo-reaper-tokenizer.workspace = true
+repo-reaper-types.workspace = true
 anyhow = "^1.0"
+jiff = { version = "1", default-features = false, features = ["std"] }
+clap = { version = "^4.6", features = ["derive"] }
 notify = "^8"
-rayon = "^1.11"
-rust-stemmers = "^1.2"
-stop-words = "^0.10"
-serde = { version = "^1.0", features = ["derive"] }
-serde_json = "^1.0"
-chrono = "^0.4.44"
+rayon.workspace = true
+rust-stemmers.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+stop-words.workspace = true
 
 [dev-dependencies]
-tempfile = "^3"
+tempfile.workspace = true

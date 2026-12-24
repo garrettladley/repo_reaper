@@ -1,0 +1,57 @@
+name: Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verus:
+    name: Verus
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: .tools
+          key: verus-${{ runner.os }}-${{ hashFiles('verification/verus/run.sh') }}
+      - run: verification/verus/run.sh
+      - run: verification/verus/mutants.sh
+
+  aeneas:
+    name: Aeneas
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .tools
+            verification/aeneas/.lake
+          key: aeneas-${{ runner.os }}-${{ hashFiles('verification/aeneas/tools.sh', 'verification/aeneas/lake-manifest.json') }}
+      - run: verification/aeneas/run.sh
+      - run: verification/aeneas/mutants.sh
+
+  fuzz:
+    name: Fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [plan_soundness, plan_structured]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz,just
+      - run: just fuzz ${{ matrix.target }} 120
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: fuzz/artifacts

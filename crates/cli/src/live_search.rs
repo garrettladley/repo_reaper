@@ -9,23 +9,21 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use chrono::Utc;
+use jiff::Timestamp;
 use notify::{
     Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
     event::{ModifyKind, RemoveKind},
 };
-use repo_reaper_core::{
-    config::Config as ReaperConfig,
-    index::{
-        FileSystemIndexCorpus, InvertedIndex, SearchEngine,
-        event_log::{IndexEvent, append_event, clear_events, read_events, replay_events},
-        inverted_file::InvertedFileLayout,
-        snapshot::{load_snapshot, snapshot_path, write_snapshot},
-    },
-    query::{AnalyzedQuery, QueryExpansionConfig},
-    ranking::{RankingAlgo, Score, Scored},
-    tokenizer::n_gram_transform,
+use repo_reaper_engine::SearchEngine;
+use repo_reaper_index::{
+    FileSystemIndexCorpus, InvertedIndex,
+    event_log::{IndexEvent, append_event, clear_events, read_events, replay_events},
+    inverted_file::InvertedFileLayout,
+    snapshot::{load_snapshot, snapshot_path, write_snapshot},
 };
+use repo_reaper_query::{AnalyzedQuery, QueryExpansionConfig};
+use repo_reaper_ranking::{RankingAlgo, Score, Scored};
+use repo_reaper_tokenizer::{Config as ReaperConfig, n_gram_transform};
 
 pub(crate) struct LiveSearchOptions {
     pub(crate) top_n: usize,
@@ -226,14 +224,14 @@ fn prepare_ranked_search(
 
 fn build_transformer(
     config: Arc<ReaperConfig>,
-) -> Arc<impl Fn(&str) -> HashMap<repo_reaper_core::index::Term, u32> + Send + Sync + 'static> {
+) -> Arc<impl Fn(&str) -> HashMap<repo_reaper_types::Term, u32> + Send + Sync + 'static> {
     Arc::new(move |content: &str| n_gram_transform(content, &config))
 }
 
 fn build_index(
     directory: &PathBuf,
     config: &ReaperConfig,
-    transformer: &(impl Fn(&str) -> HashMap<repo_reaper_core::index::Term, u32> + Sync),
+    transformer: &(impl Fn(&str) -> HashMap<repo_reaper_types::Term, u32> + Sync),
     fielded: bool,
     respect_gitignore: bool,
 ) -> InvertedIndex {
@@ -270,7 +268,7 @@ fn spawn_watcher(
     path: PathBuf,
     engine: SearchEngine,
     transformer: Arc<
-        impl Fn(&str) -> HashMap<repo_reaper_core::index::Term, u32> + Send + Sync + 'static,
+        impl Fn(&str) -> HashMap<repo_reaper_types::Term, u32> + Send + Sync + 'static,
     >,
     config: Arc<ReaperConfig>,
     fielded: bool,
@@ -542,7 +540,7 @@ impl Style {
 
 fn log_query(
     query: &AnalyzedQuery,
-    ranking: &Option<repo_reaper_core::ranking::Scored>,
+    ranking: &Option<repo_reaper_ranking::Scored>,
     algo: &RankingAlgo,
     top_n: usize,
 ) -> Result<()> {
@@ -563,7 +561,7 @@ fn log_query(
     query_log.insert("ranking_algo".to_string(), format!("{algo:?}"));
     query_log.insert(
         "timestamp".to_string(),
-        Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        Timestamp::now().strftime("%Y-%m-%d %H:%M:%S").to_string(),
     );
 
     let query_log = serde_json::to_string(&query_log).context("failed to serialize query log")?;

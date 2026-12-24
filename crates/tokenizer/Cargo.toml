@@ -1,0 +1,16 @@
+[package]
+name = "repo-reaper-tokenizer"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[lints]
+workspace = true
+
+[dependencies]
+repo-reaper-types.workspace = true
+rayon.workspace = true
+rust-stemmers.workspace = true
+
+[dev-dependencies]
+stop-words.workspace = true

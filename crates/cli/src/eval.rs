@@ -7,21 +7,16 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
-use repo_reaper_core::{
-    config::Config as ReaperConfig,
-    evaluation::{
-        Evaluation, EvaluationCorpus, EvaluationData, EvaluationReport, RawEvaluationData, TestSet,
-        dataset::Relevance,
-        metrics::{GroundednessResult, TestQuery, TokenEfficiencyEvaluation},
-    },
-    index::InvertedIndex,
-    query::QueryExpansionConfig,
-    ranking::{
-        RankingAlgo,
-        features::{JsonlFeatureSink, export_evaluation_features_to_sink},
-    },
-    tokenizer::n_gram_transform,
+use repo_reaper_evaluation::{
+    Evaluation, EvaluationCorpus, EvaluationData, EvaluationReport, RawEvaluationData, TestSet,
+    dataset::Relevance,
+    features::{JsonlFeatureSink, export_evaluation_features_to_sink},
+    metrics::{GroundednessResult, TestQuery, TokenEfficiencyEvaluation},
 };
+use repo_reaper_index::InvertedIndex;
+use repo_reaper_query::QueryExpansionConfig;
+use repo_reaper_ranking::RankingAlgo;
+use repo_reaper_tokenizer::{Config as ReaperConfig, n_gram_transform};
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub(crate) enum EvalOutputFormat {
@@ -258,7 +253,7 @@ pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Re
     Ok(())
 }
 
-fn print_pretty_evaluation(evaluation: &repo_reaper_core::evaluation::metrics::EvaluationReport) {
+fn print_pretty_evaluation(evaluation: &repo_reaper_evaluation::metrics::EvaluationReport) {
     println!("{}", evaluation.file_retrieval.aggregate);
     println!("\ngroundedness:");
     println!("{}", evaluation.evidence.groundedness);
@@ -296,16 +291,16 @@ fn read_evaluation_baseline(path: &Path) -> Result<EvaluationReport> {
         .context("failed to parse eval baseline as an evaluation report or legacy aggregate")?;
 
     Ok(EvaluationReport {
-        file_retrieval: repo_reaper_core::evaluation::metrics::FileRetrievalReport {
+        file_retrieval: repo_reaper_evaluation::metrics::FileRetrievalReport {
             aggregate,
             slices: Vec::new(),
             queries: Vec::new(),
         },
-        evidence: repo_reaper_core::evaluation::metrics::EvidenceReport {
-            status: repo_reaper_core::evaluation::metrics::EvidenceReportStatus::NotScored,
+        evidence: repo_reaper_evaluation::metrics::EvidenceReport {
+            status: repo_reaper_evaluation::metrics::EvidenceReportStatus::NotScored,
             queries_with_evidence: 0,
             total_evidence_spans: 0,
-            groundedness: repo_reaper_core::evaluation::metrics::GroundednessEvaluation::default(),
+            groundedness: repo_reaper_evaluation::metrics::GroundednessEvaluation::default(),
             token_efficiency: TokenEfficiencyEvaluation::default(),
         },
     })

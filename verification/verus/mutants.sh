@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Reintroduces planner bugs one at a time and checks that Verus rejects each.
+#
+# Fails if a mutation no longer applies, if a mutant verifies, or if Verus stops
+# for any reason other than a failed proof.
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+kernel=$here/../../crates/plan-kernel/src
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+failures=0
+fail() {
+    echo "FAIL  $1: $2"
+    failures=$((failures + 1))
+}
+
+# mutant NAME FUNCTION BEFORE AFTER
+#
+# Replaces BEFORE, which must occur exactly once in FUNCTION, with AFTER, and
+# expects a failed proof.
+mutant() {
+    local name=$1 function=$2 source=$work/$1/lib.rs output status=0
+    mkdir "$work/$name"
+    cp "$kernel"/*.rs "$work/$name/"
+
+    if ! FUNCTION=$function BEFORE=$3 AFTER=$4 perl -0777 -i -pe '
+        my ($function, $before, $after) = @ENV{qw(FUNCTION BEFORE AFTER)};
+        /^(?:pub )?fn \Q$function\E\(.*?^\}\n/ms or die "no function $function\n";
+        my ($start, $body) = ($-[0], $&);
+        my $count = () = $body =~ /\Q$before\E/g;
+        $count == 1 or die "text to replace occurs $count times in $function\n";
+        my $mutated = $body;
+        $mutated =~ s/\Q$before\E/$after/;
+        $mutated ne $body or die "mutation changes nothing\n";
+        substr($_, $start, length $body) = $mutated;
+    ' "$source"; then
+        fail "$name" "mutation does not apply"
+        return
+    fi
+
+    output=$("$here/run.sh" "$source" 2>&1) || status=$?
+    if [[ $status -eq 0 ]]; then
+        fail "$name" "mutant verifies"
+    elif ! grep -Eq '^verification results:: [0-9]+ verified, [1-9][0-9]* errors' <<<"$output" ||
+        ! grep -Eq '^error: (postcondition not satisfied|invariant not satisfied|precondition not (met|satisfied)|assertion failed|could not prove termination|possible arithmetic)' <<<"$output" ||
+        grep -Eq '^error(\[E[0-9]+\]|: .*resource limit)' <<<"$output"; then
+        fail "$name" "rejected, but not by a failed proof"
+        printf '%s\n' "$output"
+    else
+        echo "ok    $name: $(grep -m1 '^error: ' <<<"$output")"
+    fi
+}
+
+if ! "$here/run.sh"; then
+    echo "the unmodified kernel does not verify" >&2
+    exit 1
+fi
+
+# The original bug: `abcd+efg` planned as if it were `abcdefg`.
+mutant repetition-treated-as-its-body summarize \
+    '            let prefixes = prefixes_of(&summary);' \
+    '            if let Summary::Exact(_) = &summary { return summary; }
+            let prefixes = prefixes_of(&summary);'
+
+mutant every-branch-required any_of \
+    'Plan::Or(plans)' \
+    'Plan::AllOf(plans)'
+
+mutant join-uses-wrong-side concat \
+    'let right_prefixes = prefixes_of(&right);' \
+    'let right_prefixes = prefixes_of(&left);'
+
+mutant unconstrained-branch-ignored any_of \
+    'return Plan::All;' \
+    'let mut plans = plans;
+            plans.remove(i);
+            return Plan::Or(plans);'
+
+# An exact side shorter than an edge: the whole starts with more than that side.
+mutant short-side-extended-past-its-end concat \
+    'suffixes(&join_all(&left_suffixes, r))' \
+    'suffixes(&join_all(r, &left_suffixes))'
+
+mutant excess-edges-truncated capped \
+    '        unknown_edges()' \
+    '        let mut edges = edges;
+        edges.truncate(MAX_STRINGS);
+        edges'
+
+mutant last-branch-skipped alternate \
+    '    let mut plans = Vec::new();' \
+    '    let mut summaries = summaries;
+    if summaries.len() > 1 { summaries.pop(); }
+    let mut plans = Vec::new();'
+
+mutant trigram-window-overruns string_plan \
+    'while i < string.len() - 2 {' \
+    'while i < string.len() - 1 {'
+
+if [[ $failures -gt 0 ]]; then
+    echo "$failures mutant checks failed"
+    exit 1
+fi
+echo "every mutant was rejected"

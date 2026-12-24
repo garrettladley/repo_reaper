@@ -1,6 +1,52 @@
 [workspace]
-members = ["crates/core", "crates/cli"]
+members = [
+    "crates/cli",
+    "crates/code-intelligence",
+    "crates/core",
+    "crates/documents",
+    "crates/engine",
+    "crates/evaluation",
+    "crates/fs-walk",
+    "crates/index",
+    "crates/plan-kernel",
+    "crates/postings-kernel",
+    "crates/query",
+    "crates/ranking",
+    "crates/regex-plan",
+    "crates/regex-search",
+    "crates/tokenizer",
+    "crates/types",
+]
+exclude = ["fuzz"]
 resolver = "3"
+
+[workspace.dependencies]
+repo-reaper-code-intelligence = { path = "crates/code-intelligence", version = "0.1.0", default-features = false }
+repo-reaper-documents = { path = "crates/documents", version = "0.1.0" }
+repo-reaper-engine = { path = "crates/engine", version = "0.1.0" }
+repo-reaper-evaluation = { path = "crates/evaluation", version = "0.1.0" }
+repo-reaper-fs-walk = { path = "crates/fs-walk", version = "0.1.0" }
+repo-reaper-index = { path = "crates/index", version = "0.1.0", default-features = false }
+repo-reaper-postings-kernel = { path = "crates/postings-kernel", version = "0.1.0" }
+repo-reaper-query = { path = "crates/query", version = "0.1.0" }
+repo-reaper-ranking = { path = "crates/ranking", version = "0.1.0" }
+repo-reaper-regex-plan = { path = "crates/regex-plan", version = "0.1.0" }
+repo-reaper-regex-search = { path = "crates/regex-search", version = "0.1.0" }
+repo-reaper-tokenizer = { path = "crates/tokenizer", version = "0.1.0" }
+repo-reaper-types = { path = "crates/types", version = "0.1.0" }
+
+dashmap = "^6"
+rayon = "^1.11"
+regex = "^1.12"
+rust-stemmers = "^1.2"
+serde = { version = "^1.0", features = ["derive"] }
+serde_json = "^1.0"
+stop-words = "^0.10"
+tempfile = "^3"
+thiserror = "^2.0"
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_only)'] }
 
 [workspace.lints.clippy]
 perf = { level = "deny", priority = -1 }

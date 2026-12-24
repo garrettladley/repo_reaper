@@ -2,3 +2,8 @@ target/
 .DS_Store
 /data/repo
 query_log.txt
+.tools/
+fuzz/target/
+fuzz/artifacts/
+fuzz/corpus/
+.lake/

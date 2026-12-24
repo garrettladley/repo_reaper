@@ -1,0 +1,9 @@
+[package]
+name = "repo-reaper-postings-kernel"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Sorted posting-list set operations, verified with Aeneas and Lean"
+
+[lints]
+workspace = true

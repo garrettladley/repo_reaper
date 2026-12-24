@@ -1,0 +1,11 @@
+[package]
+name = "repo-reaper-fs-walk"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[lints]
+workspace = true
+
+[dependencies]
+ignore = "^0.4"

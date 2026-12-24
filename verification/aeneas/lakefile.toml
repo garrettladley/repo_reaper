@@ -1,0 +1,12 @@
+name = "postings-kernel-verification"
+defaultTargets = ["PostingsKernel"]
+
+# nightly-2026.12.23-6aaefc2; keep in step with tools.sh.
+[[require]]
+name = "aeneas"
+git = "https://github.com/AeneasVerif/aeneas"
+rev = "6aaefc2be07fd1dc53a4074c383c29b33ff369fb"
+subDir = "backends/lean"
+
+[[lean_lib]]
+name = "PostingsKernel"

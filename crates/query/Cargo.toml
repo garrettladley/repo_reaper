@@ -1,0 +1,18 @@
+[package]
+name = "repo-reaper-query"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[lints]
+workspace = true
+
+[dependencies]
+repo-reaper-tokenizer.workspace = true
+repo-reaper-types.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+rayon.workspace = true
+rust-stemmers.workspace = true
+stop-words.workspace = true

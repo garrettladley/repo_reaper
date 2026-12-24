@@ -30,15 +30,10 @@ lint:
 test *ARGS:
     cargo test --workspace {{ARGS}}
 
-# run core crate tests
+# run one crate's tests: just test-crate ranking
 [group("dev")]
-test-core *ARGS:
-    cargo test -p repo-reaper-core {{ARGS}}
-
-# run cli crate tests
-[group("dev")]
-test-cli *ARGS:
-    cargo test -p repo-reaper-cli {{ARGS}}
+test-crate crate *ARGS:
+    cargo test -p repo-reaper-{{crate}} {{ARGS}}
 
 # run cargo-deny checks the same way CI does
 [group("ci")]
@@ -118,3 +113,29 @@ bench-search-comparison-profile *ARGS:
         echo "  cargo install flamegraph" >&2
         exit 1
     fi
+
+# prove the planner and posting-list kernels correct
+[group("verify")]
+verify: verify-verus verify-aeneas
+
+# prove the trigram planner sound with Verus
+[group("verify")]
+verify-verus:
+    verification/verus/run.sh
+
+# prove the posting-list merges correct with Aeneas and Lean
+[group("verify")]
+verify-aeneas:
+    verification/aeneas/run.sh
+
+# check that the proofs reject known planner and merge bugs
+[group("verify")]
+verify-mutants:
+    verification/verus/mutants.sh
+    verification/aeneas/mutants.sh
+
+# fuzz the regex planner (needs nightly and cargo-fuzz): just fuzz plan_soundness 60
+[group("verify")]
+fuzz target="plan_soundness" seconds="60":
+    mkdir -p fuzz/corpus/{{target}} fuzz/seeds/{{target}}
+    cargo +nightly fuzz run {{target}} fuzz/corpus/{{target}} fuzz/seeds/{{target}} -- -max_total_time={{seconds}} -dict=fuzz/regex.dict
