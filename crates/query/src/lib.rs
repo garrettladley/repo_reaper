@@ -85,10 +85,12 @@ impl AnalyzedQuery {
     ) -> Self {
         let intent = classify_query_intent(query);
         let profile = AnalyzerProfile::code_search();
+        let mut hints = CodeHints::with_stop_words(query, Some(&config.stop_words));
         let mut frequencies = HashMap::<Term, u32>::with_capacity((query.len() / 16).clamp(4, 256));
         profile
             .analyzer_for(AnalyzerField::Content)
-            .for_each_token(query, config, |word| {
+            .for_each_source_token(query, config, |source, word| {
+                hints.note_component(source, word);
                 if let Some(n) = frequencies.get_mut(word) {
                     *n = n.saturating_add(1);
                 } else {
@@ -104,10 +106,7 @@ impl AnalyzedQuery {
                 content_tokens_for_query(profile, phrase, config)
             }),
         );
-        query.hints = OnceLock::from(Arc::new(CodeHints::with_stop_words(
-            &query.original_text,
-            Some(&config.stop_words),
-        )));
+        query.hints = OnceLock::from(Arc::new(hints));
         if expansion.controlled && query.intent.allows_controlled_expansion() {
             let additions = controlled_expansions(query.terms.keys().map(|term| term.0.as_str()));
             query.add_weighted_terms(additions, QueryTermProvenance::ControlledExpansion);
@@ -455,6 +454,24 @@ mod tests {
     }
 
     quickcheck::quickcheck! {
+        fn component_flags_match_materialized_intersection(prefix: String, suffix: String) -> bool {
+            use repo_reaper_tokenizer::{identifier_token_stream, lexemes};
+            let text = format!("{prefix} packet port 端口\nreadPacket read_端口 {suffix}");
+            let config = Config {
+                stemmer: Stemmer::create(Algorithm::English),
+                stop_words: HashSet::new(),
+                n_grams: 1,
+            };
+            let components = lexemes(&text)
+                .filter(|word| word.contains('_') || word.as_bytes().windows(2).any(|pair|
+                    pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase()))
+                .flat_map(identifier_token_stream)
+                .collect::<HashSet<_>>();
+            let query = AnalyzedQuery::new_code_search(&text, &config);
+            query.code_hints().exact.iter().all(|(word, mention)|
+                mention.component == (!mention.symbol && components.contains(word)))
+        }
+
         fn borrowed_terms_match_the_materialized_token_stream(chunk:String, extra:String, repeats:u8) -> bool {
             let text = format!("{chunk} ").repeat(usize::from(repeats%16)) + &extra;
             let config = Config {
@@ -473,6 +490,23 @@ mod tests {
                 query.terms().all(|(term,row)| expected.get(term)==Some(&row.frequency)
                     && row.weight==f64::from(row.frequency)
                     && row.provenance==super::QueryTermProvenance::Original)
+        }
+    }
+
+    #[test]
+    fn code_evidence_requires_both_spellings_in_an_issue() {
+        let config = test_config();
+        for text in ["Packet lost\nreadPacket", "read_packet\nPacket lost"] {
+            let q = AnalyzedQuery::new_code_search(text, &config);
+            let exact = &q.code_hints().exact;
+            assert!(exact["packet"].component);
+            assert!(!exact["lost"].component);
+            assert!(!exact.contains_key("read"));
+            assert!(exact.values().all(|m| !m.symbol || !m.component));
+        }
+        for text in ["packet readPacket", "packet\npacket", "packet\npacket-2"] {
+            let q = AnalyzedQuery::new_code_search(text, &config);
+            assert!(!q.code_hints().exact["packet"].component);
         }
     }
 

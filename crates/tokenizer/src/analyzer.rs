@@ -73,6 +73,18 @@ impl FieldAnalyzer {
         self.analyze_words(scan(text), config, |_, token| emit(token));
     }
 
+    /// Visit each analyzer token with the original lexeme that produced it.
+    /// A lexeme and all its components share the same source slice.
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.tokenize", level = "trace", skip_all, fields(bytes = text.len())))]
+    pub fn for_each_source_token(
+        self,
+        text: &str,
+        config: &Config,
+        mut emit: impl FnMut(&str, &str),
+    ) {
+        self.analyze_words(scan(text), config, |word, token| emit(word.raw, token));
+    }
+
     /// Report normalized tokens together with their original lexeme's byte
     /// offset. All components of a compound point to the same source word.
     pub fn for_each_occurrence(
@@ -81,9 +93,9 @@ impl FieldAnalyzer {
         config: &Config,
         mut emit: impl FnMut(usize, &str),
     ) {
-        self.analyze_words(scan(text), config, |word, token| {
+        self.for_each_source_token(text, config, |word, token| {
             // lexemes returns subslices of text in source order.
-            emit(word.raw.as_ptr().addr() - text.as_ptr().addr(), token);
+            emit(word.as_ptr().addr() - text.as_ptr().addr(), token);
         });
     }
 

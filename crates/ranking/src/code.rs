@@ -14,6 +14,7 @@ pub const MAX_TERMS: usize = 128;
 struct Weights {
     body: f64,
     quoted: f64,
+    component: f64,
 }
 
 // A title and its named symbols distinguish files. Within a file,
@@ -21,10 +22,12 @@ struct Weights {
 const FILE: Weights = Weights {
     body: 0.10,
     quoted: 2.50,
+    component: 1.5,
 };
 const PASSAGE: Weights = Weights {
     body: 0.16,
     quoted: 1.55,
+    component: 1.0,
 };
 
 /// Integer weights keep window updates exact and independent of summation order.
@@ -61,10 +64,11 @@ fn importance(
     if quoted {
         weight *= weights.quoted;
     }
-    match mention.map(|m| m.symbol) {
-        Some(true) => weight *= 1.9,
+    match mention {
+        Some(m) if m.symbol => weight *= 1.9,
+        Some(m) if m.component => weight *= weights.component,
         None => weight *= 0.55,
-        Some(false) => {}
+        Some(_) => {}
     }
     if !quoted && (term.len() < 3 || term.bytes().all(|b| b.is_ascii_digit())) {
         weight *= 0.25;

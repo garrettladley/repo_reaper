@@ -16,6 +16,8 @@ pub fn has_file_suffix(name: &str) -> bool {
 pub struct Mention {
     pub in_title: bool,
     pub symbol: bool,
+    /// Code search also emitted this standalone word from a named symbol.
+    pub component: bool,
     /// A heading word eligible for positional evidence.
     pub anchor: bool,
 }
@@ -98,6 +100,21 @@ impl CodeHints {
             }
         }
         names
+    }
+
+    /// Only credit words present in both streams. Exact words are
+    /// collected first, so the order of the two spellings doesn't matter.
+    #[inline]
+    pub(crate) fn note_component(&mut self, source: &str, token: &str) {
+        if self.multiline
+            && self.named_symbol
+            && token != source
+            && named_symbol(source)
+            && let Some(mention) = self.exact.get_mut(token)
+            && !mention.symbol
+        {
+            mention.component = true;
+        }
     }
 
     fn note_title(&mut self, word: &str, lower: &str) {

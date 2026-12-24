@@ -1080,3 +1080,32 @@ theorem explained (gap w : ℕ) (terms : List ℚ) (stem role prior : ℚ) :
   ring
 
 end Retrieval.Nearby
+
+namespace Retrieval.Component
+
+/-- For a fixed term, the streaming flag agrees with intersecting the
+    standalone words and the token stream of named symbols. Repeated
+    occurrences set the same flag, independent of the source order. -/
+theorem mark {α : Type} [DecidableEq α] (plain seen : Bool) (term : α)
+    (stream : List α) :
+    stream.foldl (fun found part => found || (plain && decide (term = part))) seen = true ↔
+    seen = true ∨ (plain = true ∧ term ∈ stream) := by
+  induction stream generalizing seen with
+  | nil => simp
+  | cons part rest ih =>
+    rw [List.foldl_cons, ih]
+    simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, List.mem_cons]
+    tauto
+
+/-- In exact arithmetic, recognizing the same word in an identifier raises
+    its file contribution once, by half. Explicit symbols retain priority. -/
+theorem ordered (weight : ℚ) (positive : 0 < weight) :
+    weight < weight * (3 / 2) ∧ weight * (3 / 2) < weight * (19 / 10) ∧
+    weight * (3 / 2) - weight = weight / 2 := by
+  constructor
+  · linarith
+  constructor
+  · linarith
+  · ring
+
+end Retrieval.Component
