@@ -54,7 +54,7 @@ pub fn files_excluding(
                     .file_type()
                     .is_some_and(|file_type| file_type.is_file()) =>
             {
-                Some(Ok(entry.path().to_path_buf()))
+                Some(Ok(entry.into_path()))
             }
             Ok(_) => None,
             Err(error) => Some(Err(WalkError {

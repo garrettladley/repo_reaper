@@ -499,3 +499,16 @@ theorem unpack_words (rs : List Run) :
   | cons first rest ih => simp [unpack, read_append, ih]
 
 end Retrieval.Packed
+
+namespace Retrieval
+
+/-- Projecting a relative path once per file and comparing the cached keys
+    yields exactly the original comparison at every valid pair of indices. -/
+theorem sort_keys {Path Key : Type} (files : List Path) (key : Path → Key)
+    (cmp : Key → Key → Ordering) (i j : ℕ)
+    (hi : i < files.length) (hj : j < files.length) :
+    let keyed := files.map fun p => (p, key p)
+    cmp (keyed[i]'(by simpa [keyed] using hi)).2 (keyed[j]'(by simpa [keyed] using hj)).2 =
+      cmp (key files[i]) (key files[j]) := by simp
+
+end Retrieval

@@ -113,7 +113,7 @@ impl FileSystemIndexCorpus {
         feature = "tracing",
         tracing::instrument(name = "rr.document.read", level = "debug", skip_all)
     )]
-    fn read(&self, path: &Path) -> Result<IndexCorpusDocument, SkippedDocument> {
+    fn read(path: &Path, key: &Path) -> Result<IndexCorpusDocument, SkippedDocument> {
         let content = read_source(path).map_err(|error| SkippedDocument {
             path: path.to_owned(),
             reason: IndexSkipReason::Read {
@@ -122,7 +122,7 @@ impl FileSystemIndexCorpus {
             },
         })?;
         Ok(IndexCorpusDocument {
-            path: self.index_path(path).to_owned(),
+            path: key.to_owned(),
             file_size_bytes: content.len() as u64,
             content,
         })
@@ -144,20 +144,24 @@ impl IndexCorpus for FileSystemIndexCorpus {
         map: impl Fn(IndexCorpusDocument) -> T + Sync,
         mut consume: impl FnMut(T),
     ) -> IndexBuildReport {
-        let mut paths = Vec::new();
+        let mut entries =
+            files_excluding(&self.root, self.respect_gitignore, self.excluded.clone());
+        let mut paths = Vec::with_capacity(entries.len());
         let mut skipped_documents = Vec::new();
-        for entry in files_excluding(&self.root, self.respect_gitignore, self.excluded.clone()) {
+        // Compute the relative key once and borrow it from the original path
+        // through sorting. Only successfully read sources need an owned key.
+        for entry in &mut entries {
             match entry {
-                Ok(path) => paths.push(path),
+                Ok(path) => paths.push((path.as_path(), self.index_path(path))),
                 Err(error) => skipped_documents.push(SkippedDocument {
-                    path: error.path.unwrap_or_default(),
+                    path: error.path.take().unwrap_or_default(),
                     reason: IndexSkipReason::Walk {
-                        message: error.message,
+                        message: std::mem::take(&mut error.message),
                     },
                 }),
             }
         }
-        paths.sort_unstable_by(|a, b| self.index_path(a).cmp(self.index_path(b)));
+        paths.sort_unstable_by_key(|&(_, key)| key);
 
         // An indexed parallel iterator preserves order. Only the consumer assigns IDs.
         // Keep a fixed upper bound on analyzed documents awaiting insertion.
@@ -167,7 +171,7 @@ impl IndexCorpus for FileSystemIndexCorpus {
         for chunk in paths.chunks(batch_size) {
             chunk
                 .par_iter()
-                .map(|path| self.read(path).map(&map))
+                .map(|&(path, key)| Self::read(path, key).map(&map))
                 .collect_into_vec(&mut batch);
             for result in batch.drain(..) {
                 match result {
@@ -189,6 +193,42 @@ impl IndexCorpus for FileSystemIndexCorpus {
 #[cfg(test)]
 mod tests {
     use super::{FileSystemIndexCorpus, IndexCorpus};
+
+    #[test]
+    fn precomputed_keys_keep_component_order_and_prefix_fallbacks() {
+        use std::{fs, path::Path};
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let source = root.join("src");
+        fs::create_dir_all(source.join("a")).unwrap();
+        let names = ["z", "a-z.rs", "a/foo.rs", "a.rs", "a1", "ñ"];
+        for name in names {
+            fs::write(source.join(name), name).unwrap();
+        }
+        for prefix in [
+            None,
+            Some(source.as_path()),
+            Some(root),
+            Some(Path::new("unrelated")),
+        ] {
+            let scan = FileSystemIndexCorpus::new(&source, prefix).scan();
+            let mut expected = names.map(|name| {
+                let path = source.join(name);
+                let key = prefix
+                    .and_then(|prefix| path.strip_prefix(prefix).ok())
+                    .unwrap_or(&path);
+                (key.to_owned(), name.to_owned())
+            });
+            expected.sort_unstable();
+            let actual: Vec<_> = scan
+                .documents
+                .into_iter()
+                .map(|doc| (doc.path, doc.content))
+                .collect();
+            assert_eq!(actual, expected);
+        }
+    }
 
     #[test]
     fn scheduled_batches_preserve_order_skips_and_hidden_source() {
