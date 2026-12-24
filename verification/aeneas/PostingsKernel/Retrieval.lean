@@ -388,3 +388,25 @@ theorem display_bounds (count lines width best : ℕ)
   omega
 
 end Retrieval.Passage
+
+namespace Retrieval.Passage
+
+/-- Sorted half-open regions may be joined through overlap or adjacency
+    exactly when every line of the merged region came from an input. -/
+theorem join_coverage (a b c d : ℕ) (sorted : a ≤ c) (left : a < b) (nonempty : c < d) :
+    c ≤ b ↔ ∀ i, a ≤ i ∧ i < max b d ↔ (a ≤ i ∧ i < b) ∨ (c ≤ i ∧ i < d) := by
+  constructor
+  · intro noGap i
+    omega
+  · intro exactLines
+    by_contra h
+    have := exactLines b
+    omega
+
+/-- A local slice is translated into the same global source indices by
+    adding its block's offset. -/
+theorem rebase (base len start stop : ℕ) (valid : start ≤ stop ∧ stop ≤ len) :
+    base ≤ base + start ∧ base + start ≤ base + stop ∧ base + stop ≤ base + len ∧
+      (base + stop) - (base + start) = stop - start := by omega
+
+end Retrieval.Passage

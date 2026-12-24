@@ -117,3 +117,27 @@ Overlap uses inclusive line ranges, including a partially shown long line.
 These labels miss useful unmodified callers and may reward edits unrelated
 to the primary bug. The existing whole-file evidence metrics have a different
 denominator and should be interpreted separately.
+
+## Synthetic agent sessions
+
+```sh
+python3 benchmarks/swebench.py agent --split dev --output target/agent-dev.jsonl
+python3 benchmarks/report.py target/agent-dev.jsonl -k 10
+```
+
+After preparing the same trees, replay up to three separate case-sensitive
+`rg --json --fixed-strings -C 3` searches using the issue literals. Feed all
+events to `rr --stdin` with the complete issue as the query. Validate each
+excerpt against the original file and require that all paths were actually
+returned by ripgrep. `count` sorts this same candidate pool by total match
+count, then path. Overlapping search terms can contribute to more than one
+command. `candidate_funnel` counts distinct files after each command,
+carrying the last value forward on short sessions. `rg_uncapped_recall`
+measures the maximum file recall attainable within this pool.
+
+The count baseline shows a single match with up to three context lines on
+each side. Reranking can combine overlapping regions up to the full line
+budget. Compare actual bytes in the report. The timings cover the search
+subprocesses, including JSON I/O and excluding offline label checks and
+Python event counting. This simulates an agent's search choices. It uses
+no observed click data or gold-derived queries.

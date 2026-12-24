@@ -103,3 +103,25 @@ use that projection. Cosine norms, query likelihood, feedback and interactive
 search require the complete index. Interactive search coalesces file events
 and reconciles on the next query. Query logging is opt-in with
 `--query-log PATH`. Keep logs outside the corpus.
+
+## Rank ripgrep results
+
+```sh
+rg --json -C 3 -F 'doc_freq' crates | target/release/rr --stdin --json 'weight rare terms' crates
+target/release/rr --rg-json matches.jsonl 'weight rare terms' crates
+```
+
+Use `--stdin` to rank only the supplied lines, without walking the tree.
+Multiple ripgrep streams can be concatenated. Matching and neighboring
+context lines are combined per file for ranking. The displayed excerpt
+comes from one contiguous verified region. Duplicate lines are counted
+once. An isolated region containing only context is discarded.
+`--rg-json FILE` (or `-` for stdin) searches the regular corpus too, adds
+otherwise excluded candidates for this invocation and prefers supplied
+regions with query evidence. The extra candidates stay out of the cache.
+
+Run both commands from the same working directory. The input paths must
+resolve within the selected scope and match the current UTF-8 source,
+including line endings. For files with a byte order mark, use
+`rg --encoding none` to preserve raw offsets. Use a stable source tree
+during the search. Recreate the input after edits.

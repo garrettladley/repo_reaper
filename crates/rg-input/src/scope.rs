@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 
-pub(crate) struct Scope {
+pub struct Scope {
     root: PathBuf,
     single: bool,
 }
@@ -53,7 +53,7 @@ impl Scope {
             self.relative(&canonical)? == relative && canonical.is_file(),
             "source path changed during search"
         );
-        repo_reaper_index::corpus::read_source(&canonical)
+        repo_reaper_fs_walk::read_source(&canonical)
             .with_context(|| format!("cannot read {}", relative.display()))
     }
 }

@@ -92,6 +92,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08606f8c3cbf4ce6ec8e28fb0014a2c086708fe954eaa885384a6165172e7e8"
 
 [[package]]
+name = "base64"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+
+[[package]]
 name = "bitflags"
 version = "1.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1051,6 +1057,7 @@ dependencies = [
  "repo-reaper-query",
  "repo-reaper-ranking",
  "repo-reaper-regex-search",
+ "repo-reaper-rg-input",
  "repo-reaper-tokenizer",
  "repo-reaper-types",
  "rust-stemmers",
@@ -1259,6 +1266,21 @@ dependencies = [
  "repo-reaper-types",
  "tempfile",
  "thiserror",
+ "tracing",
+]
+
+[[package]]
+name = "repo-reaper-rg-input"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "quickcheck",
+ "repo-reaper-fs-walk",
+ "repo-reaper-search-kernel",
+ "serde",
+ "serde_json",
+ "tempfile",
  "tracing",
 ]
 

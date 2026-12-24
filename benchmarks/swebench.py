@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 
+import agent
 from issues import ripgrep, searches, targets
 from passages import attach
 
@@ -151,9 +152,15 @@ def prepare(cache, task):
     print(task['id'], data['files'], data['bytes'], 'excluded targets:', data['missing'], flush=True)
 
 
-def evaluate(cache, task, binary, algo, timeout, lines=None):
+def evaluate(cache, task, binary, algo, timeout, lines=None, pipeline=False):
     dest = task_dir(cache, task)
     data = json.loads((dest / f"{task['id']}.json").read_text())
+    if pipeline:
+        agent.evaluate(cache, dest / 'tree', task, data, binary, algo, timeout, lines)
+        data['query_hash'] = digest(json.dumps(data.pop('queries'), sort_keys=True))
+        data.pop('literals')
+        data.pop('rg')
+        return {**{k: task[k] for k in ('id', 'repo', 'base', 'dataset')}, **data}
     # Do not expose the patch, changed paths or hunk lines to the ranker.
     request = {
         'local_root': str((dest / 'tree').resolve()),
@@ -198,6 +205,8 @@ def run(args, selected):
             row = json.loads(line)
             if (row['binary'], row['algo'], row['split']) != (tag, args.algo, args.split):
                 raise ValueError('resume requires the same binary, algorithm and split')
+            if row.get('mode', 'run') != args.action:
+                raise ValueError('different evaluation mode')
             if row.get('lines') != args.lines:
                 raise ValueError('different passage budget')
             previous[row['id']] = row
@@ -211,15 +220,15 @@ def run(args, selected):
                 if old['base'] != task['base'] or old['query_hash'] != digest(json.dumps(queries, sort_keys=True)):
                     raise ValueError('cannot resume a different benchmark')
                 continue
-            row = evaluate(args.cache, task, args.binary, args.algo, args.timeout, args.lines)
-            row.update(binary=tag, algo=args.algo, split=args.split)
+            row = evaluate(args.cache, task, args.binary, args.algo, args.timeout, args.lines, args.action == 'agent')
+            row.update(binary=tag, algo=args.algo, split=args.split, mode=args.action)
             print(json.dumps(row), file=output, flush=True)
             print(task['id'], f"{row['seconds']:.3f}s", file=sys.stderr, flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['fetch', 'list', 'prepare', 'run'])
+    parser.add_argument('action', choices=['fetch', 'list', 'prepare', 'run', 'agent'])
     parser.add_argument('--cache', type=Path, default=Path('target/swe'))
     parser.add_argument('--split', choices=['dev', 'test'], required=True)
     parser.add_argument('--repo', action='append', default=[])
@@ -230,6 +239,8 @@ def main():
     parser.add_argument('--timeout', type=int, default=240)
     parser.add_argument('--lines', type=int, help='also measure predicted ranges at this line budget')
     args = parser.parse_args()
+    if args.action == 'agent' and args.lines is None:
+        args.lines = 21
     if args.lines is not None and args.lines < 1:
         parser.error('expected positive --lines')
     args.cache.mkdir(exist_ok=True, parents=True)
@@ -249,7 +260,7 @@ def main():
     elif args.action == 'prepare':
         for case in selected:
             prepare(args.cache, case)
-    elif args.action == 'run':
+    elif args.action in ('run', 'agent'):
         run(args, selected)
     else:
         for case in selected:

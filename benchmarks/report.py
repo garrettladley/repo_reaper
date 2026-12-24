@@ -96,6 +96,16 @@ def summarize(rows, baseline=None, k=10):
             previous = {ident: values(row) for ident, row in baseline.items()}
             aggregate.update(paired(rows, current, previous, 'recall'))
         summary[query] = aggregate
+    if 'agent' in summary:
+        def compare(query):
+            return {ident: metrics(row['ranked'][query], row['relevant'], k)
+                    for ident, row in rows.items()}
+        summary['reranking'] = paired(rows, compare('agent').values(), compare('count'), 'recall')
+        summary['rg_seconds'] = sum(v['rg_seconds'] for v in rows.values())
+        summary['rerank_seconds'] = sum(v['rerank_seconds'] for v in rows.values())
+        summary['candidate_funnel'] = [statistics.mean(
+            v['candidate_counts'][min(i, len(v['candidate_counts']) - 1)] for v in rows.values())
+            for i in range(3)]
     return summary
 
 

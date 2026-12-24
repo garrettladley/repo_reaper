@@ -17,9 +17,9 @@ use repo_reaper_tokenizer::{Config as ReaperConfig, n_gram_transform};
 use rust_stemmers::{Algorithm, Stemmer};
 
 mod eval;
+mod grep;
 mod live_search;
 mod ranked;
-mod scope;
 
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
@@ -49,6 +49,12 @@ struct Args {
     /// Return paths and scores without reading source excerpts
     #[arg(long, requires = "query")]
     files: bool,
+    /// Rank only validated ripgrep --json matches and context from stdin
+    #[arg(long, requires = "query", conflicts_with_all = ["rg_json", "index_dir"])]
+    stdin: bool,
+    /// Augment directory results with ripgrep --json input from FILE or -
+    #[arg(long, requires = "query", value_name = "FILE")]
+    rg_json: Option<PathBuf>,
     /// Maximum source lines per hit, also bounded to 4096 bytes
     #[arg(long, default_value_t = repo_reaper_passages::DEFAULT_LINES, value_parser = positive, conflicts_with = "files")]
     lines: usize,

@@ -249,7 +249,7 @@ pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Re
     match args.eval_format {
         EvalOutputFormat::Pretty => print_pretty_evaluation(&evaluation_report),
         EvalOutputFormat::Json if args.eval_passages => {
-            let scope = crate::scope::Scope::new(&index_root)?;
+            let scope = repo_reaper_rg_input::Scope::new(&index_root)?;
             let passages = evaluation_data
                 .examples
                 .par_iter()

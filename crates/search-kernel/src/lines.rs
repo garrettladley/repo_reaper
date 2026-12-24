@@ -47,8 +47,45 @@ pub fn advance_line(bytes: &[u8], from: usize, to: usize, line: usize) -> usize 
     current
 }
 
+/// Map a positive 1-based starting line and nonempty extent to two boundary
+/// indices. Validate untrusted coordinates before adding them.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures
+        out.is_some() <==> (1 <= first && 1 <= count && first + count <= total + 1),
+        out matches Some((lo, hi)) ==> (
+            lo + 1 == first && lo < hi <= total && hi == lo + count
+        ),
+))]
+pub fn checked_line_range(first: usize, count: usize, total: usize) -> Option<(usize, usize)> {
+    if first == 0 || count == 0 {
+        return None;
+    }
+    let lo = first - 1;
+    if lo >= total || count > total - lo {
+        return None;
+    }
+    Some((lo, lo + count))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn no_wrapped_source_ranges() {
+        use super::checked_line_range;
+        assert_eq!(checked_line_range(usize::MAX, 2, usize::MAX), None);
+        assert_eq!(
+            checked_line_range(usize::MAX, 1, usize::MAX),
+            Some((usize::MAX - 1, usize::MAX))
+        );
+        assert_eq!(
+            checked_line_range(1, usize::MAX, usize::MAX),
+            Some((0, usize::MAX))
+        );
+        assert_eq!(checked_line_range(1, 1, 0), None);
+        assert_eq!(checked_line_range(0, 1, 1), None);
+        assert_eq!(checked_line_range(1, 0, 1), None);
+    }
     quickcheck::quickcheck! {
         fn any_partition_has_the_same_lines(raw: Vec<u8>, split: usize) -> bool {
             let bytes = raw.into_iter().map(|x| x % 16).collect::<Vec<_>>();

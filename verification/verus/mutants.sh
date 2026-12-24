@@ -113,6 +113,7 @@ mutant skip-equal-weight previous_at_least 'weights[p - 1] < weights[i]' 'weight
 mutant discard-previous-link previous_at_least 'p = links[p - 1];' 'p = 0;' neighbors
 mutant drop-old-positions record_bit '    mask | (1u16 << bucket)' '    1u16 << bucket' mask
 mutant count-carriage-return advance_line 'if bytes[i] == 10 {' 'if bytes[i] == 13 {' lines
+mutant discard-last-line checked_line_range 'count > total - lo' 'count >= total - lo' lines
 mutant misalign-mask align_starts 'doubled >> offset' 'doubled >> 1' mask
 mutant latest-tie best_prefix 'if sum > peak {' 'if sum >= peak {' coverage
 mutant repeated-credit new_coverage_start 'if previous > left' 'if previous < left' coverage

@@ -17,6 +17,7 @@ tracing = [
     "repo-reaper-query/tracing",
     "repo-reaper-ranking/tracing",
     "repo-reaper-regex-search/tracing",
+    "repo-reaper-rg-input/tracing",
     "repo-reaper-tokenizer/tracing",
 ]
 
@@ -34,6 +35,7 @@ repo-reaper-passages.workspace = true
 repo-reaper-query.workspace = true
 repo-reaper-ranking.workspace = true
 repo-reaper-regex-search.workspace = true
+repo-reaper-rg-input.workspace = true
 repo-reaper-tokenizer.workspace = true
 repo-reaper-types.workspace = true
 anyhow = "^1.0"

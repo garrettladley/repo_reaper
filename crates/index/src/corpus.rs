@@ -1,24 +1,13 @@
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 
 use rayon::prelude::*;
 use repo_reaper_fs_walk::files_excluding;
+pub use repo_reaper_fs_walk::read_source;
 
 use crate::IndexBuildReport;
-
-/// Ranked search accepts UTF-8 text and excludes NUL-containing binary files.
-pub fn read_source(path: &Path) -> io::Result<String> {
-    let source = fs::read_to_string(path)?;
-    if source.as_bytes().contains(&0) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "binary file contains a NUL byte",
-        ));
-    }
-    Ok(source)
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexCorpusDocument {

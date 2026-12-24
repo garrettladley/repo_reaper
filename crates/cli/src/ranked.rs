@@ -12,6 +12,7 @@ use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::{
     RankingAlgo, Score, ScoreExplanation, feedback::expand_query_with_feedback,
 };
+use repo_reaper_rg_input::Scope;
 use repo_reaper_tokenizer::{
     AnalyzerProfile, Config as ReaperConfig, FieldAnalyzer, n_gram_transform,
 };
@@ -21,7 +22,6 @@ use crate::{
     Args,
     live_search::{LiveSearchOptions, analyze_query},
     live_search_options,
-    scope::Scope,
 };
 
 #[derive(serde::Serialize)]
@@ -67,7 +67,22 @@ pub(crate) fn run(args: &Args, config: &ReaperConfig, text: &str) -> Result<bool
         options.query_expansion,
         options.feedback_expansion,
     );
-    let index = prepare_ranked_search(scope.root(), config, algo, &options, &query)?;
+    let supplied = crate::grep::read(args, &scope)?;
+    let mut index = if args.stdin {
+        InvertedIndex::from_parts(Default::default(), Default::default())
+    } else {
+        prepare_ranked_search(
+            &scope,
+            config,
+            algo,
+            &options,
+            &query,
+            args.rg_json.is_none(),
+        )?
+    };
+    if let Some(matches) = &supplied {
+        crate::grep::augment(matches, &mut index, args, config, &scope)?;
+    }
     let query = effective_query(args, &index, &query);
     let plan = (!args.files).then(|| PassageQuery::new(&index, &query, config));
     let stdout = io::stdout();
@@ -81,8 +96,17 @@ pub(crate) fn run(args: &Args, config: &ReaperConfig, text: &str) -> Result<bool
         let path = &score.doc_path;
         let source;
         let excerpt = if let Some(query) = &plan {
-            source = scope.read(path)?;
-            query.select(&source, analyzer(path, algo), args.lines)
+            let field = analyzer(path, algo);
+            let evidence = supplied
+                .as_ref()
+                .and_then(|matches| matches.get(path))
+                .and_then(|blocks| crate::grep::best(query, blocks, field, args.lines));
+            if args.stdin || evidence.is_some_and(|p| p.coverage > 0) {
+                evidence
+            } else {
+                source = scope.read(path)?;
+                query.select(&source, field, args.lines)
+            }
         } else {
             None
         };
@@ -157,12 +181,14 @@ impl Hit<'_> {
 
 #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.prepare", skip_all, fields(cache = options.index_dir.is_some(), reindex = options.reindex)))]
 fn prepare_ranked_search(
-    directory: &Path,
+    scope: &Scope,
     config: &ReaperConfig,
     algo: &RankingAlgo,
     options: &LiveSearchOptions,
     query: &AnalyzedQuery,
+    allow_projection: bool,
 ) -> Result<InvertedIndex> {
+    let directory = scope.root();
     let layout = options.layout(algo);
     if let Some(dir) = &options.index_dir {
         let local = matches!(
@@ -173,7 +199,7 @@ fn prepare_ranked_search(
                 | RankingAlgo::BM25Proximity(_, _)
                 | RankingAlgo::TFIDF
         );
-        let terms = (local && !options.feedback_expansion).then(|| {
+        let terms = (allow_projection && local && !options.feedback_expansion).then(|| {
             query
                 .terms()
                 .map(|(term, _)| term)
@@ -192,12 +218,7 @@ fn prepare_ranked_search(
     }
 
     // One-shot searches without persistence avoid computing content digests.
-    let prefix = if directory.is_file() {
-        directory.parent()
-    } else {
-        Some(directory)
-    };
-    let corpus = FileSystemIndexCorpus::new(directory, prefix)
+    let corpus = FileSystemIndexCorpus::new(directory, Some(scope.prefix()))
         .with_respect_gitignore(layout.respect_gitignore);
     Ok(if layout.fielded {
         InvertedIndex::from_corpus_fielded(&corpus, config).index

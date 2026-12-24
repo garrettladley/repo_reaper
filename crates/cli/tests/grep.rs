@@ -1,0 +1,132 @@
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Output, Stdio},
+};
+
+use serde_json::{Value, json};
+
+fn run(root: &Path, args: &[&str], input: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rr"))
+        .current_dir(root)
+        .env_remove("RR_TRACE")
+        .env("RAYON_NUM_THREADS", "2")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn hits(result: Output) -> Vec<Value> {
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    serde_json::from_slice(&result.stdout).unwrap()
+}
+
+fn event(kind: &str, path: &str, line: usize, text: &str) -> String {
+    format!(
+        "{}\n",
+        json!({"type":kind,"data":{"path":{"text":path},"line_number":line,"lines":{"text":text}}})
+    )
+}
+
+#[test]
+fn ranks_only_supplied_lines_and_never_invents_context() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("src")).unwrap();
+    let text = "alpha\nnot supplied\nπ\nalphaBeta\nmore\nprivate\n";
+    fs::write(root.join("src/a.z"), text).unwrap();
+    fs::write(root.join("src/b.z"), "alphaBeta alphaBeta alpha").unwrap();
+    let query = [
+        event("match", "src/a.z", 1, "alpha\n"),
+        event("context", "src/a.z", 5, "more\n"),
+        event("match", "src/a.z", 4, "alphaBeta\n"),
+        event("context", "src/a.z", 3, "π\n"),
+    ]
+    .concat();
+    let result = hits(run(
+        root,
+        &["--stdin", "--json", "alpha beta", "src"],
+        &query,
+    ));
+    let [hit] = result.as_slice() else {
+        panic!("{result:?}")
+    };
+    assert_eq!(hit["path"], "a.z");
+    assert_eq!(hit["start"], 3);
+    assert_eq!(hit["end"], 5);
+    assert_eq!(hit["start_byte"], text.find('π').unwrap());
+    assert_eq!(hit["end_byte"], text.find("private").unwrap());
+    assert_eq!(hit["content"], "π\nalphaBeta\nmore\n");
+    let not_supplied = run(root, &["--stdin", "--json", "private", "src"], &query);
+    assert_eq!(not_supplied.status.code(), Some(1));
+    assert_eq!(not_supplied.stdout, b"[]\n");
+    let empty = run(root, &["--stdin", "--json", "x", "src"], "");
+    assert_eq!(empty.status.code(), Some(1));
+    assert_eq!(empty.stdout, b"[]\n");
+}
+
+#[test]
+fn augmentation_respects_scope_and_does_not_poison_a_cached_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join(".git")).unwrap();
+    fs::write(root.join(".gitignore"), "generated/\n").unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::create_dir(root.join("src/generated")).unwrap();
+    fs::write(root.join("src/a.src"), "needle\n").unwrap();
+    fs::write(root.join("src/generated/b.src"), "needle\nignored line\n").unwrap();
+    let query = event("match", "src/generated/b.src", 1, "needle\n");
+    fs::write(root.join("events.jsonl"), &query).unwrap();
+    let base = ["needle", "src", "--json", "--index-dir", "cache"];
+    let augment = |input| {
+        hits(run(
+            root,
+            &[&base[..], &["--rg-json", input]].concat(),
+            &query,
+        ))
+    };
+    let with_extra = augment("events.jsonl");
+    assert_eq!(with_extra.len(), 2);
+    assert_eq!(with_extra, augment("-"));
+    assert_eq!(hits(run(root, &base, "")).len(), 1);
+    let scope = run(root, &["needle", "src/a.src", "--stdin"], &query);
+    assert_eq!(scope.status.code(), Some(2));
+    let stale = event("match", "src/a.src", 1, "stale\n");
+    assert_eq!(
+        run(root, &["needle", "--stdin"], &stale).status.code(),
+        Some(2)
+    );
+    fs::write(root.join("src/a.src"), "needle\n\0other").unwrap();
+    let binary = event("match", "src/a.src", 1, "needle\n");
+    assert_eq!(
+        run(root, &["needle", "--stdin"], &binary).status.code(),
+        Some(2)
+    );
+}
+
+#[test]
+fn rejects_mismatched_modes() {
+    let tmp = tempfile::tempdir().unwrap();
+    for args in [
+        &["--stdin", "needle", "--rg-json", "-"][..],
+        &["--stdin"],
+        &["needle", "--stdin", "--index-dir", "cache"],
+    ] {
+        assert_eq!(run(tmp.path(), args, "").status.code(), Some(2));
+    }
+}
