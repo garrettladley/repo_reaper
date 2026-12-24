@@ -694,8 +694,23 @@ fn soundness(pattern: &str, texts: &[String], coverage: &Coverage) -> TestResult
         return TestResult::discard();
     };
     let (plan, required) = plan_with_literal(pattern);
+    let separate = repo_reaper_regex_plan::line_independent(pattern);
     let mut matched = false;
     for text in texts {
+        if separate {
+            let rows = text.split_inclusive('\n').scan(0usize, |offset, row| {
+                let start = *offset;
+                *offset += row.len();
+                Some(
+                    regex
+                        .find_iter(row)
+                        .map(move |m| start + m.start()..start + m.end()),
+                )
+            });
+            if !rows.flatten().eq(regex.find_iter(text).map(|m| m.range())) {
+                return TestResult::error(format!("split changed {pattern:?} on {text:?}"));
+            }
+        }
         if regex.is_match(text) {
             matched = true;
             if !plan_admits(&plan, text) || !text.contains(&required) {

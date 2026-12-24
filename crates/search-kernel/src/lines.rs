@@ -18,6 +18,36 @@ verus! {
     }
 }
 
+/// Commit whole lines. At EOF the final line needs no delimiter. A zero
+/// result before EOF calls for more bytes or a whole-file fallback.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(end =>
+    ensures
+        end <= bytes.len(),
+        eof ==> end == bytes.len(),
+        !eof && end > 0 ==> bytes[end - 1] == 10,
+        forall|i:int| end <= i < bytes.len() ==> #[trigger] bytes[i] != 10,
+))]
+pub fn line_prefix(bytes: &[u8], eof: bool) -> usize {
+    let mut end = bytes.len();
+    if eof {
+        return end;
+    }
+    #[cfg_attr(verus_only, verus_spec(
+        invariant
+            !eof, end <= bytes.len(),
+            forall|i:int| end <= i < bytes.len() ==> #[trigger] bytes[i] != 10,
+        decreases end,
+    ))]
+    while end > 0 {
+        if bytes[end - 1] == b'\n' {
+            return end;
+        }
+        end -= 1;
+    }
+    end
+}
+
 /// Locate a zero-based newline in cumulative block counts. Return the
 /// first block containing it and the zero-based ordinal within that block.
 /// A trailing partial block occupies index `counts.len()`.

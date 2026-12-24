@@ -35,6 +35,11 @@ fn assert_sound(pattern: &str, text: &str) -> bool {
         return false;
     };
     let (plan, required) = plan_with_literal(pattern);
+    if repo_reaper_regex_plan::line_independent(pattern) {
+        for found in regex.find_iter(text) {
+            assert!(!found.is_empty() && !found.as_str().contains('\n'));
+        }
+    }
     if !regex.is_match(text) {
         return false;
     }

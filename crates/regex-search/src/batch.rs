@@ -205,6 +205,39 @@ mod tests {
     }
 
     #[test]
+    fn a_streamed_miss_is_still_a_candidate_for_later_patterns() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..8 {
+            std::fs::write(dir.path().join(i.to_string()), "filler").unwrap();
+        }
+        let path = dir.path().join("large");
+        let mut bytes = vec![b'x'; 6 << 20];
+        for row in bytes.chunks_mut(1 << 14) {
+            *row.last_mut().unwrap() = b'\n';
+        }
+        let end = bytes.len();
+        bytes.extend_from_slice("βneedle".as_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+        bytes.push(0xff);
+        std::fs::write(dir.path().join("invalid"), bytes).unwrap();
+
+        let mut batch = RegexSearchEngine::new(dir.path()).into_batch();
+        assert_eq!(batch.visit_borrowed("absent", |_| panic!()).unwrap(), 0);
+        for pattern in ["βneedle", "βne+dle", r"βneedle\z"] {
+            let count = batch
+                .visit_borrowed(pattern, |m| {
+                    assert_eq!(m.path, path);
+                    assert_eq!(m.byte_range, end..end + 8);
+                    assert_eq!(m.line_range, 385..=385);
+                    assert_eq!(m.matched_text, "βneedle");
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(count, 1);
+        }
+    }
+
+    #[test]
     fn plans_cover_unicode_and_unconstrained_branches() {
         for (pattern, text) in [
             ("abc|.", "🍩"),

@@ -3,6 +3,49 @@ import PostingsKernel.Retrieval
 /-! Results of an ordered exact scan on a fixed checkout. -/
 namespace Retrieval.Regex
 
+/-- A match whose language excludes LF belongs wholly to one side of
+    every line separator. The matcher supplies the candidate windows. -/
+theorem no_crossing (left right : List UInt8) (start width : ℕ)
+    (clean : 10 ∉ ((left ++ 10 :: right).drop start).take width) :
+    start + width ≤ left.length ∨ left.length < start := by
+  by_contra! both
+  have offset : start + (left.length - start) = left.length := by omega
+  have inside : left.length - start < (((left ++ 10 :: right).drop start).take width).length := by
+    simp
+    omega
+  apply clean
+  have atLF : (((left ++ 10 :: right).drop start).take width)[left.length - start] = 10 := by
+    simp [List.getElem_take, List.getElem_drop, offset]
+  have member := List.getElem_mem inside
+  rw [atLF] at member
+  exact member
+
+/-- Candidates are supplied in the engine's preference order. Each pair
+    holds a start and exclusive end in global byte coordinates. -/
+def nonoverlap (cursor : ℕ) : List (ℕ × ℕ) → List (ℕ × ℕ)
+  | [] => []
+  | m :: ms => if cursor ≤ m.1 then m :: nonoverlap m.2 ms else nonoverlap cursor ms
+
+/-- With no boundary-dependent assertions, candidates in the two blocks
+    retain their order. A hit before the boundary cannot suppress a later
+    hit. In particular, the emitted list is identical including ties. -/
+theorem separate (l r : List (ℕ × ℕ)) (cursor cut : ℕ)
+    (before : cursor ≤ cut) (ends : ∀ m ∈ l, m.2 ≤ cut) (starts : ∀ m ∈ r, cut ≤ m.1) :
+    nonoverlap cursor (l ++ r) = nonoverlap cursor l ++ nonoverlap cut r := by
+  induction l generalizing cursor with
+  | nil =>
+    cases r with
+    | nil => rfl
+    | cons h t =>
+      have begins := starts h (by simp)
+      simp [nonoverlap, begins, before.trans begins]
+  | cons h t ih =>
+    have last := ends h (by simp)
+    have rest : ∀ m ∈ t, m.2 ≤ cut := fun m hm => ends m (by simp [hm])
+    by_cases eligible : cursor ≤ h.1
+    · simp [nonoverlap, eligible, ih h.2 last rest]
+    · simp [nonoverlap, eligible, ih cursor before rest]
+
 variable {Doc Hit Query : Type}
 
 /-- Skipping a file with no hits preserves the entire sequence, including

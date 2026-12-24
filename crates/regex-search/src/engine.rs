@@ -207,7 +207,7 @@ fn finish(
         && let Ok(meta) = file.metadata()
     {
         if meta.len() > MAX_BYTES && meta.is_file() {
-            if let Some(count) = super::literal::visit(&mut file, path.as_ref(), regex, emit)? {
+            if let Some(count) = super::streamed::visit(&mut file, path.as_ref(), regex, emit)? {
                 return Ok(count);
             }
         } else if meta.len() <= MAX_BYTES {

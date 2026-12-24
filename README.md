@@ -54,10 +54,12 @@ the first hit, then buffers subsequent writes. Both ranked and regex scans prefe
 to two groups of 96 paths on a traversal thread for larger trees. Rayon
 handles file processing. Use `RAYON_NUM_THREADS` to control its pool size.
 Regex workers bound queued match ranges and group large files by byte size.
-For a nonempty literal up to 256 KiB in a regular file over 6 MiB, sparse
-matches use 256 KiB reads. The scanner validates the whole file as UTF-8
-before returning any hits. More than 2048 hits trigger a rewind and
-whole-file scan. Other patterns can still need the full file in memory.
+Above 6 MiB, the scanner uses 256 KiB reads for nonempty literals up to
+that size and for expressions that match only within a line, consume at
+least one byte and have no assertions. It validates the whole file as
+UTF-8 before returning any hits. More than 2048 hits, over 256 KiB of
+saved variable match text, or a line that exceeds the line buffer trigger
+a rewind and whole-file scan. Other patterns can also need the full file.
 Use the visitor API to avoid retaining the entire result set.
 `rr regex --json PATTERN [PATH]` emits an array of exact matches. Paths
 include the supplied root. Byte offsets form a half-open range. The

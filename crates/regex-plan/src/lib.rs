@@ -42,6 +42,32 @@ pub fn literal_pattern(pattern: &str) -> Option<String> {
     std::str::from_utf8(&literal.0).ok().map(str::to_string)
 }
 
+/// Sufficient conditions for searching complete lines independently. Every
+/// match consumes at least one byte, cannot cross a line feed and depends
+/// only on its own bytes. Reject assertions even in optional branches.
+pub fn line_independent(pattern: &str) -> bool {
+    fn excludes_lf(hir: &Hir) -> bool {
+        match hir.kind() {
+            HirKind::Empty => true,
+            HirKind::Look(_) => false,
+            HirKind::Literal(s) => !s.0.contains(&b'\n'),
+            HirKind::Class(Class::Bytes(c)) => {
+                c.iter().all(|r| r.start() > b'\n' || r.end() < b'\n')
+            }
+            HirKind::Class(Class::Unicode(c)) => {
+                c.iter().all(|r| r.start() > '\n' || r.end() < '\n')
+            }
+            HirKind::Repetition(_)
+            | HirKind::Capture(_)
+            | HirKind::Concat(_)
+            | HirKind::Alternation(_) => hir.kind().subs().iter().all(excludes_lf),
+        }
+    }
+    regex_syntax::parse(pattern).is_ok_and(|hir| {
+        hir.properties().minimum_len().is_some_and(|n| n != 0) && excludes_lf(&hir)
+    })
+}
+
 /// Checks a plan against a document directly, without an index.
 pub fn plan_admits(plan: &Plan, content: &str) -> bool {
     fn admits(plan: &Plan, chars: &[char]) -> bool {
@@ -141,7 +167,7 @@ fn size(shape: &Shape) -> usize {
 mod tests {
     use regex::Regex;
 
-    use super::{Plan, Trigram, literal_pattern, plan_admits, plan_pattern};
+    use super::{Plan, Trigram, line_independent, literal_pattern, plan_admits, plan_pattern};
 
     fn and(trigrams: &[&str]) -> Plan {
         Plan::And(
@@ -191,6 +217,36 @@ mod tests {
     #[test]
     fn patterns_that_cannot_match_admit_nothing() {
         assert_eq!(plan_pattern("[a&&b]"), Plan::Or(Vec::new()));
+    }
+
+    #[test]
+    fn only_nonempty_context_free_matches_stay_on_one_line() {
+        for pattern in [
+            r"a.+c",
+            r"(?i)class +Foo",
+            r"(?-u:[a-z])+",
+            r"[^\n]+",
+            r"(abc|β)+",
+            r"\pL+",
+        ] {
+            assert!(line_independent(pattern), "{pattern}");
+        }
+        for pattern in [
+            "",
+            "[",
+            r"\s+",
+            r"a*",
+            r"(?s:.)",
+            r"x(\n)?",
+            r"[^a]",
+            r"^x",
+            r"x$",
+            r"\bfoo",
+            r"(?m:^abc)",
+            r"(?-u:[\x09-\x0B])",
+        ] {
+            assert!(!line_independent(pattern), "{pattern}");
+        }
     }
 
     #[test]
