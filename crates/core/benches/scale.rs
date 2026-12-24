@@ -1,6 +1,7 @@
-use std::{env, fs, hint::black_box, time::Duration};
+use std::{env, fs, hint::black_box, path::Path, time::Duration};
 
 use criterion::{Criterion, SamplingMode, Throughput, criterion_group, criterion_main};
+use repo_reaper_cache::{Layout, Status, prepare};
 use repo_reaper_core::{
     config::Config,
     index::{FileSystemIndexCorpus, IndexMode, InvertedIndex, StaticQualitySignals},
@@ -12,6 +13,42 @@ use repo_reaper_core::{
 };
 use repo_reaper_workload::{SCALES, SEED, generate};
 use rust_stemmers::{Algorithm, Stemmer};
+
+fn snapshots(c: &mut Criterion, root: &Path, size: &str, count: usize, config: &Config) {
+    let layout = Layout {
+        mode: IndexMode::Lexical,
+        respect_gitignore: true,
+    };
+    let cache = root.with_file_name("snapshot");
+    let query = AnalyzedQuery::new_code_search("order status job", config);
+    let terms = query.terms().map(|(t, _)| t).collect();
+    let mut group = c.benchmark_group(format!("cache/{size}"));
+    group.sampling_mode(SamplingMode::Flat);
+    group.throughput(Throughput::Elements(count as u64));
+    for (label, rebuild, projection) in [
+        ("rebuild", true, None),
+        ("full", false, None),
+        ("projected", false, Some(&terms)),
+    ] {
+        group.bench_function(label, |b| {
+            if !rebuild && !cache.exists() {
+                prepare(root, Some(&cache), config, layout, true, None).unwrap();
+            }
+            let expected = if rebuild {
+                Status::Built
+            } else {
+                Status::Reused
+            };
+            b.iter(|| {
+                let loaded =
+                    prepare(root, Some(&cache), config, layout, rebuild, projection).unwrap();
+                assert_eq!(loaded.status, expected);
+                loaded
+            })
+        });
+    }
+    group.finish();
+}
 
 fn scale(c: &mut Criterion) {
     let config = Config {
@@ -103,6 +140,7 @@ fn scale(c: &mut Criterion) {
             });
         }
         build.finish();
+        snapshots(c, &root, size, *docs, &config);
 
         let index = InvertedIndex::new_fielded(&root, &config, Some(&root));
         assert_eq!(index.num_docs(), *docs);
@@ -239,8 +277,6 @@ fn scale(c: &mut Criterion) {
 
 #[cfg(feature = "tree-sitter")]
 fn syntax(c: &mut Criterion) {
-    use std::path::Path;
-
     use repo_reaper_core::{code_intelligence::extract, tokenizer::FileType};
 
     let inputs = [
@@ -283,8 +319,6 @@ fn syntax(c: &mut Criterion) {
 fn syntax(_: &mut Criterion) {}
 
 fn quality(c: &mut Criterion) {
-    use std::path::Path;
-
     let path = Path::new("src/package/worker.ext");
     let mut group = c.benchmark_group("quality");
     for (label, text) in [

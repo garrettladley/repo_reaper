@@ -87,6 +87,7 @@ still build the fixture and index once.
 ```sh
 export RAYON_NUM_THREADS=3
 just bench-scale medium 'rank/medium/bm25-proximity/common' --noplot
+just bench-scale medium 'cache/medium/(rebuild|full|projected)' --noplot
 just corpus target/example medium 1592642302
 target/release/rr --evaluate --eval-data target/example/eval.json
 python3 benchmarks/measure.py --runs 7 target/release/rr -d target/example/tree 'order status job'
@@ -100,6 +101,11 @@ wall time and CPU milliseconds plus peak RSS per child in MiB via wait4 on
 macOS or Linux. The file cache is warm. Unless a cache directory is provided
 each process builds an index from scratch. Keep cache directories separate
 when comparing binaries with different snapshot schemas.
+
+The cache group measures lexical snapshot rebuilds including persistence,
+complete reads and reads for the three terms in `order status job`.
+Both reads validate the current source files and assert snapshot reuse.
+The timed operations include teardown and exclude ranking.
 
 For the first cached search after editing files, use a private generated
 tree. The harness sets the edited files back to their previous timestamps

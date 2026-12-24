@@ -157,7 +157,9 @@ The directory is excluded from the indexed tree. The cache compares the
 current visible paths and file contents on each invocation, including changes
 to ignore rules. Use `--reindex` to force a rebuild. Changed files retire old
 postings in one batch. Extensive changes switch to the streaming builder.
-Temporary files are renamed over a single checksummed snapshot. Concurrent
+The writer encodes term lists in parallel with up to twelve 128 KiB
+buffers. A list that cannot fit uses a separate serial buffer. The catalog
+is streamed. Temporary files are renamed over a single checksummed snapshot. Concurrent
 edits can still race a scan, so consistent measurements require a stable tree.
 
 One-shot and batch searches read only the requested term blocks when the

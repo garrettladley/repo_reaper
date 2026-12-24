@@ -2,10 +2,12 @@
 //! A reader keeps one open file handle across lookup and decoding. Writers replace
 //! the file as a unit, so a concurrent reader can finish on its original version.
 
+mod writer;
+
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
-    io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
+    io::{BufReader, Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -14,6 +16,7 @@ use repo_reaper_index::{IndexMode, InvertedIndex, OwnedPostingList, PostingOverl
 use repo_reaper_tokenizer::Config;
 use repo_reaper_types::Term;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+pub(super) use writer::write;
 
 use super::{CacheError, Delta, Fingerprints, Key};
 
@@ -22,7 +25,7 @@ const MAGIC: &[u8; 8] = b"RRIDX006";
 const FOOTER: u64 = 8 + 32;
 type Result<T> = std::result::Result<T, CacheError>;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct Block<T> {
     term: T,
     end: u64,
@@ -237,58 +240,4 @@ impl Projection {
         tracing::info!(blocks = index.vocabulary_size(), "resident term blocks");
         Ok(())
     }
-}
-
-#[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.cache.write", skip_all, fields(documents = index.num_docs(), terms = index.vocabulary_size())))]
-pub(super) fn write(
-    directory: &Path,
-    key: Key,
-    index: &InvertedIndex,
-    fingerprints: &Fingerprints,
-) -> Result<()> {
-    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-    let mut file = BufWriter::with_capacity(64 * 1024, temporary.as_file_mut());
-    file.write_all(MAGIC)?;
-    let mut end = MAGIC.len() as u64;
-    let mut entries = index.postings_iter().collect::<Vec<_>>();
-    entries.sort_unstable_by_key(|&(term, _)| term);
-    let mut blocks = Vec::with_capacity(entries.len());
-    let mut buffer = Vec::new();
-    for (term, list) in entries {
-        buffer.clear();
-        postcard::to_io(list, &mut buffer)?;
-        file.write_all(&buffer)?;
-        end = end
-            .checked_add(buffer.len() as u64)
-            .ok_or(CacheError::Invalid)?;
-        blocks.push(Block {
-            term,
-            end,
-            digest: digest(&buffer),
-        });
-    }
-    let mut documents = Vec::with_capacity(index.num_docs());
-    for doc in index.documents() {
-        let hash = *fingerprints.get(&doc.path).ok_or(CacheError::Invalid)?;
-        documents.push((doc, hash));
-    }
-    documents.sort_unstable_by_key(|(doc, _)| doc.id);
-    buffer.clear();
-    postcard::to_io(
-        &Catalog {
-            key,
-            documents,
-            blocks,
-        },
-        &mut buffer,
-    )?;
-    file.write_all(&buffer)?;
-    file.write_all(&(buffer.len() as u64).to_le_bytes())?;
-    file.write_all(blake3::hash(&buffer).as_bytes())?;
-    file.flush()?;
-    drop(file);
-    temporary
-        .persist(directory.join(NAME))
-        .map_err(|e| e.error)?;
-    Ok(())
 }

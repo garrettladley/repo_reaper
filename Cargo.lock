@@ -1027,6 +1027,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "postcard",
+ "rayon",
  "repo-reaper-documents",
  "repo-reaper-index",
  "repo-reaper-query",
@@ -1094,6 +1095,7 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "rayon",
+ "repo-reaper-cache",
  "repo-reaper-code-intelligence",
  "repo-reaper-documents",
  "repo-reaper-engine",

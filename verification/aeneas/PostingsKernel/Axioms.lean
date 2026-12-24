@@ -1,3 +1,4 @@
+import PostingsKernel.Snapshot
 import PostingsKernel.Overlay
 import PostingsKernel.Hits
 import PostingsKernel.Regex

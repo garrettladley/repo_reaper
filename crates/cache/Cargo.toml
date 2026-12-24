@@ -12,6 +12,7 @@ tracing = ["dep:tracing", "repo-reaper-index/tracing"]
 workspace = true
 
 [dependencies]
+rayon.workspace = true
 blake3 = "1"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 repo-reaper-documents.workspace = true
