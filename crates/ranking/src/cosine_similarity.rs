@@ -7,7 +7,7 @@ use crate::{ScoreAccumulator, scorer::Scorer};
 pub struct CosineSimilarity;
 
 impl CosineSimilarity {
-    pub(crate) fn prepare(index: &impl RankedIndexReader, query: &AnalyzedQuery) -> impl Scorer {
+    pub(crate) fn prepare(index: &impl RankedIndexReader, query: &AnalyzedQuery) -> PreparedCosine {
         let num_docs = index.num_docs();
         let magnitude = query
             .terms()
@@ -21,7 +21,18 @@ impl CosineSimilarity {
     }
 }
 
-struct PreparedCosine(f64);
+pub(crate) struct PreparedCosine(f64);
+
+impl PreparedCosine {
+    #[inline]
+    pub(crate) fn contribution(&self, weight: f64, tf: usize, idf: f64, norm: f64) -> Option<f64> {
+        if self.0 == 0.0 || norm == 0.0 {
+            return None;
+        }
+        let dot = weight * tf as f64 * idf * idf;
+        Some(dot / (self.0 * norm))
+    }
+}
 
 impl Scorer for CosineSimilarity {
     fn score<I, P>(
@@ -53,25 +64,16 @@ impl Scorer for PreparedCosine {
         I: RankedIndexReader + Sync,
         P: PostingList + Sync,
     {
-        let query_magnitude = self.0;
         let num_docs = index.num_docs();
         let term_idf = idf(num_docs, documents.len());
 
         documents.iter().for_each(|(doc_id, term_doc)| {
-            let tf = term_doc.term_freq as f64;
-            let dot_product = query_term.weight * tf * term_idf * term_idf;
-
-            let Some(doc_magnitude) = index.document_norm(doc_id) else {
-                return;
-            };
-
-            if query_magnitude == 0.0 || doc_magnitude == 0.0 {
-                return;
+            if let Some(norm) = index.document_norm(doc_id)
+                && let Some(score) =
+                    self.contribution(query_term.weight, term_doc.term_freq, term_idf, norm)
+            {
+                scores.add(doc_id, score);
             }
-
-            let cosine_similarity = dot_product / (query_magnitude * doc_magnitude);
-
-            scores.add(doc_id, cosine_similarity);
         });
     }
 }

@@ -6,6 +6,18 @@ use crate::{ScoreAccumulator, scorer::Scorer};
 
 pub struct TFIDF;
 
+impl TFIDF {
+    #[inline]
+    pub(crate) fn contribution(
+        weight: f64,
+        posting: &repo_reaper_index::TermDocument,
+        idf: f64,
+    ) -> f64 {
+        let tf = posting.term_freq as f64 / posting.length as f64;
+        weight * tf * idf
+    }
+}
+
 impl Scorer for TFIDF {
     fn score<I, P>(
         &self,
@@ -22,9 +34,7 @@ impl Scorer for TFIDF {
         let idf = idf(index.num_docs(), documents.len());
 
         documents.iter().for_each(|(doc_id, term_doc)| {
-            let tf = term_doc.term_freq as f64 / term_doc.length as f64;
-
-            scores.add(doc_id, query_term.weight * tf * idf);
+            scores.add(doc_id, Self::contribution(query_term.weight, term_doc, idf));
         });
     }
 }

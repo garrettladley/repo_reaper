@@ -278,3 +278,87 @@ theorem distinct (s width : ℕ) (weight : ℤ) (ends : List ℕ)
         simp [first, show (max prev (e - width) ≤ s) ↔ prev ≤ s by omega]
 
 end Retrieval.Passage
+
+namespace Retrieval
+
+/-- For a nonzero combined term frequency, allocating its score in
+    proportion to normalized field frequencies conserves the total. -/
+theorem apportioned_terms (score : ℚ) (fields : List ℚ) (nz : fields.sum ≠ 0) :
+    (fields.map (fun f => score * (f / fields.sum))).sum = score := by
+  have eq : (fun f : ℚ => score * (f / fields.sum)) = (score / fields.sum * ·) := by
+    funext f
+    ring
+  rw [eq, sum_explanations, div_mul_cancel₀ _ nz]
+
+end Retrieval
+
+namespace Retrieval.Rows
+
+/-- A dense row needs no entry in the auxiliary map. -/
+def locate (data moved : ℕ → Option ℕ) (id : ℕ) : Option ℕ :=
+  if data id = some id then some id else moved id
+
+theorem lookup (data moved : ℕ → Option ℕ)
+    (map_ok : ∀ id slot, moved id = some slot ↔ data slot = some id ∧ slot ≠ id)
+    (unique : ∀ i j id, data i = some id → data j = some id → i = j)
+    (id slot : ℕ) : locate data moved id = some slot ↔ data slot = some id := by
+  unfold locate
+  split
+  next h =>
+    constructor
+    · intro eq
+      cases eq
+      exact h
+    · intro atSlot
+      rw [unique id slot id h atSlot]
+  next h =>
+    rw [map_ok]
+    exact ⟨And.left, fun found => ⟨found, fun eq => h (eq ▸ found)⟩⟩
+
+def swapRemove (data : ℕ → Option ℕ) (hole last i : ℕ) :=
+  if i = last then none else if i = hole then data last else data i
+
+/-- Moving the last record into a hole invalidates only the removed ID.
+    Its replacement is entered into the map only if it is displaced. -/
+theorem preserve_index (data moved : ℕ → Option ℕ) (hole last victim tail : ℕ)
+    (victim_at : data hole = some victim) (tail_at : data last = some tail)
+    (map_ok : ∀ id slot, moved id = some slot ↔ data slot = some id ∧ slot ≠ id)
+    (unique : ∀ i j id, data i = some id → data j = some id → i = j)
+    (id slot : ℕ) :
+    (if id = victim then none else
+      if id = tail then (if hole = tail then none else some hole) else moved id) = some slot ↔
+      swapRemove data hole last slot = some id ∧ slot ≠ id := by
+  unfold swapRemove
+  by_cases hv : id = victim
+  · subst id
+    simp only [ite_true, reduceCtorEq, false_iff]
+    intro h
+    split at h
+    · simp at h
+    next ne =>
+      split at h
+      next he => exact ne (he.trans (unique hole last victim victim_at h.1))
+      next he => exact he (unique slot hole victim h.1 victim_at)
+  by_cases ht : id = tail
+  · subst id
+    have ne : hole ≠ last := by intro eq; subst hole; rw [tail_at] at victim_at; simp_all
+    have uniqueSlot : data slot = some tail ↔ slot = last :=
+      ⟨fun h => unique slot last tail h tail_at, fun h => h ▸ tail_at⟩
+    simp only [ite_eq_right hv]
+    by_cases hl : slot = last
+    · subst slot
+      simp [ne]
+    by_cases hs : slot = hole
+    · subst slot
+      simp [tail_at, ne]
+    simp [hl, hs, uniqueSlot, Ne.symm hs]
+  simp only [ite_eq_right hv, ite_eq_right ht, map_ok]
+  by_cases hl : slot = last
+  · subst slot
+    simp [tail_at, Ne.symm ht]
+  by_cases hs : slot = hole
+  · subst slot
+    simp [hl, tail_at, victim_at, Ne.symm ht, Ne.symm hv]
+  simp [hl, hs]
+
+end Retrieval.Rows

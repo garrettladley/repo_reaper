@@ -79,45 +79,50 @@ impl StaticQualitySignals {
         }
     }
 
+    #[inline]
     pub fn prior_score(&self) -> f64 {
         let mut score = 0.0;
+        self.visit_prior(|_, _, value| score += value);
+        score
+    }
 
-        if self.generated {
-            score -= 0.55;
-        }
-        if self.vendor {
-            score -= 0.45;
-        }
-        if self.test {
-            score -= 0.08;
-        }
-        if self.entry_point {
-            score += 0.28;
-        }
-        if self.readme {
-            score += 0.22;
-        }
-        if self.config_or_manifest {
-            score += 0.20;
-        }
-        if self.public_entry_point {
-            score += 0.12;
-        }
-
-        score += match self.file_depth {
-            0 | 1 => 0.10,
-            2 => 0.04,
-            3..=5 => 0.0,
-            _ => -0.08,
+    /// The same contributions drive ranking and score explanations, in order.
+    #[inline]
+    pub fn visit_prior(&self, mut emit: impl FnMut(&'static str, f64, f64)) {
+        let mut flag = |name, active: bool, weight| {
+            emit(name, f64::from(active), if active { weight } else { 0.0 });
         };
-
-        if self.file_size_bytes > 750_000 {
-            score -= 0.18;
-        } else if self.file_size_bytes > 250_000 {
-            score -= 0.08;
-        }
-
-        score + (self.reference_count.min(12) as f64 * 0.015)
+        flag("generated", self.generated, -0.55);
+        flag("vendor", self.vendor, -0.45);
+        flag("test", self.test, -0.08);
+        flag("entry_point", self.entry_point, 0.28);
+        flag("readme", self.readme, 0.22);
+        flag("config_or_manifest", self.config_or_manifest, 0.20);
+        flag("public_entry_point", self.public_entry_point, 0.12);
+        emit(
+            "file_depth",
+            self.file_depth as f64,
+            match self.file_depth {
+                0 | 1 => 0.10,
+                2 => 0.04,
+                3..=5 => 0.0,
+                _ => -0.08,
+            },
+        );
+        emit(
+            "file_size_bytes",
+            self.file_size_bytes as f64,
+            match self.file_size_bytes {
+                750_001.. => -0.18,
+                250_001.. => -0.08,
+                _ => 0.0,
+            },
+        );
+        emit(
+            "reference_count",
+            self.reference_count as f64,
+            self.reference_count.min(12) as f64 * 0.015,
+        );
     }
 
     pub fn features(&self) -> HashMap<&'static str, f64> {
@@ -303,6 +308,30 @@ mod tests {
         assert_eq!(signals("docs/intro.any").role, Documentation);
         assert_eq!(signals(r"lib\Examples\routes.cs").role, Example);
         assert_eq!(signals("CHANGELOG.md").role, History);
+    }
+
+    #[test]
+    fn every_flag_combination_matches_the_explanation_bit_for_bit() {
+        for mask in 0u8..128 {
+            for file_size_bytes in [0, 250_000, 250_001, 750_000, 750_001, u64::MAX] {
+                let signal = StaticQualitySignals {
+                    generated: mask & 1 != 0,
+                    vendor: mask & 2 != 0,
+                    test: mask & 4 != 0,
+                    entry_point: mask & 8 != 0,
+                    readme: mask & 16 != 0,
+                    config_or_manifest: mask & 32 != 0,
+                    public_entry_point: mask & 64 != 0,
+                    reference_count: usize::from(mask),
+                    file_depth: usize::from(mask % 8),
+                    file_size_bytes,
+                    ..Default::default()
+                };
+                let mut total = 0.0f64;
+                signal.visit_prior(|_, _, value| total += value);
+                assert_eq!(signal.prior_score().to_bits(), total.to_bits());
+            }
+        }
     }
 
     #[test]

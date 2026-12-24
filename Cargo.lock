@@ -1047,6 +1047,7 @@ dependencies = [
  "repo-reaper-engine",
  "repo-reaper-evaluation",
  "repo-reaper-index",
+ "repo-reaper-passages",
  "repo-reaper-query",
  "repo-reaper-ranking",
  "repo-reaper-regex-search",
@@ -1105,8 +1106,10 @@ dependencies = [
 name = "repo-reaper-documents"
 version = "0.1.0"
 dependencies = [
+ "quickcheck",
  "repo-reaper-types",
  "serde",
+ "serde_json",
  "tracing",
 ]
 

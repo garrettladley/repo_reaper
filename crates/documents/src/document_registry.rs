@@ -6,7 +6,7 @@ use std::{
 
 use repo_reaper_types::{DocId, DocumentFeature, DocumentField, FileType};
 
-use crate::StaticQualitySignals;
+use crate::{StaticQualitySignals, rows::Rows};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FieldSpan {
@@ -94,7 +94,7 @@ impl DocumentMetadata {
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct DocumentRegistry {
-    documents: HashMap<DocId, DocumentMetadata>,
+    documents: Rows,
     path_to_id: HashMap<PathBuf, DocId>,
     next_id: u32,
     total_token_length: u64,
@@ -167,7 +167,7 @@ impl DocumentRegistry {
         let records = records.into_iter();
         let count = records.size_hint().0;
         let mut registry = Self {
-            documents: HashMap::with_capacity(count),
+            documents: Rows::with_capacity(count),
             path_to_id: HashMap::with_capacity(count),
             ..Self::default()
         };
@@ -181,7 +181,7 @@ impl DocumentRegistry {
                 .path_to_id
                 .insert(record.path.clone(), id)
                 .is_some()
-                || registry.documents.insert(id, record).is_some()
+                || !registry.documents.insert(record)
             {
                 return None;
             }
@@ -190,7 +190,7 @@ impl DocumentRegistry {
     }
 
     pub fn documents_iter(&self) -> impl Iterator<Item = (&DocId, &DocumentMetadata)> {
-        self.documents.iter()
+        self.documents.values().map(|row| (&row.id, row))
     }
 }
 
@@ -198,7 +198,7 @@ impl DocumentCatalog for DocumentRegistry {
     fn insert_or_update_record(&mut self, update: DocumentMetadataUpdate) -> DocId {
         self.field_averages.take();
         if let Some(&id) = self.path_to_id.get(&update.path) {
-            if let Some(existing) = self.documents.get_mut(&id) {
+            if let Some(existing) = self.documents.get_mut(id) {
                 self.total_token_length -= existing.token_length as u64;
                 self.total_token_length += update.token_length as u64;
                 *existing = DocumentMetadata::from_update(id, update);
@@ -211,20 +211,20 @@ impl DocumentCatalog for DocumentRegistry {
         let metadata = DocumentMetadata::from_update(id, update);
         self.path_to_id.insert(metadata.path.clone(), id);
         self.total_token_length += metadata.token_length as u64;
-        self.documents.insert(id, metadata);
+        assert!(self.documents.insert(metadata));
         id
     }
 
     fn remove(&mut self, path: &Path) -> Option<DocumentMetadata> {
         let id = self.path_to_id.remove(path)?;
-        let metadata = self.documents.remove(&id)?;
+        let metadata = self.documents.remove(id)?;
         self.field_averages.take();
         self.total_token_length -= metadata.token_length as u64;
         Some(metadata)
     }
 
     fn get(&self, id: DocId) -> Option<&DocumentMetadata> {
-        self.documents.get(&id)
+        self.documents.get(id)
     }
 
     fn iter(&self) -> Box<dyn Iterator<Item = &DocumentMetadata> + '_> {
@@ -234,7 +234,7 @@ impl DocumentCatalog for DocumentRegistry {
     fn get_by_path(&self, path: &Path) -> Option<&DocumentMetadata> {
         self.path_to_id
             .get(path)
-            .and_then(|&id| self.documents.get(&id))
+            .and_then(|&id| self.documents.get(id))
     }
 
     fn doc_id(&self, path: &Path) -> Option<DocId> {

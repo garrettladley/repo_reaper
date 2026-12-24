@@ -123,19 +123,27 @@ impl BM25F {
         term_doc
             .matched_fields()
             .map(|(field, frequency, length)| {
-                let tf = frequency as f64;
-                let field_length = length as f64;
-                let avg_field_length = index.avg_field_length(field);
-                if avg_field_length == 0.0 {
-                    return 0.0;
-                }
-
-                let normalized_tf = tf
-                    / (1.0 - self.hyper_params.b
-                        + self.hyper_params.b * field_length / avg_field_length);
-                self.hyper_params.intent_field_weight(field, intent) * normalized_tf
+                self.field_tf(index, field, frequency, length, intent)
             })
             .sum()
+    }
+
+    #[inline]
+    pub(crate) fn field_tf(
+        &self,
+        index: &impl RankedIndexReader,
+        field: DocumentField,
+        frequency: usize,
+        length: usize,
+        intent: QueryIntent,
+    ) -> f64 {
+        let avg = index.avg_field_length(field);
+        if avg == 0.0 {
+            return 0.0;
+        }
+        let tf = frequency as f64
+            / (1.0 - self.hyper_params.b + self.hyper_params.b * length as f64 / avg);
+        self.hyper_params.intent_field_weight(field, intent) * tf
     }
 
     pub fn score_weighted_tf(&self, query_weight: f64, idf: f64, weighted_tf: f64) -> f64 {
