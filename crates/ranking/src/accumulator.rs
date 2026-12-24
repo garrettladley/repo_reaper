@@ -41,12 +41,22 @@ impl ScoreAccumulator {
         }
     }
 
+    pub(crate) fn multiply(&mut self, id: DocId, factor: f64) {
+        if let Some(i) = self.slot(&id) {
+            self.rows[i].1 *= factor;
+        }
+    }
+
     pub fn get(&self, id: &DocId) -> Option<&f64> {
+        self.slot(id).map(|i| &self.rows[i].1)
+    }
+
+    fn slot(&self, id: &DocId) -> Option<usize> {
         let slot = self
             .dense
             .get(id.as_u32() as usize)
             .or_else(|| self.sparse.get(id))?;
-        self.rows.get(*slot).map(|(_, score)| score)
+        (*slot != usize::MAX).then_some(*slot)
     }
 }
 

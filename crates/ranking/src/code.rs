@@ -46,9 +46,15 @@ pub fn passage_terms<'a>(
 }
 
 #[derive(Default)]
+struct Mention {
+    in_title: bool,
+    symbol: bool,
+}
+
+#[derive(Default)]
 struct Names {
     title: HashSet<String>,
-    exact: HashMap<String, bool>,
+    exact: HashMap<String, Mention>,
     quoted: HashSet<String>,
     multiline: bool,
     named_symbol: bool,
@@ -69,38 +75,24 @@ fn named_symbol(word: &str) -> bool {
 
 impl Names {
     fn parse(text: &str) -> Self {
-        let mut lines = text.lines().filter(|s| !s.trim().is_empty());
+        let mut lines = text.lines().filter(|s| !s.trim().is_empty()).peekable();
         let first = lines.next().unwrap_or(text);
         let mut names = Names {
-            multiline: lines.next().is_some(),
+            multiline: lines.peek().is_some(),
             ..Names::default()
         };
-        for word in lexemes(first) {
+        let title = lexemes(first).map(|word| (word, true));
+        let rest = lines.flat_map(lexemes).map(|word| (word, false));
+        for (word, in_title) in title.chain(rest) {
             let lower = word.to_lowercase();
-            match lower.as_str() {
-                "docs" | "documentation" | "readme" | "tutorial" | "changelog" => {
-                    names.wants_docs = true
-                }
-                "translations" | "translation" | "locale" | "i18n" | "localization"
-                | "lockfile" => names.wants_resources = true,
-                "test" | "tests" | "spec" | "specs" | "fixtures" => names.wants_tests = true,
-                "config" | "configuration" | "configure" | "settings" | "manifest" => {
-                    names.wants_config = true
-                }
-                _ => {}
+            if in_title {
+                names.note_title(word, &lower);
             }
-            if names.multiline
-                && let Some(tokens) = tokenize_identifier(word)
-            {
-                names.title.extend([tokens.exact, tokens.compound]);
-                names.title.extend(tokens.parts);
-            }
-        }
-        for word in lexemes(text) {
-            let entry = names.exact.entry(word.to_lowercase()).or_default();
+            let entry = names.exact.entry(lower).or_default();
+            entry.in_title |= in_title;
             let symbol = named_symbol(word);
             names.named_symbol |= symbol;
-            *entry |= symbol
+            entry.symbol |= symbol
                 || word
                     .as_bytes()
                     .windows(2)
@@ -129,6 +121,28 @@ impl Names {
         names
     }
 
+    fn note_title(&mut self, word: &str, lower: &str) {
+        match lower {
+            "docs" | "documentation" | "readme" | "tutorial" | "changelog" => {
+                self.wants_docs = true
+            }
+            "translations" | "translation" | "locale" | "i18n" | "localization" | "lockfile" => {
+                self.wants_resources = true
+            }
+            "test" | "tests" | "spec" | "specs" | "fixtures" => self.wants_tests = true,
+            "config" | "configuration" | "configure" | "settings" | "manifest" => {
+                self.wants_config = true
+            }
+            _ => {}
+        }
+        if self.multiline
+            && let Some(tokens) = tokenize_identifier(word)
+        {
+            self.title.extend([tokens.exact, tokens.compound]);
+            self.title.extend(tokens.parts);
+        }
+    }
+
     fn importance(&self, term: &str, query_term: &QueryTerm, weights: Weights) -> f64 {
         if query_term.provenance != QueryTermProvenance::Original {
             return query_term.weight;
@@ -141,7 +155,7 @@ impl Names {
         if quoted {
             weight *= weights.quoted;
         }
-        match self.exact.get(term) {
+        match self.exact.get(term).map(|m| m.symbol) {
             Some(true) => weight *= 1.9,
             None => weight *= 0.55,
             Some(false) => {}
@@ -203,6 +217,7 @@ impl Names {
 struct Evidence<'a> {
     term: &'a Term,
     provenance: QueryTermProvenance,
+    heading: bool,
     df: usize,
     idf: f64,
     weight: f64,
@@ -231,6 +246,9 @@ impl<'a> Plan<'a> {
             && names.quoted.is_empty()
             && !names.named_symbol
             && query.intent() == repo_reaper_query::QueryIntent::NaturalLanguage;
+        // In a short list of keywords no single filename represents the
+        // whole request. Use a heading for prose, issues and inline code.
+        let use_heading = names.multiline || names.exact.len() >= 4 || !names.quoted.is_empty();
         let mut terms = query
             .terms()
             .filter_map(|(term, info)| {
@@ -241,6 +259,7 @@ impl<'a> Plan<'a> {
                 Some(Evidence {
                     term,
                     provenance: info.provenance,
+                    heading: use_heading && names.exact.get(&term.0).is_some_and(|m| m.in_title),
                     df,
                     idf: idf(index.num_docs(), df).clamp(0.10, 7.0),
                     weight: names.importance(&term.0, info, weights),
@@ -263,6 +282,21 @@ impl<'a> Plan<'a> {
             average: index.avg_doc_length().max(1.0),
         }
     }
+}
+
+const STEM_BOOST: f64 = 4.0 / 3.0;
+
+fn matches_stem(doc: &DocumentMetadata, term: &str) -> bool {
+    doc.path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|stem| {
+            if stem.is_ascii() {
+                stem.eq_ignore_ascii_case(term)
+            } else {
+                stem.to_lowercase() == term
+            }
+        })
 }
 
 fn field_weight(field: DocumentField) -> f64 {
@@ -323,6 +357,7 @@ pub(crate) fn candidates<'a>(
     let plan = Plan::new(index, query);
     let longest = plan.terms.iter().map(|t| t.df).max().unwrap_or(0);
     let mut scores = ScoreAccumulator::with_hint(index.num_docs(), longest);
+    let mut named = Vec::new();
     for evidence in &plan.terms {
         let Some(postings) = index.postings(evidence.term) else {
             continue;
@@ -331,7 +366,20 @@ pub(crate) fn candidates<'a>(
         for (id, posting) in postings.iter() {
             let total = impact(posting, plan.average);
             scores.add(id, weight * evidence_scale(total, plan.broad) * total);
+            if evidence.heading
+                && posting.in_file_name()
+                && index
+                    .document(id)
+                    .is_some_and(|doc| matches_stem(doc, &evidence.term.0))
+            {
+                named.push(id);
+            }
         }
+    }
+    // One normalized stem per file, one posting per (term, document).
+    // Apply the multiplier once after all of this file's terms contribute.
+    for id in named {
+        scores.multiply(id, STEM_BOOST);
     }
     scores
         .into_iter()
@@ -353,7 +401,21 @@ pub(crate) fn explain(
     let Some(doc) = index.document(id) else {
         return Vec::new();
     };
-    let context = plan.names.context_weight(doc);
+    let named = doc
+        .path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|stem| {
+            let name = stem.to_lowercase();
+            plan.terms.iter().any(|ev| {
+                ev.heading
+                    && ev.term.0 == name
+                    && index
+                        .postings(ev.term)
+                        .is_some_and(|list| list.get(id).is_some_and(TermDocument::in_file_name))
+            })
+        });
+    let context = plan.names.context_weight(doc) * if named { STEM_BOOST } else { 1.0 };
     plan.terms
         .iter()
         .filter_map(|ev| {

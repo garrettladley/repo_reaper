@@ -157,6 +157,15 @@ impl TermDocument {
             .map(|entry| (entry.field, entry.positions.gaps().len() + 1, entry.length))
     }
 
+    /// The file name precedes every other field. Inspect the tag without decoding positions.
+    #[inline]
+    pub fn in_file_name(&self) -> bool {
+        match &self.fields {
+            FieldRows::Single { key, .. } => *key % 16 == DocumentField::FileName as u32,
+            FieldRows::Packed(data) => data.first() == Some(&(DocumentField::FileName as u32)),
+        }
+    }
+
     pub fn field_term_freq(&self, field: DocumentField) -> usize {
         self.field_positions(field)
             .map_or(0, |list| list.gaps().len() + 1)
@@ -322,6 +331,7 @@ mod tests {
                 (field,length,pos)
             }).collect::<Vec<_>>();
             decoded==row && actual==expected
+                && decoded.in_file_name()==actual.iter().any(|(f,_,_)| *f==DocumentField::FileName)
         }
     }
 
@@ -340,6 +350,7 @@ mod tests {
             }
             let posting = builder.finish(length, &std::array::from_fn(|i| i + 4));
             assert_eq!(posting.length, length);
+            assert_eq!(posting.in_file_name(), mask & 1 != 0);
             assert_eq!(posting.term_freq, (mask as u32).count_ones() as usize * 3);
             for (i, field) in DocumentField::ALL.into_iter().enumerate() {
                 if mask & (1 << i) != 0 {

@@ -866,3 +866,49 @@ theorem ordered_subtrees {Path : Type} [LinearOrder Path] (children : List (List
     exact le other mem x hx y hit
 
 end Retrieval
+
+namespace Retrieval.Heading
+
+/-- Filename is field zero. Strictly sorted packed rows can answer the
+    membership test from the first tag, without decoding positions. -/
+theorem first_tag (tags : List ℕ) (sorted : tags.Pairwise (· < ·)) :
+    tags.head? = some 0 ↔ 0 ∈ tags := by
+  cases tags with
+  | nil => simp
+  | cons a rest =>
+    have h := (List.pairwise_cons.mp sorted).1
+    simp only [List.head?_cons, Option.some.injEq, List.mem_cons]
+    constructor
+    · exact fun eq => Or.inl eq.symm
+    · rintro (eq | mem)
+      · exact eq.symm
+      · have := h 0 mem
+        omega
+
+/-- For one document, restrict the distinct query terms to those occurring
+    in both the heading and the filename. The deferred update for its
+    normalized stem fires at most once, even for a repeated heading word. -/
+theorem unique_stem {α : Type} [DecidableEq α] (stem : α) (terms : List α)
+    (unique : terms.Nodup) :
+    terms.filter (· == stem) = if stem ∈ terms then [stem] else [] := by
+  induction terms with
+  | nil => simp
+  | cons t rest ih =>
+    obtain ⟨fresh, tail⟩ := List.nodup_cons.mp unique
+    by_cases same : t = stem
+    · subst t
+      simp [ih tail, fresh]
+    · simp [ih tail, same, Ne.symm same]
+
+/-- Distributing the heading multiplier across explanation terms conserves
+    the final score over exact rationals. -/
+theorem score_explained (terms : List ℚ) (role prior : ℚ) :
+    (terms.map (fun t => t * (role * (4/3)))).sum + prior =
+      terms.sum * (4/3) * role + prior := by
+  induction terms with
+  | nil => simp
+  | cons a rest ih =>
+    simp only [List.map_cons, List.sum_cons]
+    linarith
+
+end Retrieval.Heading

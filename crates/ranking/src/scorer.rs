@@ -534,6 +534,50 @@ mod tests {
     }
 
     #[test]
+    fn title_matches_an_entire_file_stem_once() {
+        use repo_reaper_query::QueryIntent;
+        let dir = tempfile::tempdir().unwrap();
+        let files = ["PARSER.odd", "parser-core.odd", "client.odd", "ΔΕΛΤΑ.odd"];
+        for file in files {
+            write_temp_file(dir.path(), file, "parser δελτα consumer");
+        }
+        let index = InvertedIndex::new_fielded(dir.path(), &test_config(), Some(dir.path()));
+        let scores = |text: &str, term: &str| {
+            let query = AnalyzedQuery::from_weights_with_intent(
+                text,
+                QueryIntent::Identifier,
+                HashMap::from([(Term(term.to_owned()), 1.0)]),
+            );
+            let explained = RankingAlgo::Code
+                .rank_with_explanations(&index, &query, 10)
+                .unwrap();
+            explained
+                .results
+                .into_iter()
+                .map(|row| {
+                    let ex = row.explanation;
+                    let terms: f64 = ex.terms.iter().map(|term| term.contribution).sum();
+                    let prior: f64 = ex.static_quality.iter().map(|flag| flag.contribution).sum();
+                    assert!((row.score.score - terms - prior).abs() < 1e-9);
+                    (row.score.doc_path, terms)
+                })
+                .collect::<HashMap<_, _>>()
+        };
+        for (word, name) in [("parser", files[0]), ("δελτα", files[3])] {
+            let plain = scores(word, word);
+            let long = scores(&format!("\n{word} {word} failed on startup"), word);
+            for (path, score) in plain {
+                let factor = if path == Path::new(name) {
+                    4.0 / 3.0
+                } else {
+                    1.0
+                };
+                assert!((long[&path] - score * factor).abs() < 1e-9, "{path:?}");
+            }
+        }
+    }
+
+    #[test]
     fn ranking_uses_reader_trait_with_owned_posting_lists() {
         let rust = Term("rust".to_string());
         let first = DocId::from_u32(0);
