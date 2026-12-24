@@ -1,0 +1,104 @@
+use std::collections::BTreeSet;
+
+use super::*;
+
+fn exact_literal(chars: &[char]) -> Plan {
+    let set: BTreeSet<_> = chars.array_windows().copied().map(Trigram).collect();
+    if set.is_empty() {
+        Plan::All
+    } else {
+        Plan::And(set.into_iter().collect())
+    }
+}
+
+#[test]
+fn windows_match_an_independent_set_even_at_unicode_boundaries() {
+    // Include both ends of the scalar range and both sides of the surrogate gap.
+    let alphabet = [
+        '\0',
+        'A',
+        'a',
+        'ß',
+        'λ',
+        '中',
+        '\u{d7ff}',
+        '\u{e000}',
+        '🦀',
+        char::MAX,
+    ];
+    let mut state = 0x7fc1_7a83_923f_1a45_u64;
+    for n in [0, 1, 2, 3, 64, 65, 66, 67, 68, 127, 256, 4096, 65536] {
+        for width in [1, 4, alphabet.len()] {
+            let chars = (0..n)
+                .map(|_| {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    alphabet[(state >> 32) as usize % width]
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(string_plan(&chars), exact_literal(&chars));
+        }
+    }
+}
+
+#[test]
+fn switches_only_after_enough_distinct_windows() {
+    let mut chars = vec!['x'; 16_384];
+    for c in (0..=INSERT_LIMIT as u32).rev() {
+        chars.push(char::from_u32(c).unwrap());
+        assert_eq!(string_plan(&chars), exact_literal(&chars));
+    }
+    chars.extend(std::iter::repeat_n('x', 16_384));
+    assert_eq!(string_plan(&chars), exact_literal(&chars));
+}
+
+#[test]
+fn repeated_input_uses_bounded_storage() {
+    let Plan::And(v) = string_plan(&vec!['x'; 65_536]) else {
+        panic!("expected a trigram");
+    };
+    assert_eq!(v, [Trigram(['x'; 3])]);
+    assert!(v.capacity() <= INSERT_LIMIT);
+}
+
+#[test]
+fn capped_alternatives_keep_each_precise_edge_independently() {
+    for (vary_start, vary_end) in [(false, true), (true, false), (true, true), (false, false)] {
+        let branches: Vec<_> = (0..256)
+            .map(|i| {
+                let c = char::from_u32(i + 256).unwrap();
+                let left = if vary_start { c } else { 'a' };
+                let right = if vary_end { c } else { 'b' };
+                vec![left, 'x', c, 'y', right]
+            })
+            .collect();
+        let shape = Shape::Alternate(branches.iter().cloned().map(Shape::Literal).collect());
+        let Summary::Partial {
+            prefixes,
+            suffixes,
+            plan,
+        } = summarize(&shape)
+        else {
+            panic!("too many alternatives for an exact set");
+        };
+        assert_eq!(
+            prefixes,
+            if vary_start {
+                unknown_edges()
+            } else {
+                vec![vec!['a', 'x']]
+            }
+        );
+        assert_eq!(
+            suffixes,
+            if vary_end {
+                unknown_edges()
+            } else {
+                vec![vec!['y', 'b']]
+            }
+        );
+        assert_eq!(
+            plan,
+            Plan::Or(branches.iter().map(|chars| exact_literal(chars)).collect())
+        );
+    }
+}

@@ -13,6 +13,8 @@ use proof::*;
 #[cfg(verus_only)]
 use spec::*;
 #[cfg(verus_only)]
+use trigrams::{packed, strict, window};
+#[cfg(verus_only)]
 use vstd::prelude::*;
 
 /// Erases proof blocks in normal builds.
@@ -22,6 +24,9 @@ macro_rules! proof {
 }
 
 mod literal;
+#[cfg(test)]
+mod tests;
+mod trigrams;
 pub use literal::required_literal;
 
 /// Most strings tracked exactly, or as match edges, before giving up precision.
@@ -30,6 +35,9 @@ const MAX_STRINGS: usize = 16;
 const MAX_JOINED_LEN: usize = 64;
 /// Characters of a match edge that can take part in a trigram across a join.
 const EDGE_LEN: usize = 2;
+/// Once this many distinct windows have accumulated, stop shifting the
+/// ordered vector on every insertion. Very repetitive inputs stay small.
+const INSERT_LIMIT: usize = 64;
 
 /// Three consecutive characters of a document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -246,13 +254,19 @@ fn alternate(summaries: Vec<Summary>) -> Summary {
             i <= summaries.len(),
             forall|k: int, text: Seq<char>|
                 0 <= k < i && #[trigger] describes(summaries[k], text)
-                    ==> includes_prefix(all_prefixes@, text)
-                        && includes_suffix(all_suffixes@, text),
+                    ==> (all_prefixes.len() > MAX_STRINGS || includes_prefix(all_prefixes@, text))
+                        && (all_suffixes.len() > MAX_STRINGS || includes_suffix(all_suffixes@, text)),
         decreases summaries.len() - i,
     ))]
     while i < summaries.len() {
-        push_all_unique(&mut all_prefixes, &prefixes_of(&summaries[i]));
-        push_all_unique(&mut all_suffixes, &suffixes_of(&summaries[i]));
+        // An overflowing set will be replaced with the unknown edge. The
+        // opposite edge can still be precise, so stop independently.
+        if all_prefixes.len() <= MAX_STRINGS {
+            push_all_unique(&mut all_prefixes, &prefixes_of(&summaries[i]));
+        }
+        if all_suffixes.len() <= MAX_STRINGS {
+            push_all_unique(&mut all_suffixes, &suffixes_of(&summaries[i]));
+        }
         i += 1;
     }
 
@@ -358,6 +372,7 @@ fn suffixes_of(summary: &Summary) -> Vec<Vec<char>> {
 /// The edge every text has: the empty string.
 #[cfg_attr(verus_only, verus_spec(result =>
     ensures
+        result.len() == 1 && result[0].len() == 0,
         includes(result@, Seq::empty()),
         forall|text: Seq<char>| #[trigger] includes_prefix(result@, text),
         forall|text: Seq<char>| #[trigger] includes_suffix(result@, text),
@@ -368,10 +383,14 @@ fn unknown_edges() -> Vec<Vec<char>> {
 
 #[cfg_attr(verus_only, verus_spec(result =>
     ensures
+        edges.len() <= MAX_STRINGS ==> result@ == edges@,
+        edges.len() > MAX_STRINGS ==> result.len() == 1 && result[0].len() == 0,
         forall|text: Seq<char>|
-            #[trigger] includes_prefix(edges@, text) ==> includes_prefix(result@, text),
+            (edges.len() > MAX_STRINGS || includes_prefix(edges@, text))
+                ==> #[trigger] includes_prefix(result@, text),
         forall|text: Seq<char>|
-            #[trigger] includes_suffix(edges@, text) ==> includes_suffix(result@, text),
+            (edges.len() > MAX_STRINGS || includes_suffix(edges@, text))
+                ==> #[trigger] includes_suffix(result@, text),
 ))]
 fn capped(edges: Vec<Vec<char>>) -> Vec<Vec<char>> {
     if edges.len() > MAX_STRINGS {
@@ -463,6 +482,7 @@ fn copy_range(string: &[char], start: usize, end: usize) -> Vec<char> {
 
 #[cfg_attr(verus_only, verus_spec(
     ensures
+        old(strings).len() <= final(strings).len(),
         covers(final(strings)@, old(strings)@),
         covers(final(strings)@, more@),
 ))]
@@ -471,6 +491,7 @@ fn push_all_unique(strings: &mut Vec<Vec<char>>, more: &[Vec<char>]) {
     #[cfg_attr(verus_only, verus_spec(
         invariant
             i <= more.len(),
+            old(strings).len() <= strings.len(),
             covers(strings@, old(strings)@),
             forall|k: int| 0 <= k < i ==> includes(strings@, #[trigger] more[k]@),
         decreases more.len() - i,
@@ -484,6 +505,7 @@ fn push_all_unique(strings: &mut Vec<Vec<char>>, more: &[Vec<char>]) {
 #[cfg_attr(verus_only, verus_spec(
     ensures
         includes(final(strings)@, string@),
+        old(strings).len() <= final(strings).len(),
         covers(final(strings)@, old(strings)@),
 ))]
 fn push_unique(strings: &mut Vec<Vec<char>>, string: Vec<char>) {
@@ -657,6 +679,11 @@ fn any_string(strings: &[Vec<char>]) -> Plan {
 #[cfg_attr(verus_only, verus_spec(result =>
     ensures
         admits(result, string@),
+        string.len() < 3 ==> result matches Plan::All,
+        string.len() >= 3 ==> (result matches Plan::And(grams)
+            && strict(grams@) && all_occur(grams@, string@)
+            && forall|k: int| 0 <= k < string.len() - 2 ==>
+                grams@.to_set().contains(#[trigger] window(string@, k))),
 ))]
 fn string_plan(string: &[char]) -> Plan {
     if string.len() < 3 {
@@ -669,15 +696,27 @@ fn string_plan(string: &[char]) -> Plan {
             3 <= string.len(),
             i <= string.len() - 2,
             all_occur(trigrams@, string@),
+            trigrams.len() <= INSERT_LIMIT ==> strict(trigrams@),
+            forall|k: int| 0 <= k < i ==>
+                trigrams@.to_set().contains(#[trigger] window(string@, k)),
         decreases string.len() - i,
     ))]
     while i < string.len() - 2 {
         let trigram = Trigram([string[i], string[i + 1], string[i + 2]]);
         proof! {
             occurs_at(trigram.0@, string@, i as int);
+            assert(trigram == window(string@, i as int));
+            trigrams@.lemma_push_to_set_commute(trigram);
         }
-        insert_trigram(&mut trigrams, trigram);
+        if trigrams.len() < INSERT_LIMIT {
+            insert_trigram(&mut trigrams, trigram);
+        } else {
+            trigrams.push(trigram);
+        }
         i += 1;
+    }
+    if trigrams.len() > INSERT_LIMIT {
+        trigrams::canonicalize(&mut trigrams);
     }
     proof! {
         trigrams_occur_within(trigrams@, string@);
@@ -815,6 +854,8 @@ fn insert_trigrams(trigrams: &mut Vec<Trigram>, more: &[Trigram]) {
 /// Inserts into a sorted, duplicate-free list.
 #[cfg_attr(verus_only, verus_spec(
     ensures
+        strict(old(trigrams)@) ==> strict(final(trigrams)@) &&
+            final(trigrams)@.to_set() == old(trigrams)@.to_set().insert(trigram),
         forall|doc: Seq<char>|
             #[trigger] all_occur(old(trigrams)@, doc) && occurs(trigram.0@, doc)
                 ==> all_occur(final(trigrams)@, doc),
@@ -826,6 +867,10 @@ fn insert_trigram(trigrams: &mut Vec<Trigram>, trigram: Trigram) {
         invariant
             low <= high <= trigrams.len(),
             trigrams@ == old(trigrams)@,
+            strict(trigrams@) ==> forall|j: int| 0 <= j < low ==>
+                packed(#[trigger] trigrams@[j]) < packed(trigram),
+            strict(trigrams@) ==> forall|j: int| high <= j < trigrams.len() ==>
+                packed(trigram) <= packed(#[trigger] trigrams@[j]),
         decreases high - low,
     ))]
     while low < high {
@@ -837,12 +882,30 @@ fn insert_trigram(trigrams: &mut Vec<Trigram>, trigram: Trigram) {
         }
     }
     if low == trigrams.len() || precedes(&trigram, &trigrams[low]) {
+        proof! {
+            if strict(trigrams@) {
+                trigrams::inserted(trigrams@, low as int, trigram);
+            }
+        }
         trigrams.insert(low, trigram);
+    }
+    proof! {
+        if strict(old(trigrams)@) && trigrams.len() == old(trigrams).len() {
+            trigrams::injective(trigrams@[low as int], trigram);
+            assert(trigrams@.contains(trigram));
+            assert(trigrams@.to_set() =~= trigrams@.to_set().insert(trigram));
+        }
     }
 }
 
+#[cfg_attr(verus_only, verus_spec(result =>
+    ensures result == (packed(*left) < packed(*right)),
+))]
 fn precedes(left: &Trigram, right: &Trigram) -> bool {
     let (l, r) = (&left.0, &right.0);
+    proof! {
+        trigrams::lexicographic(*left, *right);
+    }
     if l[0] != r[0] {
         return l[0] < r[0];
     }

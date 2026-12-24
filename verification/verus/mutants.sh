@@ -99,6 +99,11 @@ mutant trigram-window-overruns string_plan \
     'while i < string.len() - 2 {' \
     'while i < string.len() - 1 {'
 
+mutant trigram-key-loses-scalar key 'x.0[2] as u64' 'x.0[1] as u64' trigrams
+mutant compaction-repeats-first compact 'a[write] = x;' 'a[write] = a[0];' trigrams
+mutant bulk-window-skipped string_plan 'trigrams.push(trigram);' 'if i % 2 == 0 { trigrams.push(trigram); }'
+mutant edge-capped-early alternate 'all_prefixes.len() <= MAX_STRINGS' 'all_prefixes.len() < MAX_STRINGS'
+
 mutant first-branch-is-required required_literal \
     'Shape::Opaque | Shape::Alternate(_) => empty,' \
     'Shape::Opaque => empty,
