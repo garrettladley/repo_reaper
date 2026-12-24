@@ -3,7 +3,7 @@ mod pair;
 use std::{collections::BTreeMap, iter::repeat_n};
 
 pub(crate) use pair::ranked_pair;
-use repo_reaper_index::{PostingList, RankedIndexReader, TermDocument};
+use repo_reaper_index::{PositionSlice, PostingList, RankedIndexReader, TermDocument};
 use repo_reaper_query::{AnalyzedQuery, QueryPhrase};
 use repo_reaper_search_kernel::{Cursor, minimum_span};
 use repo_reaper_types::{DocId, DocumentField};
@@ -78,7 +78,16 @@ pub(crate) fn prepare<'a, I: RankedIndexReader>(
     query: &AnalyzedQuery,
     config: &ProximityConfig,
 ) -> Prepared<I::Postings<'a>> {
-    let mut terms = if query.len() < 2 || config.window == 0 || config.proximity_boost == 0.0 {
+    prepare_resolved(index, query, config, window_terms(index, query, config))
+}
+
+/// In query order for BM25. A missing list rules out the entire window.
+pub(crate) fn window_terms<'a, I: RankedIndexReader>(
+    index: &'a I,
+    query: &AnalyzedQuery,
+    config: &ProximityConfig,
+) -> Vec<I::Postings<'a>> {
+    if query.len() < 2 || config.window == 0 || config.proximity_boost == 0.0 {
         Vec::new()
     } else {
         query
@@ -86,7 +95,15 @@ pub(crate) fn prepare<'a, I: RankedIndexReader>(
             .map(|(term, _)| index.postings(term))
             .collect::<Option<Vec<_>>>()
             .unwrap_or_default()
-    };
+    }
+}
+
+pub(crate) fn prepare_resolved<'a, I: RankedIndexReader>(
+    index: &'a I,
+    query: &AnalyzedQuery,
+    config: &ProximityConfig,
+    mut terms: Vec<I::Postings<'a>>,
+) -> Prepared<I::Postings<'a>> {
     // An absent term rules out the entire window. Check rarer lists first.
     terms.sort_unstable_by_key(PostingList::len);
     let mut prepared = Prepared {
@@ -207,7 +224,7 @@ impl<P: PostingList> Prepared<P> {
         if self.terms.is_empty() || !scratch.find(&self.terms, doc_id) {
             return phrases;
         }
-        let proximity = if scratch.content()
+        let proximity = if scratch.content(config.window)
             && let Some(span) = minimum_span(&mut scratch.cursors)
         {
             config.distance_bonus(span)
@@ -232,15 +249,13 @@ impl<'a> Scratch<'a> {
 
     // Only the complete token stream preserves document adjacency. Fragments
     // can duplicate a source occurrence or join terms from distant lines.
-    fn content(&mut self) -> bool {
-        self.cursors.clear();
-        for &doc in &self.documents {
-            let Some(positions) = doc.field_positions(DocumentField::Content) else {
-                return false;
-            };
-            self.cursors.push(Cursor::from_slice(positions));
-        }
-        true
+    #[inline]
+    fn content(&mut self, window: u32) -> bool {
+        let rows = self
+            .documents
+            .iter()
+            .map(|doc| doc.field_positions(DocumentField::Content));
+        prepare_cursors(rows, window, &mut self.cursors)
     }
 
     fn phrase_count<const LIMIT: usize>(
@@ -251,12 +266,52 @@ impl<'a> Scratch<'a> {
         if lists.len() < 2 || !self.find(lists, doc_id) {
             return 0;
         }
-        if self.content() {
+        // A phrase can be longer than the proximity window.
+        if self.content(u32::MAX) {
             count_aligned::<LIMIT>(&mut self.cursors)
         } else {
             0
         }
     }
+}
+
+#[inline]
+fn prepare_cursors<'a>(
+    rows: impl Iterator<Item = Option<PositionSlice<'a>>>,
+    window: u32,
+    cursors: &mut Vec<Cursor<'a>>,
+) -> bool {
+    cursors.clear();
+    let mut latest = 0;
+    let mut limit = u32::MAX;
+    for positions in rows {
+        let Some(positions) = positions else {
+            return false;
+        };
+        // A covering interval ends at or after every first occurrence.
+        // A singleton forces it to end within one window of that position.
+        latest = latest.max(positions.first());
+        if positions.gap_count() == 0 {
+            limit = limit.min(positions.first().saturating_add(window));
+        }
+        if latest > limit {
+            return false;
+        }
+        cursors.push(Cursor::from_slice(positions));
+    }
+    // A position below this floor cannot share a qualifying interval
+    // with the latest first occurrence. A seek may overshoot and still
+    // keep the best interval, so check the new position for exhaustion.
+    if latest > window {
+        let start = latest - window;
+        for cursor in cursors {
+            cursor.seek(start);
+            if cursor.position() < start {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 #[inline]
@@ -369,7 +424,97 @@ mod tests {
         );
     }
 
+    #[test]
+    fn proximity_skips_only_positions_outside_every_scoring_window() {
+        let config = config();
+        let cases = [
+            ("near.z", "red blue gold", 2, 1.0),
+            ("edge.z", "red gray gray blue gold", 4, 0.0),
+            ("late.z", "red red red gray gray gold blue red", 2, 0.0),
+            (
+                "far.z",
+                "red blue gold gray gray gray red blue gold",
+                2,
+                2.0,
+            ),
+        ];
+        let sources = cases
+            .iter()
+            .map(|(path, text, ..)| ((*path).into(), vec![*text]))
+            .collect::<BTreeMap<_, _>>();
+        let mut index = InvertedIndex::from_documents(&[]);
+        index.add_regions(&sources, &config, IndexMode::Ranked, None);
+        let query = AnalyzedQuery::new_code_search(r#""red blue gold""#, &config);
+        for window in [0, 1, 2, 3, 4, 8, u32::MAX] {
+            let params = ProximityConfig {
+                window,
+                phrase_boost: 0.13,
+                proximity_boost: 0.75,
+            };
+            for (path, _, span, count) in cases {
+                let id = index.doc_id(Path::new(path)).unwrap();
+                let actual = super::positional_bonus(&index, &query, id, &params);
+                let expected = count * params.phrase_boost + params.distance_bonus(span);
+                assert_eq!(
+                    actual.to_bits(),
+                    expected.to_bits(),
+                    "{path} window {window}"
+                );
+            }
+        }
+    }
+
+    fn clipped_span(rows: &[Vec<u32>], window: u32) -> Option<u32> {
+        let lists = rows
+            .iter()
+            .map(|row| PositionList::from_positions(row))
+            .collect::<Vec<_>>();
+        let mut cursors = Vec::new();
+        let views = lists
+            .iter()
+            .map(|row| row.as_ref().map(PositionList::as_slice));
+        if !super::prepare_cursors(views, window, &mut cursors) {
+            return None;
+        }
+        super::minimum_span(&mut cursors).filter(|&span| span <= window)
+    }
+
+    #[test]
+    fn strict_conflict_keeps_boundary_hits_and_seek_can_overshoot() {
+        assert_eq!(clipped_span(&[vec![0, 6], vec![7], vec![4, 8]], 2), Some(2));
+        assert_eq!(clipped_span(&[vec![0, 1], vec![7], vec![4, 8]], 2), None);
+        let last = u32::MAX;
+        let near_limit = [vec![last - 2], vec![1, last - 1], vec![last]];
+        assert_eq!(clipped_span(&near_limit, 1), None);
+        assert_eq!(clipped_span(&near_limit, 2), Some(2));
+        assert_eq!(clipped_span(&near_limit, 3), Some(2));
+        assert_eq!(clipped_span(&[vec![0], vec![last]], last), Some(last));
+        assert_eq!(clipped_span(&[vec![last], vec![0, last]], 0), Some(0));
+    }
+
     quickcheck::quickcheck! {
+        fn bounded_spans_match_all_left_endpoints(input: Vec<Vec<u8>>, variant: u8) -> bool {
+            let rows = input.iter().take(6).map(|raw| {
+                let mut row = raw.iter().take(10).map(|&v| {
+                    let x = u32::from(v % 32);
+                    if v < 128 { x } else { u32::MAX - x }
+                }).collect::<Vec<_>>();
+                row.sort_unstable();
+                row
+            }).collect::<Vec<_>>();
+            let window = if variant < 128 { u32::from(variant % 32) }
+                else { u32::MAX - u32::from(variant % 32) };
+            // Try each original occurrence as the left endpoint and find
+            // the earliest covering right endpoint by scanning from scratch.
+            let expected = rows.iter().flatten().filter_map(|&left| {
+                let right = rows.iter().try_fold(left, |end, row| {
+                    row.iter().find(|&&p| p >= left).map(|&p| end.max(p))
+                })?;
+                Some(right - left)
+            }).min().filter(|&span| span <= window);
+            clipped_span(&rows, window) == expected
+        }
+
         fn copies_preserve_overlaps_and_score_bits(seq: Vec<u8>, variant: u8) -> bool {
             let config = config();
             let cases = ["red red", "blue red", "red red red", "red blue red", "red pink", "RED RED"];

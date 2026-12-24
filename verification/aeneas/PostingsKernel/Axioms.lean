@@ -13,6 +13,7 @@ import PostingsKernel.Comments
 import PostingsKernel.RepeatPhrase
 import PostingsKernel.EventRanges
 import PostingsKernel.LiveRows
+import PostingsKernel.BoundProximity
 import PostingsKernel.Proofs
 
 /-! Fails the build on `sorry` or any non-standard axiom. -/

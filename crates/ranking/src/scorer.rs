@@ -89,14 +89,25 @@ fn score_with<'a, S: Scorer, I: RankedIndexReader + Sync>(
         .map(|(term, _)| index.doc_freq(term))
         .max()
         .unwrap_or(0);
+    let lists = query
+        .terms()
+        .filter_map(|entry| index.postings(entry.0).map(|list| (entry, list)));
+    score_lists(scorer, index, query, longest, lists)
+}
+
+fn score_lists<'a, 'q, P: PostingList + Sync>(
+    scorer: impl Scorer,
+    index: &'a (impl RankedIndexReader + Sync),
+    query: &'q AnalyzedQuery,
+    longest: usize,
+    lists: impl Iterator<Item = ((&'q Term, &'q QueryTerm), P)>,
+) -> Vec<Candidate<'a>> {
     if longest == 0 {
         return Vec::new();
     }
     let mut scores = ScoreAccumulator::with_hint(index.num_docs(), longest);
-    for (term, info) in query.terms() {
-        if let Some(documents) = index.postings(term) {
-            scorer.score(index, query, term, *info, &documents, &mut scores);
-        }
+    for ((term, info), documents) in lists {
+        scorer.score(index, query, term, *info, &documents, &mut scores);
     }
     scores
         .into_iter()
@@ -144,11 +155,18 @@ impl RankingAlgo {
                 {
                     return selected;
                 }
-                let mut scores = score_with(bm, index, query);
+                let terms = crate::proximity::window_terms(index, query, config);
+                let mut scores = if terms.is_empty() {
+                    score_with(bm, index, query)
+                } else {
+                    // Score in query order before sorting the lists by rarity.
+                    let longest = terms.iter().map(PostingList::len).max().unwrap_or(0);
+                    score_lists(bm, index, query, longest, query.terms().zip(&terms))
+                };
                 if scores.is_empty() {
                     return selection::finish(scores, top_n);
                 }
-                let prepared = crate::proximity::prepare(index, query, config);
+                let prepared = crate::proximity::prepare_resolved(index, query, config, terms);
                 if !prepared.is_empty() {
                     let mut scratch = crate::proximity::Scratch::default();
                     for candidate in &mut scores {
@@ -247,6 +265,7 @@ mod tests {
     use std::{
         collections::{HashMap, HashSet},
         path::{Path, PathBuf},
+        sync::atomic::{AtomicUsize, Ordering},
     };
 
     use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
@@ -618,6 +637,7 @@ mod tests {
     }
 
     struct OwnedPostingsReader {
+        reads: AtomicUsize,
         postings: HashMap<Term, OwnedPostingList>,
         documents: HashMap<DocId, DocumentMetadata>,
     }
@@ -626,6 +646,7 @@ mod tests {
         type Postings<'a> = OwnedPostingList;
 
         fn postings(&self, term: &Term) -> Option<Self::Postings<'_>> {
+            self.reads.fetch_add(1, Ordering::Relaxed);
             self.postings.get(term).cloned()
         }
 
@@ -707,6 +728,87 @@ mod tests {
     }
 
     #[test]
+    fn proximity_reuses_owned_lists_without_reordering_term_scores() {
+        use super::RankingAlgorithm;
+        let config = test_config();
+        // Query order differs from posting frequency order. Repeated
+        // contents exercise tied cutoffs on both selection paths.
+        let files = (0..44)
+            .map(|i| {
+                let text = match i % 4 {
+                    0 => "blue red gold",
+                    1 => "red blue",
+                    2 => "blue gold gold blue red red",
+                    _ => "blue",
+                };
+                (PathBuf::from(format!("{i}.txt")), vec![text])
+            })
+            .collect();
+        let mut index = InvertedIndex::from_documents(&[]);
+        index.add_regions(&files, &config, repo_reaper_index::IndexMode::Ranked, None);
+        let reader = OwnedPostingsReader {
+            reads: AtomicUsize::new(0),
+            postings: index
+                .postings_iter()
+                .map(|(t, p)| (t.clone(), p.clone()))
+                .collect(),
+            documents: index.documents().map(|m| (m.id, m.clone())).collect(),
+        };
+        for (third, weight, boost) in [
+            ("gold", 1.0, 0.75),
+            ("gold", f64::from_bits(1), -0.17),
+            ("gold", f64::MAX, 0.25),
+            ("gold", 2.0, f64::MAX),
+            ("missing", 1.0, 1.0),
+        ] {
+            let query = AnalyzedQuery::from_weights(
+                "probe",
+                HashMap::from([
+                    (Term("blue".into()), weight),
+                    (Term("red".into()), 0.27),
+                    (Term(third.into()), 0.13),
+                ]),
+            );
+            let params = ProximityConfig {
+                window: 2,
+                proximity_boost: boost,
+                ..Default::default()
+            };
+            let mut expected = bm25().score(&index, &query).0;
+            for row in &mut expected {
+                let id = index.doc_id(&row.doc_path).unwrap();
+                row.score += crate::proximity::positional_bonus(&index, &query, id, &params);
+            }
+            let ranker = RankingAlgo::BM25Proximity(Default::default(), params);
+            let bits = |r: &super::Score| (r.doc_path.clone(), r.score.to_bits());
+            reader.reads.store(0, Ordering::Relaxed);
+            let raw = ranker.score(&reader, &query);
+            assert!(raw.0.iter().map(bits).eq(expected.iter().map(bits)));
+            if third == "gold" {
+                assert_eq!(reader.reads.load(Ordering::Relaxed), query.len());
+            }
+            for row in &mut expected {
+                let id = index.doc_id(&row.doc_path).unwrap();
+                row.score += index.document(id).unwrap().quality_signals.prior_score();
+            }
+            expected.sort_unstable_by(|a, b| {
+                b.score
+                    .total_cmp(&a.score)
+                    .then(a.doc_path.cmp(&b.doc_path))
+            });
+            for k in [0, 1, 3, 32, 33, usize::MAX] {
+                let ranked = ranker.rank(&reader, &query, k);
+                assert_eq!(ranked.is_none(), k == 0);
+                let rows = ranked.into_iter().flat_map(|r| r.0);
+                assert!(
+                    rows.map(|r| bits(&r)).eq(expected.iter().take(k).map(bits)),
+                    "k={k}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn deleted_metadata_does_not_shift_phrase_credit() {
         let config = test_config();
         let dir = tempfile::tempdir().unwrap();
@@ -735,6 +837,7 @@ mod tests {
             .map(|doc| (doc.id, doc.clone()))
             .collect();
         let reader = OwnedPostingsReader {
+            reads: AtomicUsize::new(0),
             postings,
             documents,
         };
@@ -833,6 +936,7 @@ mod tests {
         let first = DocId::from_u32(0);
         let second = DocId::from_u32(1);
         let reader = OwnedPostingsReader {
+            reads: AtomicUsize::new(0),
             postings: HashMap::from([(
                 rust.clone(),
                 OwnedPostingList::new(vec![
