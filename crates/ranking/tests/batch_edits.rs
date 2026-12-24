@@ -4,7 +4,9 @@ use std::{
     path::PathBuf,
 };
 
-use repo_reaper_index::{IndexCorpus, IndexCorpusDocument, IndexCorpusScan, InvertedIndex};
+use repo_reaper_index::{
+    IndexCorpus, IndexCorpusDocument, IndexCorpusScan, IndexMode, InvertedIndex,
+};
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::RankingAlgo;
 use repo_reaper_tokenizer::{Config, n_gram_transform};
@@ -42,13 +44,14 @@ quickcheck::quickcheck! {
         } else {
             InvertedIndex::from_corpus(s, |text| n_gram_transform(text, &config)).index
         };
+        let mode = if fielded { IndexMode::Fielded } else { IndexMode::Plain };
         let mut actual = build(&source);
         for batch in raw.chunks(9).take(4) {
             let removed:Vec<_> = batch.iter().filter(|&&x| x%4==0).map(|&x| doc(x/4,x).path).collect();
             let changed:Vec<_> = batch.iter().filter(|&&x| x%4!=0).map(|&x| doc(x/4,x)).collect();
             for p in &removed { source.0.remove(p); }
             for d in &changed { source.0.insert(d.path.clone(),d.clone()); }
-            actual.replace_batch(&removed, changed, &config, fielded);
+            actual.replace_batch(&removed, changed, &config, mode);
             let rebuilt=build(&source);
             if actual.corpus_stats(20)!=rebuilt.corpus_stats(20) { return false; }
             for (term, list) in rebuilt.postings_iter() {

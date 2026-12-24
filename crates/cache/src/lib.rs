@@ -12,9 +12,9 @@ use std::{
 
 use repo_reaper_index::{
     FileSystemIndexCorpus, IndexBuildReport, IndexCorpus, IndexCorpusDocument, IndexCorpusScan,
-    InvertedIndex, snapshot::config_hash,
+    IndexMode, InvertedIndex, snapshot::config_hash,
 };
-use repo_reaper_tokenizer::{Config, n_gram_transform};
+use repo_reaper_tokenizer::Config;
 use repo_reaper_types::Term;
 use serde::{Deserialize, Serialize};
 
@@ -56,8 +56,10 @@ pub enum Status {
 }
 
 pub struct Loaded {
-    /// If a term projection was requested, this index is only valid for
-    /// that query. Never use a projection for feedback or cosine norms.
+    /// The cache retains field statistics and positions, omitting captured
+    /// source fragments and syntax spans. If a term projection was requested,
+    /// this index is only valid for that query. Never use a projection for
+    /// feedback or cosine norms.
     pub index: InvertedIndex,
     pub status: Status,
     pub tracker: Option<Tracker>,
@@ -97,7 +99,7 @@ impl Tracker {
                 &delta.removed,
                 delta.changed,
                 config,
-                self.key.layout.fielded,
+                IndexMode::for_ranking(self.key.layout.fielded),
             );
             self.previous = delta.current;
             status
@@ -205,11 +207,7 @@ fn build(
         source: corpus,
         fingerprints: RefCell::default(),
     };
-    let result = if fielded {
-        InvertedIndex::from_corpus_fielded(&recording, config)
-    } else {
-        InvertedIndex::from_corpus(&recording, |text| n_gram_transform(text, config))
-    };
+    let result = InvertedIndex::with_mode(&recording, config, IndexMode::for_ranking(fielded));
     (result.index, recording.fingerprints.into_inner())
 }
 
@@ -271,7 +269,12 @@ pub fn prepare(
                     changed: delta.changed.len(),
                     removed: delta.removed.len(),
                 };
-                index.replace_batch(&delta.removed, delta.changed, config, layout.fielded);
+                index.replace_batch(
+                    &delta.removed,
+                    delta.changed,
+                    config,
+                    IndexMode::for_ranking(layout.fielded),
+                );
                 tracker.persist(&index)?;
                 status
             };

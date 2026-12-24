@@ -1,7 +1,7 @@
 use std::{collections::HashMap, path::Path, sync::OnceLock};
 
 use repo_reaper_documents::{
-    DocumentCatalog, DocumentMetadata, DocumentMetadataUpdate, DocumentRegistry,
+    DocumentCatalog, DocumentMetadata, DocumentMetadataUpdate, DocumentRegistry, FieldSpan,
     StaticQualitySignals,
 };
 pub use repo_reaper_search_kernel::PositionList;
@@ -15,6 +15,23 @@ use crate::{
     fields::Fields,
     idf,
 };
+
+/// Choose which intermediate information lives beyond tokenization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexMode {
+    /// Unfielded frequencies from the configured n-gram analyzer.
+    Plain,
+    /// Field statistics and positions, without copies of syntax captures.
+    Ranked,
+    /// Also keep the captured text and source spans for programmatic inspection.
+    Fielded,
+}
+
+impl IndexMode {
+    pub fn for_ranking(fielded: bool) -> Self {
+        if fielded { Self::Ranked } else { Self::Plain }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CorpusStats {
@@ -162,7 +179,15 @@ impl InvertedIndex<DocumentRegistry> {
     where
         C: IndexCorpus,
     {
-        Self::build_with(corpus, |doc| Self::analyze_fielded_document(doc, config))
+        Self::with_mode(corpus, config, IndexMode::Fielded)
+    }
+
+    pub fn with_mode(
+        corpus: &impl IndexCorpus,
+        config: &Config,
+        mode: IndexMode,
+    ) -> IndexBuildResult {
+        Self::build_with(corpus, |doc| Self::analyze(doc, config, mode))
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.index.build", level = "info", skip_all, fields(workers = rayon::current_num_threads())))]
@@ -245,13 +270,34 @@ where
         }
     }
 
-    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.index.document", level = "debug", skip_all, fields(bytes = document.content.len())))]
-    fn analyze_fielded_document(
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.index.document", level = "debug", skip_all, fields(bytes = document.content.len(), ?mode)))]
+    fn analyze(
         document: IndexCorpusDocument,
         config: &Config,
+        mode: IndexMode,
     ) -> ProcessedDocument {
+        if mode == IndexMode::Plain {
+            return Self::analyze_document(document, &|text| {
+                repo_reaper_tokenizer::n_gram_transform(text, config)
+            });
+        }
         let file_type = FileType::detect(&document.path);
         let fields = Fields::analyze(&document.path, &document.content, file_type, config);
+        let features = if mode == IndexMode::Fielded {
+            fields.features
+        } else {
+            Vec::new()
+        };
+        let field_spans = features
+            .iter()
+            .filter_map(|feature| {
+                feature.span.map(|span| FieldSpan {
+                    field: feature.field,
+                    start_byte: span.start,
+                    end_byte: span.end,
+                })
+            })
+            .collect();
         let token_length = fields.lengths.iter().sum();
         let field_lengths = DocumentField::ALL
             .into_iter()
@@ -266,8 +312,8 @@ where
                 .collect(),
             metadata: DocumentMetadataUpdate {
                 field_lengths,
-                field_spans: fields.spans,
-                features: fields.features,
+                field_spans,
+                features,
                 token_length,
                 file_size_bytes: document.file_size_bytes,
                 file_type,
@@ -420,13 +466,14 @@ where
 
         match crate::corpus::read_source(path) {
             Ok(content) => {
-                let document = Self::analyze_fielded_document(
+                let document = Self::analyze(
                     IndexCorpusDocument {
                         path: path.to_path_buf(),
                         file_size_bytes: content.len() as u64,
                         content,
                     },
                     config,
+                    IndexMode::Fielded,
                 );
                 Self::insert_processed_document(&mut self.documents, &mut self.postings, document);
             }
@@ -443,7 +490,7 @@ where
         removed: &[std::path::PathBuf],
         mut changed: Vec<IndexCorpusDocument>,
         config: &Config,
-        fielded: bool,
+        mode: IndexMode,
     ) {
         if removed.is_empty() && changed.is_empty() {
             return;
@@ -480,13 +527,7 @@ where
             });
         }
         for doc in changed {
-            let processed = if fielded {
-                Self::analyze_fielded_document(doc, config)
-            } else {
-                Self::analyze_document(doc, &|text| {
-                    repo_reaper_tokenizer::n_gram_transform(text, config)
-                })
-            };
+            let processed = Self::analyze(doc, config, mode);
             Self::insert_processed_document(&mut self.documents, &mut self.postings, processed);
         }
     }

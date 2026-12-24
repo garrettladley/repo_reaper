@@ -512,3 +512,24 @@ theorem sort_keys {Path Key : Type} (files : List Path) (key : Path → Key)
       cmp (key files[i]) (key files[j]) := by simp
 
 end Retrieval
+
+namespace Retrieval
+
+/-- A ranking update consumes the analyzed document and ranking state alone.
+    Retaining arbitrary extra capture information after each update, including
+    edits and removals, then projecting produces the same ranking state. -/
+theorem drop_captures {State Captures Change : Type}
+    (apply : State → Change → State)
+    (retain : Captures → State → Change → Captures)
+    (changes : List Change) (s : State) (c : Captures) :
+    (changes.foldl
+      (fun (prev : State × Captures) event =>
+        (apply prev.1 event, retain prev.2 prev.1 event)) (s, c)).1 =
+      changes.foldl apply s := by
+  induction changes generalizing s c with
+  | nil => rfl
+  | cons head tail ih =>
+    simp only [List.foldl_cons]
+    apply ih
+
+end Retrieval

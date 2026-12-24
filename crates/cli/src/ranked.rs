@@ -6,14 +6,14 @@ use std::{
 
 use anyhow::Result;
 use repo_reaper_cache::prepare;
-use repo_reaper_index::{FileSystemIndexCorpus, InvertedIndex};
+use repo_reaper_index::{FileSystemIndexCorpus, IndexMode, InvertedIndex};
 use repo_reaper_passages::{Passage, PassageQuery};
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::{
     RankingAlgo, Score, ScoreExplanation, feedback::expand_query_with_feedback,
 };
 use repo_reaper_rg_input::Scope;
-use repo_reaper_tokenizer::{Config as ReaperConfig, FieldAnalyzer, n_gram_transform};
+use repo_reaper_tokenizer::{Config as ReaperConfig, FieldAnalyzer};
 
 use crate::{
     Args,
@@ -217,9 +217,5 @@ fn prepare_ranked_search(
     // One-shot searches without persistence avoid computing content digests.
     let corpus = FileSystemIndexCorpus::new(directory, Some(scope.prefix()))
         .with_respect_gitignore(layout.respect_gitignore);
-    Ok(if layout.fielded {
-        InvertedIndex::from_corpus_fielded(&corpus, config).index
-    } else {
-        InvertedIndex::from_corpus(&corpus, |s| n_gram_transform(s, config)).index
-    })
+    Ok(InvertedIndex::with_mode(&corpus, config, IndexMode::for_ranking(layout.fielded)).index)
 }

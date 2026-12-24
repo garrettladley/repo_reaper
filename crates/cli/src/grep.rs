@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::Result;
-use repo_reaper_index::{IndexCorpusDocument, InvertedIndex};
+use repo_reaper_index::{IndexCorpusDocument, IndexMode, InvertedIndex};
 use repo_reaper_passages::{Passage, PassageQuery};
 use repo_reaper_rg_input::{Block, Matches, Scope};
 use repo_reaper_tokenizer::{Config, FieldAnalyzer};
@@ -56,7 +56,7 @@ pub(crate) fn augment(
         &[],
         changed,
         config,
-        args.ranking_algorithm.needs_fielded_index(),
+        IndexMode::for_ranking(args.ranking_algorithm.needs_fielded_index()),
     );
     Ok(())
 }

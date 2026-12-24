@@ -2,7 +2,6 @@
 
 use std::{collections::HashMap, path::Path};
 
-use repo_reaper_documents::FieldSpan;
 use repo_reaper_tokenizer::{Config, FieldAnalyzer};
 use repo_reaper_types::{DocumentFeature, DocumentField, FileType, Term};
 
@@ -12,23 +11,12 @@ pub(crate) struct Fields {
     pub terms: HashMap<Term, TermBuilder>,
     pub lengths: [usize; DocumentField::ALL.len()],
     pub features: Vec<DocumentFeature>,
-    pub spans: Vec<FieldSpan>,
 }
 
 impl Fields {
     pub fn analyze(path: &Path, content: &str, file_type: FileType, config: &Config) -> Self {
         let mut features = extract_features(path, content, file_type);
         features.retain(|feature| !feature.text.trim().is_empty());
-        let spans = features
-            .iter()
-            .filter_map(|feature| {
-                feature.span.map(|span| FieldSpan {
-                    field: feature.field,
-                    start_byte: span.start,
-                    end_byte: span.end,
-                })
-            })
-            .collect();
         let mut terms = HashMap::<Term, TermBuilder>::new();
         let mut lengths = [0; DocumentField::ALL.len()];
         // Fielded queries use literal code tokens everywhere. Stemming even
@@ -75,7 +63,6 @@ impl Fields {
             terms,
             lengths,
             features,
-            spans,
         }
     }
 }

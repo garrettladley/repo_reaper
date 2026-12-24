@@ -203,3 +203,37 @@ fn refresh_handles_ignore_rules_nested_cache_and_large_changes() {
     tracker.refresh(&mut live.index, &config).unwrap();
     assert!(live.index.doc_id(Path::new("file.txt")).is_none());
 }
+
+#[test]
+fn cache_retains_ranking_inputs_without_copies_of_source_captures() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cache = root.join("cache");
+    let config = config();
+    let load = || prepare(root, Some(&cache), &config, LAYOUT, false, None).unwrap();
+    let source = root.join("module.rs");
+    for name in ["oldTag", "newTag"] {
+        fs::write(
+            &source,
+            format!("// alpha beta\nfn {name}() {{ let key = \"hello world\"; }}\n"),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let compact = load().index;
+            let rich = fresh(root, &cache, &config);
+            same_results(&compact, &rich, &config);
+            let mut expected = rich.documents().next().unwrap().clone();
+            assert!(!expected.features.is_empty());
+            expected.features.clear();
+            expected.field_spans.clear();
+            assert_eq!(compact.documents().next().unwrap(), &expected);
+            for (term, list) in rich.postings_iter() {
+                let actual = compact.get_postings(term).unwrap();
+                assert_eq!(actual.len(), list.len());
+                for (id, row) in list {
+                    assert_eq!(actual.get(&id), Some(row));
+                }
+            }
+        }
+    }
+}
