@@ -45,6 +45,46 @@ verus! {
     }
 }
 
+#[cfg(verus_only)]
+verus! {
+    pub open spec fn quartet(a:u8, b:u8, c:u8, d:u8) -> u8 {
+        a | (b << 2u32) | (c << 4u32) | (d << 6u32)
+    }
+}
+
+/// Four consecutive Unicode scalars share a byte. The category goes
+/// above the four ASCII flags, so it cannot change component boundaries.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures
+        out & 15 == 0,
+        forall|a:u8, b:u8, c:u8, d:u8| a < 4 && b < 4 && c < 4 && d < 4
+            && #[trigger] quartet(a,b,c,d) == packed ==>
+            out == ((if scalar % 4 == 0 { a } else if scalar % 4 == 1 { b }
+                else if scalar % 4 == 2 { c } else { d }) << 4u32),
+))]
+pub fn unicode_flags(packed: u8, scalar: u32) -> u8 {
+    let shift = (scalar & 3) << 1;
+    proof! {
+        assert(((scalar & 3u32) << 1u32) < 8) by(bit_vector);
+    }
+    let out = ((packed >> shift) & 3) << 4;
+    proof! {
+        assert((((packed >> shift) & 3u8) << 4u32) & 15u8 == 0) by(bit_vector);
+        assert forall|a:u8, b:u8, c:u8, d:u8| a < 4 && b < 4 && c < 4 && d < 4
+            && #[trigger] quartet(a,b,c,d) == packed implies
+            out == ((if scalar % 4 == 0 { a } else if scalar % 4 == 1 { b }
+                else if scalar % 4 == 2 { c } else { d }) << 4u32) by {
+            assert((((packed >> ((scalar & 3u32) << 1u32)) & 3u8) << 4u32)
+                == ((if scalar % 4u32 == 0 { a } else if scalar % 4u32 == 1 { b }
+                else if scalar % 4u32 == 2 { c } else { d }) << 4u32)) by(bit_vector)
+                requires a < 4, b < 4, c < 4, d < 4,
+                    packed == a | (b << 2u32) | (c << 4u32) | (d << 6u32);
+        }
+    }
+    out
+}
+
 /// Bits 0 through 3 mean ASCII lowercase, uppercase, digit and separator.
 /// Higher bits are reserved for normalization and cannot introduce a split.
 #[inline]

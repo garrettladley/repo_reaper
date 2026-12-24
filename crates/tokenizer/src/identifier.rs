@@ -86,6 +86,18 @@ const JOIN: u8 = 8;
 const UNICODE: u8 = 16;
 const CASE_CHANGE: u8 = 32;
 
+#[inline]
+fn unicode_class(c: char) -> u8 {
+    static PAGES: &[u8; ((char::MAX as usize >> 8) + 1) * 2] =
+        include_bytes!(concat!(env!("OUT_DIR"), "/pages.bin"));
+    static CLASSES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/classes.bin"));
+    let code = c as usize;
+    let i = (code >> 8) * 2;
+    let page = u16::from_le_bytes([PAGES[i], PAGES[i + 1]]);
+    let packed = CLASSES[usize::from(page) * 64 + (code & 255) / 4];
+    repo_reaper_search_kernel::unicode_flags(packed, c as u32)
+}
+
 const BYTE_CLASS: [u8; 256] = {
     let mut table = [0; 256];
     let mut i = 0;
@@ -136,11 +148,7 @@ pub(crate) fn scan(text: &str) -> impl Iterator<Item = Word<'_>> {
             if class == UNICODE {
                 let c = text[pos..].chars().next()?;
                 pos += c.len_utf8();
-                if !unicode_ident::is_xid_continue(c) {
-                    class = 0;
-                } else if classes & CASE_CHANGE == 0 && c.to_lowercase().ne(std::iter::once(c)) {
-                    class = CASE_CHANGE;
-                }
+                class = unicode_class(c);
             } else {
                 pos += 1;
             }
@@ -205,6 +213,20 @@ mod tests {
     use super::identifier_token_stream;
 
     #[test]
+    fn every_non_ascii_scalar_matches_the_reference_predicates() {
+        for c in '\u{80}'..=char::MAX {
+            let expected = if !unicode_ident::is_xid_continue(c) {
+                0
+            } else if c.to_lowercase().ne(std::iter::once(c)) {
+                super::CASE_CHANGE
+            } else {
+                super::UNICODE
+            };
+            assert_eq!(super::unicode_class(c), expected, "U+{:04X}", c as u32);
+        }
+    }
+
+    #[test]
     fn byte_table_agrees_with_unicode_and_case_predicates() {
         for byte in 0..=127u8 {
             let class = super::BYTE_CLASS[byte as usize];
@@ -224,6 +246,19 @@ mod tests {
     quickcheck::quickcheck! {
         fn scan_agrees_with_character_splitting(text: String) -> bool {
             super::lexemes(&text).eq(text.split(|c| !super::is_lexeme_char(c)).filter(|s| !s.is_empty()))
+        }
+
+        fn scan_flags_agree_with_case_and_component_predicates(text: String) -> bool {
+            super::scan(&text).all(|word| {
+                let raw = word.raw;
+                let lower = raw.bytes().any(|b| b.is_ascii_lowercase());
+                let upper = raw.bytes().any(|b| b.is_ascii_uppercase());
+                let digit = raw.bytes().any(|b| b.is_ascii_digit());
+                let mixed = raw.contains(['-', '_']) || (upper && lower) || (digit && (upper || lower));
+                let change = raw.chars().any(|c| !c.is_ascii() && c.to_lowercase().ne(std::iter::once(c)));
+                word.has_uppercase() == upper && word.unicode_lowercase() == change
+                    && word.is_compound() == mixed
+            })
         }
     }
 

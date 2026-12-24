@@ -105,6 +105,29 @@ theorem staged_read (valid definiteError : Bytes → Bool)
         List.nil_append]
     split <;> rfl
 
+/-- Each entry maps a block of 256 code points to a shared 64-byte page.
+    Given equality of the stored and generated pages, indexing by byte
+    and lane recovers the original code point's category. The bit-level
+    unpacking is checked separately in the Rust kernel. -/
+theorem unicode_page {Byte Class : Type} (category : Nat → Class)
+    (unpack : Byte → Nat → Class) (page : Nat → Nat) (data : Nat → Byte)
+    (blocks : Nat) (valid : ∀ p, p < 4352 → page p < blocks)
+    (generated : ∀ p, p < 4352 → ∀ b, b < 64 → ∀ lane, lane < 4 →
+      unpack (data (page p * 64 + b)) lane = category (p * 256 + b * 4 + lane))
+    (code : Nat) (scalar : code < 1114112) :
+    let p := code / 256
+    let b := code % 256 / 4
+    p * 2 + 1 < 8704 ∧ page p * 64 + b < blocks * 64 ∧
+      unpack (data (page p * 64 + b)) (code % 4) = category code := by
+  dsimp only
+  have p : code / 256 < 4352 := by omega
+  have b : code % 256 / 4 < 64 := by omega
+  have bound := valid _ p
+  refine ⟨by omega, by omega, ?_⟩
+  rw [generated _ p _ b _ (by omega)]
+  congr 1
+  omega
+
 end Retrieval.Source
 
 namespace Retrieval.Paths

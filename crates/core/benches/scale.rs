@@ -14,7 +14,7 @@ use repo_reaper_core::{
     query::AnalyzedQuery,
     ranking::RankingAlgo,
     regex_search::{RegexSearchEngine, signature_admits},
-    tokenizer::{FieldAnalyzer, n_gram_transform},
+    tokenizer::{FieldAnalyzer, identifier::lexemes, n_gram_transform},
 };
 use repo_reaper_workload::{SCALES, SEED, generate};
 use rust_stemmers::{Algorithm, Stemmer};
@@ -229,9 +229,24 @@ fn scale(c: &mut Criterion) {
             "mixed",
             "def выдача_заказов(識別子, Δείγμα, índice, İsim): return 取得_注文(識別子)\n",
         ),
+        (
+            "prose",
+            "when the last worker leaves the queue, cancel the running jobs.\n",
+        ),
+        (
+            "dense",
+            "x = (a[i] << 7) | (b[j] >> 1); ++i; j += 2; a[0] &= 0xff;\n",
+        ),
     ] {
         let text = line.repeat(256);
         lexical.throughput(Throughput::Bytes(text.len() as u64));
+        lexical.bench_function(format!("scan/{label}"), |b| {
+            b.iter(|| {
+                for word in lexemes(black_box(&text)) {
+                    black_box(word);
+                }
+            });
+        });
         lexical.bench_function(label, |b| {
             b.iter(|| {
                 let mut words = 0;

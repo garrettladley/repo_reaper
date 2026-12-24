@@ -112,6 +112,8 @@ mutant leave-out-third-component join_shortens 'word.len() != a.len() + b.len() 
 mutant skip-second-byte component_end 'let mut i = start + 1;' 'let mut i = start + 2;' segment
 mutant lowercase-acronym-split component_end 'a_upper && b_upper' 'a_lower && b_upper' segment
 mutant skip-word-separators may_split '0 | 1 | 2 | 4)' '0 | 1 | 2 | 4 | 8)' segment
+mutant wrong-scalar-offset unicode_flags 'let shift = (scalar & 3) << 1;' 'let shift = (scalar & 2) << 1;' segment
+mutant lose-case-change unicode_flags '((packed >> shift) & 3) << 4' '((packed >> shift) & 1) << 4' segment
 mutant skip-a-position advance 'self.offset += 1;' 'self.offset += 2;' window
 mutant seek-misses-equal seek 'while self.current < target' 'while self.current <= target' window
 mutant seek-wrong-extreme extremes 'rows[i].current < rows[first].current' 'rows[i].current > rows[first].current' window
