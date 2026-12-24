@@ -1,5 +1,6 @@
 """Query synthesis takes issue text only. Labels are a separate pass over the fix."""
 from collections import Counter
+import math
 import re
 import subprocess
 
@@ -79,10 +80,21 @@ def targets(patch):
 
 
 def metrics(ranked, relevant, k):
-    hits = [i for i, path in enumerate(ranked[:k], 1) if path in relevant]
+    if k <= 0 or not relevant:
+        raise ValueError('expected positive cutoff and at least one target')
+    remaining = set(relevant)
+    gold = len(remaining)
+    hits = []
+    for rank, path in enumerate(ranked[:k], 1):
+        if path in remaining:
+            hits.append(rank)
+            remaining.remove(path)
+    def gain(ranks):
+        return sum(1 / math.log2(rank + 1) for rank in ranks)
     return {
-        'hit': float(bool(hits)), 'precision': len(hits) / k, 'recall': len(hits) / len(relevant),
-        'f1': 2 * len(hits) / (k + len(relevant)),
+        'hit': float(bool(hits)), 'precision': len(hits) / k, 'recall': len(hits) / gold,
+        'f1': 2 * len(hits) / (k + gold),
         'mrr': 1 / hits[0] if hits else 0.0,
-        'map': sum(n / rank for n, rank in enumerate(hits, 1)) / len(relevant),
+        'map': sum(n / rank for n, rank in enumerate(hits, 1)) / gold,
+        'ndcg': gain(hits) / gain(range(1, min(k, gold) + 1)),
     }

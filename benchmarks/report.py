@@ -25,7 +25,7 @@ def load(path):
 
 def interval(deltas):
     rng = random.Random(0x5EEDCAFE)
-    groups = [(sum(values), len(values)) for values in deltas.values()]
+    groups = [(sum(deltas[key]), len(deltas[key])) for key in sorted(deltas)]
     estimates = []
     for _ in range(2000):
         draw = rng.choices(groups, k=len(groups))
@@ -41,13 +41,21 @@ def means(values):
 def paired(rows, current, previous, key):
     deltas = defaultdict(list)
     wins = losses = 0
-    for (ident, row), score in zip(rows.items(), current):
-        delta = score[key] - previous[ident][key]
+    for ident, row in rows.items():
+        delta = current[ident][key] - previous[ident][key]
         deltas[row['repo']].append(delta)
         wins += int(delta > 0)
         losses += int(delta < 0)
     return {key + '_delta': statistics.mean(d for v in deltas.values() for d in v),
             key + '_delta_ci95': interval(deltas), 'wins': wins, 'losses': losses}
+
+
+def paired_files(rows, current, previous):
+    change = paired(rows, current, previous, 'recall')
+    for metric in ('f1', 'mrr', 'map', 'ndcg'):
+        result = paired(rows, current, previous, metric)
+        change.update((key, value) for key, value in result.items() if key.startswith(metric + '_'))
+    return change
 
 
 def passages(rows, k):
@@ -63,19 +71,39 @@ def passages(rows, k):
                     for source in sources}
         result = {key: means(list(values.values())) for key, values in variants.items()}
         for source in variants.keys() - {'rr'}:
-            result['rr_vs_' + source] = paired(rows, variants['rr'].values(), variants[source], 'edit_recall')
+            result['rr_vs_' + source] = paired(rows, variants['rr'], variants[source], 'edit_recall')
         summary[query] = result
     return summary
 
 
+def validate(rows):
+    if not rows:
+        raise ValueError('no tasks in the requested subset')
+    first = next(iter(rows.values()))
+    for ident, row in rows.items():
+        if any(row.get(key) != first.get(key) for key in ('binary', 'algo', 'split', 'mode')):
+            raise ValueError(f'mixed run settings for {ident}')
+        if row['ranked'].keys() != first['ranked'].keys():
+            raise ValueError(f'mixed query types for {ident}')
+        if not row['relevant'] or any(len(paths) > 10 or len(set(paths)) != len(paths)
+                                      for paths in row['ranked'].values()):
+            raise ValueError(f'invalid labels or ranking for {ident}')
+
+
 def summarize(rows, baseline=None, k=10):
+    if not 1 <= k <= 10:
+        raise ValueError('expected k in 1..10')
     if baseline is not None:
         if rows.keys() != baseline.keys():
             raise ValueError('different task sets')
+        validate(baseline)
         for ident, row in rows.items():
             if any(row[key] != baseline[ident][key] for key in
-                   ('dataset', 'base', 'relevant', 'files', 'bytes', 'missing', 'query_hash')):
+                   ('repo', 'dataset', 'base', 'relevant', 'files', 'bytes', 'missing', 'query_hash')):
                 raise ValueError(f'different input for {ident}')
+            if row['ranked'].keys() != baseline[ident]['ranked'].keys():
+                raise ValueError(f'different query types for {ident}')
+    validate(rows)
     summary = {
         'tasks': len(rows), 'repositories': len({row['repo'] for row in rows.values()}),
         'excluded_targets': sum(len(row['missing']) for row in rows.values()),
@@ -90,11 +118,15 @@ def summarize(rows, baseline=None, k=10):
     for query in next(iter(rows.values()))['ranked']:
         def values(row):
             return metrics(row['ranked'][query], row['relevant'], k)
-        current = [values(row) for row in rows.values()]
-        aggregate = means(current)
-        if baseline is not None and all(query in row['ranked'] for row in baseline.values()):
+        current = {ident: values(row) for ident, row in rows.items()}
+        aggregate = means(list(current.values()))
+        by_repo = defaultdict(list)
+        for ident, score in current.items():
+            by_repo[rows[ident]['repo']].append(score)
+        aggregate['repo_mean'] = means([means(scores) for scores in by_repo.values()])
+        if baseline is not None:
             previous = {ident: values(row) for ident, row in baseline.items()}
-            aggregate.update(paired(rows, current, previous, 'recall'))
+            aggregate.update(paired_files(rows, current, previous))
         summary[query] = aggregate
     if 'agent' in summary:
         sources = {row.get('probes', 'fixed') for row in rows.values()}
@@ -104,7 +136,7 @@ def summarize(rows, baseline=None, k=10):
         def compare(query):
             return {ident: metrics(row['ranked'][query], row['relevant'], k)
                     for ident, row in rows.items()}
-        summary['reranking'] = paired(rows, compare('agent').values(), compare('count'), 'recall')
+        summary['reranking'] = paired_files(rows, compare('agent'), compare('count'))
         summary['rg_seconds'] = sum(v['rg_seconds'] for v in rows.values())
         summary['rerank_seconds'] = sum(v['rerank_seconds'] for v in rows.values())
         summary['suggest_seconds'] = sum(v.get('suggest_seconds', 0.0) for v in rows.values())

@@ -1,4 +1,5 @@
 import unittest
+import math
 from pathlib import Path
 import shutil
 import tempfile
@@ -56,6 +57,38 @@ diff --git a/new b/new
     def test_unpaired_comparison_fails(self):
         with self.assertRaises(ValueError):
             summarize({'task': {}}, {})
+
+    def test_repo_weighting_and_pairing_by_task_id(self):
+        def case(repo, ranking):
+            return dict(repo=repo, dataset='multi', base='rev', files=2, bytes=18,
+                        relevant={'a': []}, query_hash='hash', ranked={'issue': ranking},
+                        seconds=0.01, candidates=2, candidate_hits=1, missing=[])
+        rows = {'one': case('big', ['a']), 'two': case('big', ['a']), 'three': case('small', [])}
+        baseline = {key: case(rows[key]['repo'], []) for key in reversed(rows)}
+        summary = summarize(rows, baseline, 1)['issue']
+        self.assertAlmostEqual(summary['recall'], 2 / 3)
+        self.assertAlmostEqual(summary['ndcg_delta'], 2 / 3)
+        self.assertEqual(summary['repo_mean']['recall'], 0.5)
+        self.assertEqual(summary['f1_delta_ci95'], [0, 1])
+        rows['one']['binary'] = 'other'
+        with self.assertRaises(ValueError):
+            summarize(rows, baseline)
+        rows['one'] = case('big', ['a', 'a'])
+        with self.assertRaises(ValueError):
+            summarize(baseline, rows)
+
+    def test_positions_are_not_compacted_or_credited_twice(self):
+        partial = metrics(['a', 'a', 'b'], ['a', 'b', 'b'], 2)
+        self.assertEqual(partial['precision'], 0.5)
+        self.assertEqual(partial['recall'], 0.5)
+        self.assertAlmostEqual(partial['ndcg'], 1 / (1 + 1 / math.log2(3)))
+        full = metrics(['a', 'a', 'b'], ['a', 'b'], 3)
+        self.assertAlmostEqual(full['ndcg'], 1.5 / (1 + 1 / math.log2(3)))
+        self.assertEqual(metrics(['a'], ['a', 'b'], 1)['ndcg'], 1)
+        self.assertEqual(metrics([], ['a'], 1)['ndcg'], 0)
+        for k, gold in [(0, ['a']), (1, [])]:
+            with self.assertRaises(ValueError):
+                metrics(['a'], gold, k)
 
 
 if __name__ == '__main__':

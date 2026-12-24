@@ -770,3 +770,21 @@ theorem ordered_norms {Key State : Type} [LinearOrder Key]
   rw [eq]
 
 end Retrieval
+
+namespace Retrieval
+
+/-- Pad missing hits with zero gain. Each observed hit is at least as
+late as the corresponding ideal hit, so a decreasing discount bounds its
+gain. The concrete floating-point logarithm is outside this model. -/
+theorem ndcg_bounds {n : ℕ} (ideal actual : Fin n → ℚ)
+    (nonneg : ∀ i, 0 ≤ actual i) (bounded : ∀ i, actual i ≤ ideal i)
+    (positive : 0 < ∑ i, ideal i) :
+    0 ≤ (∑ i, actual i) / (∑ i, ideal i) ∧
+    (∑ i, actual i) / (∑ i, ideal i) ≤ 1 := by
+  constructor
+  · exact div_nonneg (Finset.sum_nonneg fun i _ => nonneg i) positive.le
+  · have upper : (∑ i, actual i) ≤ (∑ i, ideal i) :=
+      Finset.sum_le_sum fun i _ => bounded i
+    simpa [div_self positive.ne'] using div_le_div_of_nonneg_right upper positive.le
+
+end Retrieval

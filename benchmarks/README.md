@@ -61,9 +61,14 @@ Reserve `--split test` for evaluating a fixed design.
 * Report task means separately by search type at a fixed cutoff. With H hits
   and G gold files, precision is H/k, recall H/G, and F1 is 2H/(k+G).
   AP divides the sum of precision at hit ranks by G. MRR uses the first hit.
-  Empty results score zero. A paired report checks task and input identity,
-  counts wins and losses and gives a 95% percentile interval for the recall
-  difference from 2,000 seeded resamples of entire repositories.
+  Binary nDCG divides the sum of 1/log2(rank+1) at hit ranks by its value
+  for an ideal ordering. A file receives credit once. Empty results score
+  zero. The additional `repo_mean` weights every repository equally after
+  averaging its tasks. A paired report checks task and input identity,
+  counts recall wins and losses and gives 95% percentile intervals for the
+  recall, F1, MRR, MAP and nDCG differences from 2,000 seeded resamples of
+  entire repositories. These intervals describe this sample and do not
+  account for repeated tuning on the development set.
 * Each timing in a task row includes process startup, building one fresh index,
   three searches and JSON output. It excludes fixture preparation and ripgrep.
   Use separate repeated timing runs for latency and peak memory comparisons.
