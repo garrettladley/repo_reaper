@@ -3,6 +3,48 @@ import PostingsKernel.Generated
 /-! Exact file-level metric specification. Floating-point rounding is outside this model. -/
 namespace Retrieval
 
+namespace Evidence
+
+abbrev Hit := ℕ × ℕ
+
+/-- The oracle drops a whole query if its file or line budget is exceeded. -/
+def bounded (files lines : ℕ) (seen : Finset Hit) : Option (Finset Hit) :=
+  if seen.card ≤ lines ∧ (seen.image Prod.fst).card ≤ files then some seen else none
+
+def observe (files lines : ℕ) (state : Option (Finset Hit)) (hit : Hit) :=
+  state.bind (fun seen => bounded files lines (insert hit seen))
+
+theorem extend (files lines : ℕ) (seen : Finset Hit) (hit : Hit) :
+    observe files lines (bounded files lines seen) hit =
+      bounded files lines (insert hit seen) := by
+  by_cases fits : seen.card ≤ lines ∧ (seen.image Prod.fst).card ≤ files
+  · rw [show bounded files lines seen = some seen from ite_eq_left fits]
+    rfl
+  · have over : ¬ ((insert hit seen : Finset Hit).card ≤ lines ∧
+        ((insert hit seen : Finset Hit).image Prod.fst).card ≤ files) := by
+      intro h
+      have sub : seen ⊆ insert hit seen := Finset.subset_insert _ _
+      exact fits ⟨(Finset.card_le_card sub).trans h.1,
+        (Finset.card_le_card (Finset.image_mono Prod.fst sub)).trans h.2⟩
+    rw [show bounded files lines seen = none from ite_eq_right fits,
+      show bounded files lines (insert hit seen) = none from ite_eq_right over]
+    rfl
+
+/-- On a complete stream of matches, a bounded pass returns every distinct
+    file/line pair or rejects the query. Repetitions and order are irrelevant. -/
+theorem complete (files lines : ℕ) (hits : List Hit) (prior : Finset Hit) :
+    hits.foldl (observe files lines) (bounded files lines prior) =
+      bounded files lines (prior ∪ hits.toFinset) := by
+  induction hits generalizing prior with
+  | nil => simp
+  | cons hit rest ih =>
+    rw [List.foldl_cons, extend, ih, List.toFinset_cons]
+    congr 1
+    ext
+    simp
+
+end Evidence
+
 /-- A repeated path cannot increase the hit count. The cutoff is a slot budget. -/
 theorem f1_bounds {α : Type} [DecidableEq α] (returned relevant : Finset α)
     (k : ℕ) (budget : returned.card ≤ k) :

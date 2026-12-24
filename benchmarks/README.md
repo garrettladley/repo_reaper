@@ -194,6 +194,47 @@ portion of both samples.
   three searches and JSON output. It excludes fixture preparation and ripgrep.
   Use separate repeated timing runs for latency and peak memory comparisons.
 
+## Generate exact-search tasks on mixed source
+
+The original template workload is small and repeats up to 64 distinct
+queries across sizes. Keep it for timing comparisons. For a larger workload,
+sample actual source from the three development panels and generate new
+queries. Put the direct run files below in their corresponding cache
+directories alongside the prepared trees. Use the default balanced samples.
+
+```sh
+python3 benchmarks/mix.py target/swe/dev.jsonl target/swe/fixes-dev.jsonl \
+  target/swe/qa-dev.jsonl > target/sources.json
+just mix target/mixture huge target/sources.json 1592642302
+RAYON_NUM_THREADS=1 target/release/rr --evaluate --eval-format json \
+  --eval-data target/mixture/eval.json --respect-gitignore false \
+  --top-n 10 > target/mixture-report.json
+```
+
+The manifest uses one median-sized revision per project and discards the
+tasks, answers and rankings. Each record contains a two-component repository
+name, a root of regular UTF-8 files, a base revision, file count and byte
+count. Other prepared trees can use this same JSON format. The generator
+rejects symlinks, special files and changes to the expected counts.
+
+* The five standard sizes also work here. Larger options are
+  `xxl` (65,536 files), `huge` (131,072) and `all`.
+  Files are selected in seeded rounds across active projects. File sets
+  nest across scales, query banks are labeled anew on each tree.
+* Each file offers at most one identifier and one quoted fragment until
+  the candidate pools fill. An independent overlapping byte search scans
+  every line. Identifiers must be whole words, where a word consists
+  of alphanumeric characters and underscores.
+  Quoted fragments match literal text anywhere on a line. Both are
+  case-sensitive. Every distinct matching file and line receives credit.
+* Exclude entire queries with more than ten files or 64 matching lines.
+  Interleave the two kinds, up to one query per file on average and 16,384
+  total. This measures selective lookup. The issue and Q&A panels measure
+  a different task and should be reported separately.
+* `mix.json` records the seed, files per project, byte count, extensions,
+  number of queries and BLAKE3 digest of the ordered paths and source bytes.
+  The generated tree and `eval.json` contain upstream source. Keep them local.
+
 ## Timings and memory
 
 `just bench-scale` runs Criterion on micro and small by default. Set a

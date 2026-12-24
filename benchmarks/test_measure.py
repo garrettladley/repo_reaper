@@ -9,9 +9,29 @@ import latency
 import measure
 import measure_cache
 import measure_repos
+import mix
+from swebench import CORPUS_POLICY, split, task_dir
 
 
 class RepositoryTest(unittest.TestCase):
+    def test_mixed_source_manifest_contains_only_checked_development_roots(self):
+        import json
+
+        repo = next(f'org/{i}' for i in range(50) if split(f'org/{i}') == 'dev')
+        row = dict(id='task', repo=repo, split='dev', mode='run', corpus_policy=CORPUS_POLICY,
+                   checked_count=True, base='1' * 40, files=5, bytes=16,
+                   relevant={'hidden.rs': []}, ranked={'issue': ['src/lib.rs']})
+        with tempfile.TemporaryDirectory() as cache:
+            path = Path(cache) / 'run.jsonl'
+            (task_dir(path.parent, row) / 'tree').mkdir(parents=True)
+            path.write_text(json.dumps(row))
+            result, = mix.sources([path])
+            self.assertEqual(set(result), {'root', 'base', 'name', 'files', 'bytes'})
+            for change in (dict(split='test'), dict(checked_count=False), dict(mode='agent')):
+                path.write_text(json.dumps({**row, **change}))
+                with self.assertRaises(ValueError):
+                    list(mix.sources([path]))
+
     def test_representatives_ignore_ranks_and_use_deterministic_ties(self):
         rows = [dict(repo=repo, id=ident, bytes=size, score=i)
                 for i, (repo, ident, size) in enumerate([

@@ -153,3 +153,8 @@ bench-scale scales="micro,small" *ARGS:
 [group("dev")]
 corpus dir scale="medium" seed="1592642302":
     cargo run --release -p repo-reaper-workload -- "{{dir}}" "{{scale}}" "{{seed}}"
+
+# Sample a local source manifest and label new query and file pairs
+[group("dev")]
+mix dir scale sources seed="1592642302":
+    cargo run --locked --release -p repo-reaper-workload -- "{{dir}}" "{{scale}}" "{{seed}}" --sources "{{sources}}"
