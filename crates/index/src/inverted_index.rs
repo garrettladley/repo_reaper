@@ -394,7 +394,7 @@ where
             self.remove_postings_for_doc(doc_id);
         }
 
-        match std::fs::read_to_string(path) {
+        match crate::corpus::read_source(path) {
             Ok(content) => {
                 let document = Self::analyze_document(
                     IndexCorpusDocument {
@@ -418,7 +418,7 @@ where
             self.remove_postings_for_doc(doc_id);
         }
 
-        match std::fs::read_to_string(path) {
+        match crate::corpus::read_source(path) {
             Ok(content) => {
                 let document = Self::analyze_fielded_document(
                     IndexCorpusDocument {

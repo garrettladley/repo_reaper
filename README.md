@@ -14,8 +14,29 @@
   </a>
 </div>
 
-An information retrieval system that uses natural language queries to return relevant files from a repository.
+Search a local repository by issue description, identifier, path or regex.
 
+```sh
+cargo build --release -p repo-reaper-cli --bin rr
+target/release/rr 'where do we rank source files' crates
+target/release/rr 'rank_with_explanations' crates -n 3 --json --explain
+target/release/rr regex 'fn (rank|score)' crates
+```
+
+Ranked search returns one excerpt per file. The default limit is 10 files.
+Use `-n`, `-t` or `--top-n` to change it. Use `--n-grams` for token width
+with unfielded rankers. Omitting the query starts an interactive session.
+Both `-d PATH` and a positional path can restrict a search to a file or
+directory. Paths in ranked output are relative to the search root.
+
+Each excerpt covers up to 21 lines or 4096 bytes. Adjust the line budget
+with `--lines`. A central window maximizes weighted distinct term coverage.
+Ties favor earlier text. Path-only matches show the file header. `--files`
+skips excerpt reads and prints the file scores. `--json` emits an array
+with 1-based inclusive lines and 0-based, end-exclusive byte offsets.
+The source slice preserves line endings. Empty files have no excerpt.
+`--explain` adds the ranking breakdown to JSON. Search exits with 0 for
+hits, 1 for no results and 2 for errors.
 
 ## Ranking
 

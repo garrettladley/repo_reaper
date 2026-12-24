@@ -13,6 +13,7 @@ tracing = [
     "repo-reaper-engine/tracing",
     "repo-reaper-evaluation/tracing",
     "repo-reaper-index/tracing",
+    "repo-reaper-passages/tracing",
     "repo-reaper-query/tracing",
     "repo-reaper-ranking/tracing",
     "repo-reaper-regex-search/tracing",
@@ -29,6 +30,7 @@ repo-reaper-cache.workspace = true
 repo-reaper-engine.workspace = true
 repo-reaper-evaluation.workspace = true
 repo-reaper-index = { workspace = true, features = ["tree-sitter"] }
+repo-reaper-passages.workspace = true
 repo-reaper-query.workspace = true
 repo-reaper-ranking.workspace = true
 repo-reaper-regex-search.workspace = true

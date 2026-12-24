@@ -1,0 +1,154 @@
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+
+use serde_json::Value;
+
+fn search(cwd: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rr"))
+        .current_dir(cwd)
+        .args(args)
+        .env("RAYON_NUM_THREADS", "2")
+        .env_remove("RR_TRACE")
+        .output()
+        .unwrap()
+}
+
+fn hits(output: Output) -> Vec<Value> {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stderr.is_empty());
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn cli_excerpts_are_exact_root_relative_and_explained() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let content = "π\r\nnoise\r\nalpha\r\nsourceMarker\r\nend";
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/a.lang"), content).unwrap();
+    fs::write(root.join("elsewhere"), "sourceMarker").unwrap();
+    fs::write(root.join("src/binary"), "sourceMarker\0bad").unwrap();
+    let result = hits(search(
+        root,
+        &[
+            "sourceMarker",
+            "src",
+            "--json",
+            "--explain",
+            "-n1",
+            "--lines",
+            "1",
+        ],
+    ));
+    let [hit] = result.as_slice() else {
+        panic!("{result:?}")
+    };
+    assert_eq!(hit["path"], "a.lang");
+    assert_eq!(hit["content"], "sourceMarker\r\n");
+    assert_eq!(hit["start"], 4);
+    assert_eq!(hit["end"], 4);
+    assert_eq!(hit["start_byte"], content.find("sourceMarker").unwrap());
+    assert_eq!(hit["end_byte"], content.find("end").unwrap());
+    assert_eq!(hit["scores"]["final_score"], hit["score"]);
+    assert!(hit["scores"]["terms"].as_array().unwrap().len() >= 2);
+    let output = search(root, &["sourceMarker", "src/a.lang", "-t1", "--lines", "1"]);
+    assert_eq!(output.stdout, b"a.lang:4-4\nsourceMarker\r\n\n");
+    let files = hits(search(
+        root,
+        &["-d", "src", "sourceMarker", "--json", "--files"],
+    ));
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["path"], hit["path"]);
+    assert!(files[0].get("content").is_none());
+    assert!(files[0].get("scores").is_none());
+}
+
+#[test]
+fn cold_warm_and_updated_results_match_direct_search() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("src")).unwrap();
+    let file = root.join("src/a.zz");
+    fs::write(&file, "sourceMarker old\n").unwrap();
+    fs::write(root.join("src/b.zz"), "small file\nsourceMarker\n").unwrap();
+    let run = |flags: &[&str]| {
+        let mut args = vec!["sourceMarker", "src", "--json", "--explain"];
+        args.extend(flags);
+        hits(search(root, &args))
+    };
+    let first = run(&["--no-cache"]);
+    assert_eq!(run(&["--cache-dir", "cache", "--refresh-cache"]), first);
+    assert_eq!(run(&["--index-dir", "cache"]), first);
+    fs::write(&file, "sourceMarker new\n").unwrap();
+    let second = run(&[]);
+    assert_ne!(first, second);
+    assert_eq!(run(&["--cache-dir", "cache"]), second);
+    fs::write(&file, "sourceMarker\0new").unwrap();
+    assert_eq!(run(&["--cache-dir", "cache"]), run(&[]));
+    assert_eq!(run(&[]).len(), 1);
+}
+
+#[test]
+fn feedback_explanations_reconstruct_the_requested_ranking() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for (name, text) in [
+        ("a", "next_token gamma"),
+        ("b", "next_token gamma gamma"),
+        ("c", "gamma"),
+    ] {
+        fs::write(root.join(name), text).unwrap();
+    }
+    let search_with = |explain: bool| {
+        let mut args = vec!["next_token", "--json", "--feedback-expansion"];
+        if explain {
+            args.push("--explain");
+        }
+        hits(search(root, &args))
+    };
+    let mut explained = search_with(true);
+    for row in &mut explained {
+        let scores = row.as_object_mut().unwrap().remove("scores").unwrap();
+        assert_eq!(scores["final_score"], row["score"]);
+    }
+    assert_eq!(search_with(false), explained);
+}
+
+#[test]
+fn statuses_distinguish_misses_from_invalid_arguments() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("x"), "needle").unwrap();
+    for query in [vec!["notfound"], vec!["regex", "notfound"]] {
+        let out = search(root, &query);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+    }
+    let out = search(root, &["notfound", "--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.stdout, b"[]\n");
+    for bad in [
+        &["needle", "-n0"][..],
+        &["needle", "--lines", "0"],
+        &["needle", "--explain"],
+        &["needle", "x", "-d", "."],
+        &["needle", "--files", "--lines", "3"],
+        &["needle", "missing"],
+        &["needle", "--cache-dir", "cache", "--no-cache"],
+        &["regex", "("],
+    ] {
+        let out = search(root, bad);
+        assert_eq!(out.status.code(), Some(2), "{bad:?} {out:?}");
+        assert!(!out.stderr.is_empty());
+        assert!(out.stdout.is_empty());
+    }
+    let out = search(root, &["regex", "needle", "x"]);
+    assert!(out.status.success(), "{out:?}");
+}

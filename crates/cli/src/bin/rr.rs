@@ -1,3 +1,3 @@
-fn main() -> anyhow::Result<()> {
-    repo_reaper_cli::run_cli()
+fn main() -> std::process::ExitCode {
+    repo_reaper_cli::main()
 }

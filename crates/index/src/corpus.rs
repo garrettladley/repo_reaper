@@ -8,6 +8,18 @@ use repo_reaper_fs_walk::files_excluding;
 
 use crate::IndexBuildReport;
 
+/// Ranked search accepts UTF-8 text and excludes NUL-containing binary files.
+pub fn read_source(path: &Path) -> io::Result<String> {
+    let source = fs::read_to_string(path)?;
+    if source.as_bytes().contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "binary file contains a NUL byte",
+        ));
+    }
+    Ok(source)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexCorpusDocument {
     pub path: PathBuf,
@@ -113,7 +125,7 @@ impl FileSystemIndexCorpus {
         tracing::instrument(name = "rr.document.read", level = "debug", skip_all)
     )]
     fn read(&self, path: &Path) -> Result<IndexCorpusDocument, SkippedDocument> {
-        let content = fs::read_to_string(path).map_err(|error| SkippedDocument {
+        let content = read_source(path).map_err(|error| SkippedDocument {
             path: path.to_owned(),
             reason: IndexSkipReason::Read {
                 kind: error.kind(),

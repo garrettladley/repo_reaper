@@ -2,6 +2,7 @@ use std::{
     collections::HashSet,
     io::{self, BufWriter, Write},
     path::{Path, PathBuf},
+    process::ExitCode,
     sync::Arc,
 };
 
@@ -17,6 +18,8 @@ use rust_stemmers::{Algorithm, Stemmer};
 
 mod eval;
 mod live_search;
+mod ranked;
+mod scope;
 
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
@@ -25,18 +28,30 @@ struct Args {
     #[cfg(feature = "tracing")]
     #[arg(long, global = true)]
     trace: bool,
-    /// The directory to watch
+    /// Directory or file to search (also accepts a positional PATH)
     #[clap(short, long, default_value = ".", global = true)]
     directory: PathBuf,
-    /// n-grams
-    #[clap(short, long, default_value = "1")]
+    /// Token n-gram width for unfielded rankers
+    #[arg(long, default_value = "1", value_parser = positive)]
     n_grams: usize,
     /// Ranker (code, bm25-proximity, bm25f, bm25, cosim, ql, ql-jm, tfidf)
     #[clap(short, long, default_value = "code")]
     ranking_algorithm: RankingAlgo,
     /// Number of results to return
-    #[clap(short, long, default_value = "10")]
+    #[arg(short = 'n', visible_short_alias = 't', long, default_value = "10", value_parser = positive)]
     top_n: usize,
+    /// Print an array of hits with root-relative paths and exact source ranges
+    #[arg(long, requires = "query")]
+    json: bool,
+    /// Include per-term, field, positional and quality scores in JSON
+    #[arg(long, requires = "json")]
+    explain: bool,
+    /// Return paths and scores without reading source excerpts
+    #[arg(long, requires = "query")]
+    files: bool,
+    /// Maximum source lines per hit, also bounded to 4096 bytes
+    #[arg(long, default_value_t = repo_reaper_passages::DEFAULT_LINES, value_parser = positive, conflicts_with = "files")]
+    lines: usize,
     /// Evaluate the training set
     #[clap(short, long, default_value = "false")]
     evaluate: bool,
@@ -74,17 +89,23 @@ struct Args {
     #[arg(long)]
     query_log: Option<PathBuf>,
     /// Directory for a persistent ranked index
-    #[clap(long)]
+    #[arg(long, visible_alias = "cache-dir")]
     index_dir: Option<PathBuf>,
+    /// Disable the persistent ranked index (the default without --index-dir)
+    #[arg(long, conflicts_with_all = ["index_dir", "reindex"])]
+    no_cache: bool,
     /// Rebuild the ranked index even when a compatible snapshot exists
-    #[clap(long, default_value = "false")]
+    #[arg(long, visible_alias = "refresh-cache", requires = "index_dir")]
     reindex: bool,
     /// Respect Git ignore rules when indexing inside a Git repository
     #[clap(long, default_value_t = true, action = clap::ArgAction::Set)]
     respect_gitignore: bool,
     /// Ranked search query to run once, then exit
-    #[arg(value_name = "QUERY")]
+    #[arg(value_name = "QUERY", conflicts_with_all = ["evaluate", "stats"])]
     query: Option<String>,
+    /// Restrict a ranked query to this directory or file
+    #[arg(value_name = "PATH", requires = "query", conflicts_with = "directory")]
+    path: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -95,6 +116,9 @@ enum Commands {
     Regex {
         /// Regex pattern to search for
         pattern: String,
+        /// Restrict the regular expression to this directory or file
+        #[arg(value_name = "PATH", conflicts_with = "directory")]
+        path: Option<PathBuf>,
     },
 }
 
@@ -107,9 +131,24 @@ enum CliMode<'a> {
     Live,
 }
 
+fn positive(text: &str) -> Result<usize, String> {
+    text.parse::<std::num::NonZeroUsize>()
+        .map(std::num::NonZeroUsize::get)
+        .map_err(|_| "expected a positive integer".to_string())
+}
+
 impl Args {
+    fn root(&self) -> &Path {
+        match self.command.as_ref() {
+            Some(Commands::Regex {
+                path: Some(path), ..
+            }) => path,
+            _ => self.path.as_deref().unwrap_or(&self.directory),
+        }
+    }
+
     fn mode(&self) -> CliMode<'_> {
-        if let Some(Commands::Regex { pattern }) = &self.command {
+        if let Some(Commands::Regex { pattern, .. }) = &self.command {
             return CliMode::Regex { pattern };
         }
 
@@ -147,7 +186,30 @@ fn init_tracing(requested: bool) -> Result<()> {
         .map_err(|err| anyhow::anyhow!("failed to enable tracing: {err}"))
 }
 
-pub fn run_cli() -> Result<()> {
+/// Search commands use 0 for hits, 1 for no results and 2 for errors.
+pub fn main() -> ExitCode {
+    match run_cli() {
+        Ok(exit) => exit,
+        Err(e)
+            if e.chain().any(|cause| {
+                cause
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|err| err.kind() == io::ErrorKind::BrokenPipe)
+                    || cause
+                        .downcast_ref::<serde_json::Error>()
+                        .is_some_and(|err| err.io_error_kind() == Some(io::ErrorKind::BrokenPipe))
+            }) =>
+        {
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("rr: {e:#}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+pub fn run_cli() -> Result<ExitCode> {
     let args = Args::parse();
     #[cfg(feature = "tracing")]
     let _span = {
@@ -166,29 +228,34 @@ pub fn run_cli() -> Result<()> {
         })
     };
 
-    match args.mode() {
+    let found = match args.mode() {
         CliMode::Regex { pattern } => {
-            run_regex_search(&args.directory, pattern, args.respect_gitignore)
+            run_regex_search(args.root(), pattern, args.respect_gitignore)?
         }
-        CliMode::Evaluate => evaluate_training(&args, &config()),
+        CliMode::Evaluate => {
+            evaluate_training(&args, &config())?;
+            true
+        }
         CliMode::Stats => {
-            print_directory_stats(&args.directory, &config(), args.respect_gitignore);
-            Ok(())
+            print_directory_stats(args.root(), &config(), args.respect_gitignore);
+            true
         }
-        CliMode::RankedOneShot { query } => live_search::run_once(
-            args.directory.clone(),
-            config(),
-            args.ranking_algorithm.clone(),
-            live_search_options(&args),
-            query,
-        ),
-        CliMode::Live => live_search::run(
-            args.directory.clone(),
-            config(),
-            args.ranking_algorithm.clone(),
-            live_search_options(&args),
-        ),
-    }
+        CliMode::RankedOneShot { query } => ranked::run(&args, &config(), query)?,
+        CliMode::Live => {
+            live_search::run(
+                args.directory.clone(),
+                config(),
+                args.ranking_algorithm.clone(),
+                live_search_options(&args),
+            )?;
+            true
+        }
+    };
+    Ok(if found {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 fn live_search_options(args: &Args) -> live_search::LiveSearchOptions {
@@ -234,16 +301,13 @@ fn print_corpus_stats(stats: &CorpusStats) {
     }
 }
 
-fn run_regex_search(directory: &Path, pattern: &str, respect_gitignore: bool) -> Result<()> {
+fn run_regex_search(directory: &Path, pattern: &str, respect_gitignore: bool) -> Result<bool> {
     let mut output = BufWriter::new(io::stdout().lock());
     let count = RegexSearchEngine::new(directory)
         .with_respect_gitignore(respect_gitignore)
         .visit(pattern, |row| print_regex_match(&mut output, &row))?;
-    if count == 0 {
-        writeln!(output, "No regex matches found")?;
-    }
     output.flush()?;
-    Ok(())
+    Ok(count != 0)
 }
 
 fn print_regex_match(output: &mut impl Write, match_: &RegexSearchMatch) -> io::Result<()> {

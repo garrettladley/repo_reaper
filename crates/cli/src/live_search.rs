@@ -15,10 +15,9 @@ use jiff::Timestamp;
 use notify::{EventKind, RecursiveMode, Watcher};
 use repo_reaper_cache::{Layout, Tracker, prepare};
 use repo_reaper_engine::SearchEngine;
-use repo_reaper_index::{FileSystemIndexCorpus, InvertedIndex};
 use repo_reaper_query::{AnalyzedQuery, QueryExpansionConfig};
 use repo_reaper_ranking::{RankingAlgo, Score, Scored};
-use repo_reaper_tokenizer::{Config as ReaperConfig, n_gram_transform};
+use repo_reaper_tokenizer::Config as ReaperConfig;
 
 pub(crate) struct LiveSearchOptions {
     pub(crate) top_n: usize,
@@ -31,7 +30,7 @@ pub(crate) struct LiveSearchOptions {
 }
 
 impl LiveSearchOptions {
-    fn layout(&self, algo: &RankingAlgo) -> Layout {
+    pub(crate) fn layout(&self, algo: &RankingAlgo) -> Layout {
         Layout {
             fielded: algo.needs_fielded_index(),
             respect_gitignore: self.respect_gitignore,
@@ -107,84 +106,6 @@ pub(crate) fn run(
         loaded.tracker.context("missing refresh state")?,
         || !watching || dirty.swap(false, Ordering::AcqRel),
     )
-}
-
-pub(crate) fn run_once(
-    directory: PathBuf,
-    config: Arc<ReaperConfig>,
-    algo: RankingAlgo,
-    options: LiveSearchOptions,
-    query: &str,
-) -> Result<()> {
-    let query = analyze_query(
-        &config,
-        &algo,
-        query,
-        options.query_expansion,
-        options.feedback_expansion,
-    );
-    let index = prepare_ranked_search(&directory, &config, &algo, &options, &query)?;
-    let ranking = search_ranked(
-        &SearchEngine::new(index),
-        &algo,
-        &query,
-        options.top_n,
-        options.feedback_expansion,
-    )?;
-    print_one_shot_results(&ranking);
-    Ok(())
-}
-
-#[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.prepare", skip_all, fields(cache = options.index_dir.is_some(), reindex = options.reindex)))]
-fn prepare_ranked_search(
-    directory: &Path,
-    config: &ReaperConfig,
-    algo: &RankingAlgo,
-    options: &LiveSearchOptions,
-    query: &AnalyzedQuery,
-) -> Result<InvertedIndex> {
-    let directory = directory.canonicalize().context("invalid search root")?;
-    let layout = options.layout(algo);
-    if let Some(dir) = &options.index_dir {
-        let local = matches!(
-            algo,
-            RankingAlgo::Code
-                | RankingAlgo::BM25(_)
-                | RankingAlgo::BM25F(_)
-                | RankingAlgo::BM25Proximity(_, _)
-                | RankingAlgo::TFIDF
-        );
-        let terms = (local && !options.feedback_expansion).then(|| {
-            query
-                .terms()
-                .map(|(term, _)| term)
-                .chain(query.phrases().iter().flat_map(|p| p.terms.iter()))
-                .collect()
-        });
-        return Ok(prepare(
-            &directory,
-            Some(dir),
-            config,
-            layout,
-            options.reindex,
-            terms.as_ref(),
-        )?
-        .index);
-    }
-
-    // One-shot searches without persistence avoid computing content digests.
-    let prefix = if directory.is_file() {
-        directory.parent()
-    } else {
-        Some(directory.as_path())
-    };
-    let corpus = FileSystemIndexCorpus::new(&directory, prefix)
-        .with_respect_gitignore(layout.respect_gitignore);
-    Ok(if layout.fielded {
-        InvertedIndex::from_corpus_fielded(&corpus, config).index
-    } else {
-        InvertedIndex::from_corpus(&corpus, |s| n_gram_transform(s, config)).index
-    })
 }
 
 fn file_size_label(path: &Path) -> String {
@@ -275,7 +196,7 @@ fn run_repl(
     Ok(())
 }
 
-fn analyze_query(
+pub(crate) fn analyze_query(
     config: &ReaperConfig,
     algo: &RankingAlgo,
     query: &str,
@@ -308,15 +229,6 @@ fn search_ranked(
             .with_read(|index| algo.rank_with_feedback(index, query, top_n, top_n.min(3), 6))?)
     } else {
         Ok(engine.search(algo, query, top_n)?)
-    }
-}
-
-fn print_one_shot_results(ranking: &Option<Scored>) {
-    let ui = TerminalUi::new();
-
-    match ranking {
-        Some(ranking) => print_results(ranking, &ui),
-        None => ui.notice("no results found"),
     }
 }
 
