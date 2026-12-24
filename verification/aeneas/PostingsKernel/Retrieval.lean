@@ -606,3 +606,21 @@ theorem batch_projection {Query Term Block Stats Answer : Type} [DecidableEq Ter
   exact (query_projection get (terms q) (kept q) (needed q) stats (rank q)).symm
 
 end Retrieval
+
+namespace Retrieval
+
+/-- A cache hit avoids decoding. A miss consults the pinned snapshot only
+    for requested keys. The result is exactly the union projection, even
+    for absent terms and overlapping requests. -/
+theorem include_terms {Term Block : Type} [DecidableEq Term]
+    (get : Term → Option Block) (old requested : Finset Term)
+    (resident : Term → Option Block)
+    (correct : ∀ t, resident t = if t ∈ old then get t else none) :
+    (fun t => (resident t).or (if t ∈ requested then get t else none)) =
+      (fun t => if t ∈ old ∪ requested then get t else none) := by
+  funext t
+  rw [correct]
+  by_cases h : t ∈ old <;> by_cases r : t ∈ requested <;>
+    cases get t <;> simp [h, r]
+
+end Retrieval

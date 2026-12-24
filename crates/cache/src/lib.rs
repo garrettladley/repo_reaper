@@ -59,11 +59,32 @@ pub enum Status {
 pub struct Loaded {
     /// The cache retains field statistics and positions, omitting captured
     /// source fragments and syntax spans. If a term projection was requested,
-    /// this index is only valid for that query. Never use a projection for
-    /// feedback or cosine norms.
+    /// this index covers the requested terms and any later calls to include.
+    /// Feedback and cosine norms require a complete load.
     pub index: InvertedIndex,
     pub status: Status,
     pub tracker: Option<Tracker>,
+    projection: Option<format::Projection>,
+}
+
+impl Loaded {
+    pub fn uncached(index: InvertedIndex) -> Self {
+        Self {
+            index,
+            status: Status::Built,
+            tracker: None,
+            projection: None,
+        }
+    }
+
+    /// Extend the projection from its original open snapshot. No filesystem
+    /// walk is performed. Call only while the source and catalog are fixed.
+    pub fn include<'a>(&mut self, terms: impl Iterator<Item = &'a Term>) -> Result<(), CacheError> {
+        if let Some(reader) = &mut self.projection {
+            reader.include(&mut self.index, terms)?;
+        }
+        Ok(())
+    }
 }
 
 /// Only complete, unrestricted loads can be refreshed or written back.
@@ -284,7 +305,7 @@ pub fn prepare(
         && let Some(delta) = changes(&corpus, std::mem::take(&mut snapshot.fingerprints))
     {
         let clean = delta.changed.is_empty() && delta.removed.is_empty();
-        if let Ok(mut index) = snapshot.read(if clean { selected } else { None }) {
+        if let Ok((mut index, projection)) = snapshot.read(if clean { selected } else { None }) {
             let tracker = Tracker {
                 corpus,
                 previous: delta.current,
@@ -312,6 +333,7 @@ pub fn prepare(
             return Ok(Loaded {
                 index,
                 status,
+                projection,
                 tracker: selected.is_none().then_some(tracker),
             });
         }
@@ -326,6 +348,7 @@ pub fn prepare(
     tracker.persist(&index)?;
     Ok(Loaded {
         index,
+        projection: None,
         status: Status::Built,
         tracker: selected.is_none().then_some(tracker),
     })

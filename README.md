@@ -118,9 +118,11 @@ postings in one batch. Extensive changes switch to the streaming builder.
 Temporary files are renamed over a single checksummed snapshot. Concurrent
 edits can still race a scan, so consistent measurements require a stable tree.
 
-One-shot searches read only the requested term blocks when the ranker can
-use that projection. Cosine norms, query likelihood, feedback and interactive
-search require the complete index. Interactive search coalesces file events
+On an unchanged snapshot, one-shot and batch searches read only the requested
+term blocks when the ranker can use that projection. Each batch keeps the
+decoded blocks and its original open snapshot until exit. Memory can grow
+with the number of distinct terms. Cosine norms, query likelihood, feedback
+and interactive search require the complete index. Interactive search coalesces file events
 and reconciles on the next query. Query logging is opt-in with
 `--query-log PATH`. Keep logs outside the corpus.
 

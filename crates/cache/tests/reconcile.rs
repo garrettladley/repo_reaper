@@ -134,6 +134,46 @@ fn warm_projection_only_decodes_requested_terms_with_global_document_statistics(
 }
 
 #[test]
+fn projection_reuses_its_original_snapshot_and_only_resolves_new_terms() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cache = root.join("cache");
+    let config = config();
+    let src = root.join("z.unknown");
+    fs::write(&src, "alpha beta gamma").unwrap();
+    let full = prepare(root, Some(&cache), &config, LAYOUT, true, None).unwrap();
+    let mut reader = prepare(
+        root,
+        Some(&cache),
+        &config,
+        LAYOUT,
+        false,
+        Some(&HashSet::new()),
+    )
+    .unwrap();
+    assert_eq!(reader.index.vocabulary_size(), 0);
+    assert!(reader.tracker.is_none());
+    fs::write(&src, "delta alpha").unwrap();
+    let fresh = prepare(root, Some(&cache), &config, LAYOUT, true, None).unwrap();
+    let beta = Term("beta".into());
+    assert!(fresh.index.get_postings(&beta).is_none());
+    reader
+        .include([&beta, &beta, &Term("delta".into())].into_iter())
+        .unwrap();
+    assert_eq!(reader.index.vocabulary_size(), 1);
+    assert_eq!(
+        reader.index.get_postings(&beta),
+        full.index.get_postings(&beta)
+    );
+    for (term, list) in full.index.postings_iter() {
+        reader.include(std::iter::once(term)).unwrap();
+        assert_eq!(reader.index.get_postings(term), Some(list));
+    }
+    assert_eq!(reader.index.vocabulary_size(), full.index.vocabulary_size());
+    same_results(&reader.index, &full.index, &config);
+}
+
+#[test]
 fn corruption_layout_and_root_mismatch_rebuild_without_using_foreign_rows() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

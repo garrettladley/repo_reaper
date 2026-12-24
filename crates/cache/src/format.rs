@@ -9,7 +9,7 @@ use std::{
     path::Path,
 };
 
-use repo_reaper_documents::{DocumentCatalog, DocumentMetadata, DocumentRegistry};
+use repo_reaper_documents::{DocumentMetadata, DocumentRegistry};
 use repo_reaper_index::{InvertedIndex, OwnedPostingList};
 use repo_reaper_types::Term;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -21,7 +21,7 @@ const MAGIC: &[u8; 8] = b"RRIDX003";
 const FOOTER: u64 = 8 + 32;
 type Result<T> = std::result::Result<T, CacheError>;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Block<T> {
     term: T,
     end: u64,
@@ -129,34 +129,94 @@ impl Snapshot {
     /// A partial load is valid only when the scorer consults these exact lists.
     /// All document-level statistics are computed over the complete catalog.
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.cache.read", skip_all, fields(available = self.blocks.len(), projected = selected.is_some())))]
-    pub fn read(mut self, selected: Option<&HashSet<&Term>>) -> Result<InvertedIndex> {
+    pub fn read(
+        mut self,
+        selected: Option<&HashSet<&Term>>,
+    ) -> Result<(InvertedIndex, Option<Projection>)> {
+        let capacity = selected.map_or(self.blocks.len(), |set| set.len().min(self.blocks.len()));
+        let mut index = InvertedIndex::from_parts(HashMap::with_capacity(capacity), self.documents);
         let mut buffer = Vec::new();
-        let mut postings = HashMap::with_capacity(
-            selected.map_or(self.blocks.len(), |set| set.len().min(self.blocks.len())),
-        );
+        if let Some(terms) = selected {
+            let mut reader = Projection {
+                reader: self.reader,
+                blocks: self.blocks,
+                buffer,
+            };
+            reader.include(&mut index, terms.iter().copied())?;
+            return Ok((index, Some(reader)));
+        }
+
         let mut start = MAGIC.len() as u64;
-        let mut read_position = None;
+        self.reader.seek(SeekFrom::Start(start))?;
         for block in self.blocks {
-            if selected.is_none_or(|terms| terms.contains(&block.term)) {
-                if read_position != Some(start) {
-                    self.reader.seek(SeekFrom::Start(start))?;
-                }
-                read_chunk(&mut self.reader, block.end - start, &mut buffer)?;
-                if block.digest != digest(&buffer) {
-                    return Err(CacheError::Invalid);
-                }
-                let list: OwnedPostingList = decode(&buffer)?;
-                if list.is_empty() || list.keys().any(|id| self.documents.get(id).is_none()) {
-                    return Err(CacheError::Invalid);
-                }
-                postings.insert(block.term, list);
-                read_position = Some(block.end);
+            let end = block.end;
+            read_list(&mut self.reader, &mut buffer, &mut index, block, start)?;
+            start = end;
+        }
+        Ok((index, None))
+    }
+}
+
+fn read_list(
+    reader: &mut BufReader<File>,
+    buffer: &mut Vec<u8>,
+    index: &mut InvertedIndex,
+    block: Block<Term>,
+    start: u64,
+) -> Result<()> {
+    read_chunk(reader, block.end - start, buffer)?;
+    if block.digest != digest(buffer) {
+        return Err(CacheError::Invalid);
+    }
+    let list: OwnedPostingList = decode(buffer)?;
+    if !index.load_term(block.term, list) {
+        return Err(CacheError::Invalid);
+    }
+    Ok(())
+}
+
+pub(super) struct Projection {
+    reader: BufReader<File>,
+    blocks: Vec<Block<Term>>,
+    buffer: Vec<u8>,
+}
+
+impl Projection {
+    /// Block terms are strictly increasing. Avoid scanning the dictionary
+    /// per query and keep a decoded list across requests for the same term.
+    #[cfg_attr(
+        feature = "tracing",
+        tracing::instrument(name = "rr.cache.project", skip_all)
+    )]
+    pub fn include<'a>(
+        &mut self,
+        index: &mut InvertedIndex,
+        terms: impl Iterator<Item = &'a Term>,
+    ) -> Result<()> {
+        for term in terms {
+            if index.get_postings(term).is_some() {
+                continue;
             }
-            start = block.end;
+            let Ok(i) = self.blocks.binary_search_by(|b| b.term.cmp(term)) else {
+                continue;
+            };
+            let start = if i == 0 {
+                MAGIC.len() as u64
+            } else {
+                self.blocks[i - 1].end
+            };
+            self.reader.seek(SeekFrom::Start(start))?;
+            read_list(
+                &mut self.reader,
+                &mut self.buffer,
+                index,
+                self.blocks[i].clone(),
+                start,
+            )?;
         }
         #[cfg(feature = "tracing")]
-        tracing::info!(blocks = postings.len(), "read term blocks");
-        Ok(InvertedIndex::from_parts(postings, self.documents))
+        tracing::info!(blocks = index.vocabulary_size(), "resident term blocks");
+        Ok(())
     }
 }
 

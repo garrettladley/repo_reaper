@@ -57,6 +57,27 @@ fn each_response_matches_a_fresh_search_including_misses() {
 }
 
 #[test]
+fn a_corrupt_block_in_a_later_query_rebuilds_before_answering() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/z"), "alpha omega").unwrap();
+    let args = ["--batch", "-d", "src", "--index-dir", "cache"];
+    let input = "\"omega\"\n\"alpha\"\n\"omega\"\n";
+    let before = run(root, &args, input);
+    assert!(before.status.success());
+    let cache = root.join("cache/ranked.rr");
+    let mut damaged = fs::read(&cache).unwrap();
+    // alpha is the first block, directly after the magic bytes.
+    damaged[8] ^= 0x80;
+    fs::write(&cache, &damaged).unwrap();
+    let after = run(root, &args, input);
+    assert!(after.status.success());
+    assert_eq!(after.stdout, before.stdout);
+    assert_ne!(fs::read(cache).unwrap(), damaged);
+}
+
+#[test]
 fn records_are_bounded_and_bad_input_stops_after_prior_responses() {
     let root = tempfile::tempdir().unwrap();
     let run_batch = |data: &str| run(root.path(), &["--batch", "-d", "missing"], data);

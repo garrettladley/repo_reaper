@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::Result;
-use repo_reaper_cache::prepare;
+use repo_reaper_cache::{Loaded, prepare};
 use repo_reaper_index::{FileSystemIndexCorpus, IndexMode, InvertedIndex};
 use repo_reaper_passages::{Passage, PassageQuery};
 use repo_reaper_query::AnalyzedQuery;
@@ -14,6 +14,7 @@ use repo_reaper_ranking::{
 };
 use repo_reaper_rg_input::{Matches, Scope};
 use repo_reaper_tokenizer::{Config as ReaperConfig, FieldAnalyzer};
+use repo_reaper_types::Term;
 
 use crate::{
     Args,
@@ -75,13 +76,20 @@ fn analyze(args: &Args, config: &ReaperConfig, text: &str) -> AnalyzedQuery {
     )
 }
 
-/// A batch is a stream over a fixed checkout. Open the complete index only
+fn lookup_terms(query: &AnalyzedQuery) -> impl Iterator<Item = &Term> {
+    query
+        .terms()
+        .map(|(term, _)| term)
+        .chain(query.phrases().iter().flat_map(|p| p.terms.iter()))
+}
+
+/// A batch is a stream over a fixed checkout. Open the index only
 /// after the first valid query. Flush before waiting for the next request.
 pub(crate) fn batch(args: &Args, config: &ReaperConfig) -> Result<()> {
     const MAX_RECORD_BYTES: u64 = 1 << 20;
     let mut input = io::stdin().lock();
     let mut out = BufWriter::new(io::stdout().lock());
-    let mut session = None;
+    let mut session: Option<Session<'_>> = None;
     let mut record = Vec::new();
     for line in 1u64.. {
         record.clear();
@@ -98,11 +106,27 @@ pub(crate) fn batch(args: &Args, config: &ReaperConfig) -> Result<()> {
         );
         let text: String = serde_json::from_slice(&record)
             .map_err(|_| anyhow::anyhow!("expected a JSON string on batch line {line}"))?;
-        let index = match &session {
-            Some(index) => index,
-            None => session.insert(Session::open(args, config, None)?),
+        let query = analyze(args, config, &text);
+        let current = match session.as_mut() {
+            Some(current) => {
+                // A corrupt block may first be encountered on a later request.
+                // Rebuild before ranking instead of treating it as a miss.
+                if current.loaded.include(lookup_terms(&query)).is_err() {
+                    let mut options = live_search_options(args);
+                    options.reindex = true;
+                    current.loaded = prepare_ranked_search(
+                        &current.scope,
+                        config,
+                        &args.ranking_algorithm,
+                        &options,
+                        None,
+                    )?;
+                }
+                current
+            }
+            None => session.insert(Session::open(args, config, Some(&query))?),
         };
-        index.write(&analyze(args, config, &text), &mut out, false)?;
+        current.write(&query, &mut out, false)?;
     }
     Ok(())
 }
@@ -111,7 +135,7 @@ struct Session<'a> {
     args: &'a Args,
     config: &'a ReaperConfig,
     scope: Scope,
-    index: InvertedIndex,
+    loaded: Loaded,
     supplied: Option<Matches>,
 }
 
@@ -123,8 +147,11 @@ impl<'a> Session<'a> {
     ) -> Result<Self> {
         let scope = Scope::new(args.root())?;
         let supplied = crate::grep::read(args, &scope)?;
-        let mut index = if args.stdin {
-            InvertedIndex::from_parts(Default::default(), Default::default())
+        let mut loaded = if args.stdin {
+            Loaded::uncached(InvertedIndex::from_parts(
+                Default::default(),
+                Default::default(),
+            ))
         } else {
             prepare_ranked_search(
                 &scope,
@@ -135,13 +162,13 @@ impl<'a> Session<'a> {
             )?
         };
         if let Some(matches) = &supplied {
-            crate::grep::augment(matches, &mut index, args, config, &scope)?;
+            crate::grep::augment(matches, &mut loaded.index, args, config, &scope)?;
         }
         Ok(Self {
             args,
             config,
             scope,
-            index,
+            loaded,
             supplied,
         })
     }
@@ -151,9 +178,10 @@ impl<'a> Session<'a> {
             args,
             config,
             scope,
-            index,
+            loaded,
             supplied,
         } = self;
+        let index = &loaded.index;
         let algo = &args.ranking_algorithm;
         let query = effective_query(args, index, query);
         let plan = (!args.files).then(|| PassageQuery::new(index, &query, config));
@@ -256,7 +284,7 @@ fn prepare_ranked_search(
     algo: &RankingAlgo,
     options: &LiveSearchOptions,
     projection: Option<&AnalyzedQuery>,
-) -> Result<InvertedIndex> {
+) -> Result<Loaded> {
     let directory = scope.root();
     let layout = options.layout(algo);
     if let Some(dir) = &options.index_dir {
@@ -270,26 +298,23 @@ fn prepare_ranked_search(
         );
         let terms = projection
             .filter(|_| local && !options.feedback_expansion)
-            .map(|query| {
-                query
-                    .terms()
-                    .map(|(term, _)| term)
-                    .chain(query.phrases().iter().flat_map(|p| p.terms.iter()))
-                    .collect()
-            });
-        return Ok(prepare(
+            .map(|query| lookup_terms(query).collect());
+        let mut loaded = prepare(
             directory,
             Some(dir),
             config,
             layout,
             options.reindex,
             terms.as_ref(),
-        )?
-        .index);
+        )?;
+        loaded.tracker = None;
+        return Ok(loaded);
     }
 
     // One-shot searches without persistence avoid computing content digests.
     let corpus = FileSystemIndexCorpus::new(directory, Some(scope.prefix()))
         .with_respect_gitignore(layout.respect_gitignore);
-    Ok(InvertedIndex::with_mode(&corpus, config, IndexMode::for_ranking(layout.fielded)).index)
+    Ok(Loaded::uncached(
+        InvertedIndex::with_mode(&corpus, config, IndexMode::for_ranking(layout.fielded)).index,
+    ))
 }

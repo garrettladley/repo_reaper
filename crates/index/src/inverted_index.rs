@@ -342,6 +342,20 @@ where
         self.postings.get(term)
     }
 
+    /// Admit a previously unloaded term from the same snapshot. The catalog
+    /// already includes every document and all field lengths.
+    pub fn load_term(&mut self, term: Term, list: OwnedPostingList) -> bool {
+        if list.is_empty() || list.keys().any(|id| self.documents.get(id).is_none()) {
+            return false;
+        }
+        let std::collections::hash_map::Entry::Vacant(slot) = self.postings.entry(term) else {
+            return false;
+        };
+        self.document_norms.take();
+        slot.insert(list);
+        true
+    }
+
     pub fn postings_iter(&self) -> impl Iterator<Item = (&Term, &OwnedPostingList)> {
         self.postings.iter()
     }
