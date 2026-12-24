@@ -9,7 +9,6 @@ use std::{
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use eval::{EvalOutputFormat, evaluate_training};
-use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use repo_reaper_index::{CorpusStats, InvertedIndex};
 use repo_reaper_ranking::RankingAlgo;
 use repo_reaper_regex_search::{RegexMatchRef, RegexSearchEngine};
@@ -61,7 +60,7 @@ struct Args {
     #[arg(long, requires = "query", conflicts_with_all = ["rg_json", "index_dir"])]
     stdin: bool,
     /// Rank whole files named on stdin, separated and terminated by NUL (rg -l -0)
-    #[arg(long, requires = "query", conflicts_with_all = ["stdin","rg_json","suggest","batch","index_dir"])]
+    #[arg(long, requires = "query", conflicts_with_all = ["stdin", "rg_json", "suggest", "batch", "index_dir"])]
     paths0: bool,
     /// Augment directory results with ripgrep --json input from FILE or -
     #[arg(long, requires = "query", value_name = "FILE")]
@@ -255,8 +254,9 @@ pub fn run_cli() -> Result<ExitCode> {
             n_grams: args.n_grams,
             stemmer: Stemmer::create(Algorithm::English),
             stop_words: stop_words::get(stop_words::LANGUAGE::English)
-                .par_iter()
-                .map(|word| word.to_string())
+                .iter()
+                .copied()
+                .map(str::to_owned)
                 .collect::<HashSet<String>>(),
         })
     };

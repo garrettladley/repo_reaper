@@ -961,3 +961,25 @@ theorem same_set (resolve : Raw → Option Path) (xs ys : List Raw) (s t : Finse
   rw [exact_files resolve xs s left, exact_files resolve ys t right, same]
 
 end Retrieval.Paths
+
+namespace Retrieval.Literals
+
+/-- Building the stop set in input order makes the same exclusions as
+    merging the words in any worker completion order. -/
+theorem stop_order {Word : Type} [DecidableEq Word]
+    (input workers candidates : List Word) (order : input.Perm workers) :
+    candidates.filter (fun w => decide (w ∉ input.toFinset)) =
+    candidates.filter (fun w => decide (w ∉ workers.toFinset)) := by
+  have h : input.toFinset = workers.toFinset := by
+    ext w
+    simp only [List.mem_toFinset]
+    exact order.mem_iff
+  rw [h]
+
+/-- At fixed priorities, increasing the probe budget never changes an
+    earlier choice. The keys of the sorted candidates are normalized. -/
+theorem extend_limit {Word : Type} (unique : List Word) (n m : ℕ) (le : n ≤ m) :
+    (unique.take m).take n = unique.take n := by
+  simp [List.take_take, min_eq_left le]
+
+end Retrieval.Literals
