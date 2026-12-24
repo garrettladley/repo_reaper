@@ -1,5 +1,7 @@
 //! Field evidence for code navigation, including long issue descriptions.
 
+mod literal;
+
 use repo_reaper_documents::{DocumentMetadata, DocumentRole};
 use repo_reaper_index::{PostingList, RankedIndexReader, TermDocument, idf};
 use repo_reaper_query::{AnalyzedQuery, CodeHints, Mention, QueryTerm, QueryTermProvenance};
@@ -160,6 +162,7 @@ struct Evidence<'a> {
     df: usize,
     idf: f64,
     weight: f64,
+    whole_name: f64,
 }
 
 pub(crate) struct Plan<'a> {
@@ -169,6 +172,7 @@ pub(crate) struct Plan<'a> {
     fields: FieldWeights,
     opening: bool,
     broad: bool,
+    whole_phrase: f64,
 }
 
 impl<'a> Plan<'a> {
@@ -193,14 +197,20 @@ impl<'a> Plan<'a> {
             && names.quoted.is_empty()
             && !names.named_symbol
             && query.intent() == repo_reaper_query::QueryIntent::NaturalLanguage;
-        Self {
+        let mut plan = Self {
             names,
             terms: Self::weighted_terms(index, query, weights),
             average: index.avg_doc_length().max(1.0),
             fields: FieldWeights::from(profile),
             opening: names.multiline && query.allows_implicit_proximity(),
             broad,
+            whole_phrase: 0.0,
+        };
+        // Supplied windows have already been selected around literal hits.
+        if !plan.terms.is_empty() && query.allows_implicit_proximity() {
+            plan.recognize_literal(query);
         }
+        plan
     }
 
     fn weighted_terms(
@@ -231,6 +241,7 @@ impl<'a> Plan<'a> {
                     df,
                     idf,
                     weight: importance(names, &term.0, mention, info, weights, idf),
+                    whole_name: 0.0,
                 })
             })
             .collect::<Vec<_>>();
@@ -302,13 +313,15 @@ fn matches_stem(doc: &DocumentMetadata, term: &str) -> bool {
     doc.path
         .file_stem()
         .and_then(|s| s.to_str())
-        .is_some_and(|stem| {
-            if stem.is_ascii() {
-                stem.eq_ignore_ascii_case(term)
-            } else {
-                stem.to_lowercase() == term
-            }
-        })
+        .is_some_and(|stem| normalized_eq(stem, term))
+}
+
+fn normalized_eq(text: &str, term: &str) -> bool {
+    if text.is_ascii() {
+        text.eq_ignore_ascii_case(term)
+    } else {
+        text.to_lowercase() == term
+    }
 }
 
 struct FieldWeights {
@@ -372,9 +385,11 @@ impl FieldWeights {
     }
 }
 
+const SATURATION: f64 = 2.6;
+
 fn saturation(tf: usize, norm: f64) -> f64 {
     let frequency = tf as f64;
-    2.6 * frequency / (frequency + norm)
+    SATURATION * frequency / (frequency + norm)
 }
 
 // Several fields may describe the same occurrence. Diminishing returns
@@ -424,6 +439,15 @@ fn accumulate<const OPENING: bool>(
                 named.push(id);
             }
         }
+        // Only the complete name pays for checking content membership.
+        if evidence.whole_name > 0.0 {
+            for (id, posting) in postings.iter() {
+                let credit = evidence.name_credit(posting);
+                if credit > 0.0 {
+                    scores.add(id, credit);
+                }
+            }
+        }
     }
     // One normalized stem per file, one posting per (term, document).
     // Apply the multiplier once after all of this file's terms contribute.
@@ -439,6 +463,9 @@ pub(crate) fn candidates<'a>(
     query: &AnalyzedQuery,
 ) -> Vec<Candidate<'a>> {
     let plan = Plan::new(index, query);
+    if plan.terms.is_empty() {
+        return Vec::new();
+    }
     let mut scores = if plan.opening {
         accumulate::<true>(index, &plan)
     } else {
@@ -460,7 +487,7 @@ pub(crate) fn candidates<'a>(
             return rows;
         }
         let mut scratch = crate::proximity::Scratch::default();
-        let mut bonus = |id| prepared.bonus(id, &config, &mut scratch).min(4.0);
+        let mut bonus = |id| plan.phrase_bonus(prepared.bonus(id, &config, &mut scratch));
         // Slots remain valid only if every scored row had metadata.
         if rows.len() == count
             && let Some(pivot) = prepared.phrase_pivot()
@@ -522,19 +549,21 @@ pub(crate) fn explain(
             let credit = opening_credit(plan.opening, posting);
             let total = plan.fields.impact(posting, norm) + credit;
             let scale = ev.weight * ev.idf * context * evidence_scale(total, plan.broad);
+            let name = ev.name_credit(posting) * context;
             let matched_fields = posting
                 .matched_fields()
                 .map(|(field, tf, length)| {
-                    let mut impact = plan.fields.field_impact(field, tf, norm);
+                    let impact = plan.fields.field_impact(field, tf, norm);
+                    let mut contribution = scale * impact;
                     if field == DocumentField::Content {
-                        impact += credit;
+                        contribution = scale * (impact + credit) + name;
                     }
                     FieldContribution {
                         field,
                         term_frequency: tf,
                         field_length: length,
                         field_weight: plan.fields.field_weight(field),
-                        contribution: scale * impact,
+                        contribution,
                     }
                 })
                 .collect();
@@ -546,7 +575,7 @@ pub(crate) fn explain(
                 document_frequency: ev.df,
                 idf: ev.idf,
                 matched_fields,
-                contribution: scale * total,
+                contribution: scale * total + name,
             })
         })
         .collect()
@@ -580,7 +609,7 @@ mod tests {
             let keys = (0..input.len()).map(|i| Term(i.to_string())).collect::<Vec<_>>();
             let terms = input.into_iter().zip(&keys).map(|((anchor,weight,idf),term)| Evidence {
                 term, anchor, df:1, heading:false, provenance: QueryTermProvenance::Original,
-                weight:f64::from(weight%8), idf:f64::from(idf%8)
+                weight:f64::from(weight%8), idf:f64::from(idf%8), whole_name:0.0
             }).collect::<Vec<_>>();
             let mut sorted = terms.iter().filter(|ev| ev.anchor && ev.weight * ev.idf > 0.0).collect::<Vec<_>>();
             sorted.sort_by(|a,b| (b.weight*b.idf).total_cmp(&(a.weight*a.idf)));

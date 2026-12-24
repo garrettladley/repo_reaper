@@ -124,7 +124,10 @@ impl RankingAlgo {
         let positional_bonus = match self {
             Self::Code => {
                 if let Some(config) = crate::code::phrase_config(query) {
-                    crate::proximity::positional_bonus(index, query, doc_id, &config).min(4.0)
+                    code.expect("code query plan")
+                        .phrase_bonus(crate::proximity::positional_bonus(
+                            index, query, doc_id, &config,
+                        ))
                 } else {
                     code.expect("code query plan")
                         .local_bonus(index, doc_id)

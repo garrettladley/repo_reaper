@@ -120,6 +120,15 @@ smaller boost. A declaration search such as `class Widget` also doubles
 the symbol field weight. Queries with a recognized path, quoted phrase
 or backticked name retain the usual weights.
 
+When searching full files for a compound name, a matching content token earns
+extra credit over files matching only its parts. A single double-quoted
+phrase earns the same credit for adjacent content tokens. Both are soft
+preferences over normalized tokens. Partial matches remain available and
+punctuation or case may differ. Use `rr regex` for exact spelling.
+The credit counts once per file, equivalent to one saturated content field
+and one filename match per original query term. The score breakdown puts
+it in the name's content contribution or the phrase's positional bonus.
+
 Excerpt selection gives more relative weight
 to reproduction details in the body. Each stage keeps at most 128 matching terms by weighted
 inverse document frequency and uses a stable path tie-breaker. Quoted phrases

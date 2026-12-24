@@ -40,3 +40,40 @@ theorem slots {α β : Type} (rows : List α) (metadata : α → Option β)
       | succ j => simpa [h] using ih (by simpa using all) j
 
 end Retrieval.Phrase
+
+namespace Retrieval.Literal
+
+/-- The complete-query credit is the saturation bound for one content
+    field plus one filename match. Scores here use exact rationals. -/
+def budget (mass : ℚ) := mass * (13 / 5 + 12 / 5)
+
+theorem dominates_fields (s tf norm : ℚ)
+    (hs : 0 ≤ s) (hf : 0 ≤ tf) (hn : 0 < norm) :
+    contribution s tf norm + s * (12 / 5) ≤ budget s := by
+  rw [budget, mul_add]
+  exact add_le_add_left (bounded_contribution s tf norm hs hf hn).2 _
+
+def phrase (mass : ℚ) (hits : ℕ) :=
+  min (2 * (hits : ℚ)) 4 + if hits = 0 then 0 else budget mass
+
+theorem capped (mass : ℚ) (n : ℕ) :
+    phrase mass 0 = 0 ∧ phrase mass 1 = 2 + budget mass ∧
+    phrase mass (n + 2) = 4 + budget mass := by
+  have h : (4 : ℚ) ≤ 2 * ((n : ℚ) + 2) := by linarith [Nat.cast_nonneg (α := ℚ) n]
+  norm_num [phrase, min_eq_right h]
+
+/-- In the term breakdown only content receives whole-name credit.
+    Multiplying the name by a file's role still accounts for it once. -/
+theorem explain_name (weight role content other mass : ℚ) :
+    role * (weight * (content + other) + budget mass) =
+      (weight * role * content + role * budget mass) + weight * role * other := by
+  ring
+
+/-- Crediting a whole phrase cannot invert the order of two matching
+    files. A file with no match has zero positional bonus. -/
+theorem preserve_matching_order (left right mass : ℚ) (a b : ℕ) :
+    left + phrase mass (a + 1) ≤ right + phrase mass (b + 1) ↔
+    left + phrase 0 (a + 1) ≤ right + phrase 0 (b + 1) := by
+  simp [phrase, budget, ← add_assoc]
+
+end Retrieval.Literal

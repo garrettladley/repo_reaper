@@ -365,6 +365,81 @@ mod tests {
     }
 
     #[test]
+    fn complete_names_reward_content_only_and_keep_partial_results() {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, content) in [
+            ("src/partial.dsl", "clear quota clear quota clear quota"),
+            ("src/clearQuota.dsl", "unrelated"),
+            ("src/command.dsl", "clearQuota"),
+            ("src/labels.dsl", "ΔΟΚΙΜΗ_ΚΛΕΙΔΙ"),
+        ] {
+            write_temp_file(dir.path(), path, content);
+        }
+        let config = test_config();
+        let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
+        let search = |text| {
+            RankingAlgo::Code
+                .rank_with_explanations(&index, &AnalyzedQuery::new_code_search(text, &config), 10)
+                .unwrap()
+                .results
+        };
+        let literal = search(" clearQuota ");
+        let call = search("clearQuota()");
+        assert_eq!(literal.len(), 3);
+        assert_eq!(literal[0].score.doc_path, Path::new("src/command.dsl"));
+        for row in literal {
+            let previous = call
+                .iter()
+                .find(|r| r.score.doc_path == row.score.doc_path)
+                .unwrap();
+            let ex = &row.explanation;
+            if row.score.doc_path == Path::new("src/command.dsl") {
+                let mass: f64 = ex.terms.iter().map(|t| t.idf * t.query_weight).sum();
+                assert!((row.score.score - previous.score.score - 5.0 * mass).abs() < 1e-9);
+            } else {
+                assert_eq!(row.score, previous.score);
+                assert_eq!(ex.terms, previous.explanation.terms);
+            }
+        }
+        assert!(search("ΔΟΚΙΜΗ_ΚΛΕΙΔΙ")[0].score.score > search("ΔΟΚΙΜΗ_ΚΛΕΙΔΙ()")[0].score.score);
+        assert_eq!(
+            search("clearUnknown")[0].score,
+            search("clearUnknown()")[0].score
+        );
+    }
+
+    #[test]
+    fn a_whole_phrase_gets_one_credit_regardless_of_frequency() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in 1..=3 {
+            write_temp_file(dir.path(), &format!("{n}.dsl"), &"quota warning ".repeat(n));
+        }
+        let config = test_config();
+        let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
+        for (query, factor) in [
+            (r#" "quota warning" "#, 5.0),
+            (r#" "quota warning" undefined"#, 0.0),
+        ] {
+            let query = AnalyzedQuery::new_code_search(query, &config);
+            let results = RankingAlgo::Code
+                .rank_with_explanations(&index, &query, 3)
+                .unwrap()
+                .results;
+            assert_eq!(results.len(), 3);
+            for row in results {
+                let ex = row.explanation;
+                let mass: f64 = ex.terms.iter().map(|t| t.idf * t.query_weight).sum();
+                let repeat = if row.score.doc_path == Path::new("1.dsl") {
+                    2.0
+                } else {
+                    4.0
+                };
+                assert_eq!(ex.positional_bonus, repeat + factor * mass);
+            }
+        }
+    }
+
+    #[test]
     fn code_search_rewards_the_requested_role_and_adjacent_words() {
         let dir = tempfile::tempdir().unwrap();
         for (name, text) in [
@@ -383,8 +458,12 @@ mod tests {
         };
         let phrase = search("\"open close\"");
         assert_eq!(phrase.results[0].score.doc_path, Path::new("b.dsl"));
-        assert_eq!(phrase.results[0].explanation.positional_bonus, 2.0);
+        let best = &phrase.results[0].explanation;
+        let mass: f64 = best.terms.iter().map(|t| t.idf * t.query_weight).sum();
+        assert_eq!(best.positional_bonus, 2.0 + 5.0 * mass);
         assert_eq!(phrase.results[1].explanation.positional_bonus, 0.0);
+        let mixed = search(r#""open close" store"#);
+        assert_eq!(mixed.results[0].explanation.positional_bonus, 2.0);
         let tests = search("tests store");
         assert_eq!(
             tests.results[0].score.doc_path,
@@ -493,7 +572,9 @@ mod tests {
             assert_eq!(rows[1].score.doc_path, Path::new("edge.dsl"));
         }
         let quoted = search("\"quota worker\"", &config);
-        assert_eq!(quoted[0].explanation.positional_bonus, 2.0);
+        let best = &quoted[0].explanation;
+        let mass: f64 = best.terms.iter().map(|t| t.idf * t.query_weight).sum();
+        assert_eq!(best.positional_bonus, 2.0 + 5.0 * mass);
         assert!(
             quoted[1..]
                 .iter()
