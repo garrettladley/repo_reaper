@@ -13,6 +13,8 @@ mod batch;
 pub use batch::batch_width;
 mod coverage;
 pub use coverage::{best_prefix, display_start, new_coverage_start};
+mod hits;
+pub use hits::{HitWidth, hit_width, pop_hit, prepend_hit};
 mod lines;
 mod record;
 pub use lines::{adjacent_lines, advance_line, checked_line_range, line_in_block};

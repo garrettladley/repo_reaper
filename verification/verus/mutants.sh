@@ -142,6 +142,9 @@ mutant escape-consumes-one closing_quote 'i += 2;' 'i += 1;' quote
 mutant offset-without-anchor adjacent_lines '(None, Some(_)) => false' '(None, Some(_)) => true' lines
 mutant join-skipped-lines adjacent_lines 'next - first != lines' 'next - first < lines' lines
 mutant triple-closed-by-two closing_quote 's[i + 2] == quote' 's[i + 1] == quote' quote
+mutant miscount-slots hit_width '3 => Some(HitWidth(8))' '3 => Some(HitWidth(13))' hits
+mutant overwrite-field prepend_hit '(u64::from(last) << 4)' '(u64::from(last) << 3)' hits
+mutant decode-shift pop_hit 'word >> (4 + w)' 'word >> (3 + w)' hits
 mutant strip-one-field-word field_words 'Some(4 + gaps as usize)' 'Some(3 + gaps as usize)' packed
 mutant allow-zero-field-gap valid_positions 'gap == 0 || gap > last - current' 'gap > last - current' packed
 mutant decoder-drops-final-gap positions 'while i < self.gaps.len()' 'while i + 1 < self.gaps.len()' window

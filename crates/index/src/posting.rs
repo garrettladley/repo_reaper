@@ -1,8 +1,10 @@
-//! A term's fields share a single allocation. Inline the common case of one
-//! occurrence in one field. Longer rows store runs in document-field order:
+//! Inline one hit apiece in up to three fields. Larger rows share a
+//! single allocation with runs in document-field order:
 //! [field, last possible position, gap count, first position, gaps...].
 
-use repo_reaper_search_kernel::{PositionSlice, field_words, inline_field, valid_positions};
+use repo_reaper_search_kernel::{
+    HitWidth, PositionSlice, field_words, hit_width, pop_hit, prepend_hit, valid_positions,
+};
 use repo_reaper_types::DocumentField;
 use serde::{Deserialize, Serialize, de::Error};
 
@@ -15,7 +17,7 @@ pub struct TermDocument {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum FieldRows {
-    Single { key: u32, position: u32 },
+    Inline(u64),
     Packed(Box<[u32]>),
 }
 
@@ -27,7 +29,11 @@ struct Row<'a> {
 }
 
 enum Rows<'a> {
-    Single(u32, u32),
+    Inline {
+        word: u64,
+        left: u32,
+        width: HitWidth,
+    },
     Packed(&'a [u32]),
 }
 
@@ -43,9 +49,18 @@ impl<'a> Iterator for Rows<'a> {
     #[inline]
     fn next(&mut self) -> Option<Row<'a>> {
         let (id, last, positions) = match *self {
-            Self::Single(key, position) => {
-                *self = Self::Packed(&[]);
-                (key % 16, key / 16, PositionSlice::from_gaps(position, &[]))
+            Self::Inline { word, left, width } => {
+                let (id, last, position, tail) = pop_hit(word, width);
+                *self = if left == 1 {
+                    Self::Packed(&[])
+                } else {
+                    Self::Inline {
+                        word: tail,
+                        left: left - 1,
+                        width,
+                    }
+                };
+                (id, last, PositionSlice::from_gaps(position, &[]))
             }
             Self::Packed([id, last, count, first, tail @ ..]) => {
                 let gaps = *count as usize;
@@ -61,28 +76,21 @@ impl<'a> Iterator for Rows<'a> {
             positions,
         })
     }
-
-    // Keep the inline/packed dispatch outside the loop for aggregations.
-    #[inline]
-    fn fold<B, F: FnMut(B, Row<'a>) -> B>(mut self, mut acc: B, mut f: F) -> B {
-        if matches!(self, Self::Single(..)) {
-            if let Some(row) = self.next() {
-                acc = f(acc, row);
-            }
-        } else {
-            for row in self {
-                acc = f(acc, row);
-            }
-        }
-        acc
-    }
 }
 
 impl FieldRows {
     #[inline]
     fn iter(&self) -> Rows<'_> {
         match self {
-            Self::Single { key, position } => Rows::Single(*key, *position),
+            Self::Inline(word) => {
+                let left = (word >> 60) as u32;
+                let width = hit_width(left).expect("validated inline count");
+                Rows::Inline {
+                    word: *word,
+                    left,
+                    width,
+                }
+            }
             Self::Packed(data) => Rows::Packed(data),
         }
     }
@@ -101,6 +109,11 @@ impl<'de> Deserialize<'de> for TermDocument {
             term_freq,
             fields,
         } = Encoded::deserialize(reader)?;
+        if let FieldRows::Inline(word) = fields
+            && hit_width((word >> 60) as u32).is_none()
+        {
+            return Err(D::Error::custom("invalid inline field count"));
+        }
         let doc = Self {
             length,
             term_freq,
@@ -147,7 +160,7 @@ impl TermDocument {
 
     #[inline]
     pub fn is_fielded(&self) -> bool {
-        !self.fields.iter().is_empty()
+        !matches!(&self.fields,FieldRows::Packed(data) if data.is_empty())
     }
 
     #[inline]
@@ -157,11 +170,11 @@ impl TermDocument {
             .map(|entry| (entry.field, entry.positions.gaps().len() + 1, entry.length))
     }
 
-    /// The file name precedes every other field. Inspect the tag without decoding positions.
+    /// The file name precedes every other field. Inspect its ID without decoding positions.
     #[inline]
     pub fn in_file_name(&self) -> bool {
         match &self.fields {
-            FieldRows::Single { key, .. } => *key % 16 == DocumentField::FileName as u32,
+            FieldRows::Inline(word) => word & 15 == DocumentField::FileName as u64,
             FieldRows::Packed(data) => data.first() == Some(&(DocumentField::FileName as u32)),
         }
     }
@@ -188,11 +201,31 @@ impl TermDocument {
     }
 }
 
+/// Until a field repeats, each hit needs just its field and position.
+/// Lengths become available only after all terms in the document are known.
+enum Runs {
+    Short([(u32, u32); 3]),
+    Wide { words: Vec<u32>, header: usize },
+}
+
+impl Default for Runs {
+    fn default() -> Self {
+        Self::Short([(0, 0); 3])
+    }
+}
+
+fn expand(hits: &[(u32, u32)], extra: usize) -> Vec<u32> {
+    let mut words = Vec::with_capacity(4 * hits.len() + extra);
+    for &(field, position) in hits {
+        words.extend([field, 0, 0, position]);
+    }
+    words
+}
+
 #[derive(Default)]
 pub(crate) struct TermBuilder {
-    words: Vec<u32>,
+    runs: Runs,
     frequency: usize,
-    header: usize,
     field: Option<DocumentField>,
     position: u32,
 }
@@ -202,58 +235,72 @@ impl TermBuilder {
     #[inline]
     pub fn record(&mut self, field: DocumentField, position: usize) {
         let position = u32::try_from(position).expect("field exceeds the positional index range");
-        if let Some(previous) = self.field {
-            if self.words.is_empty() {
-                self.words.reserve_exact(8);
-                self.words.extend([previous as u32, 0, 0, self.position]);
-            }
-            if previous == field {
-                debug_assert!(position > self.position);
-                self.words[self.header + 2] += 1;
-                self.words.push(position - self.position);
-            } else {
-                debug_assert!(previous < field);
-                self.header = self.words.len();
-                self.words.extend([field as u32, 0, 0, position]);
-            }
-        }
-        self.position = position;
-        self.field = Some(field);
+        let previous = self.field.replace(field);
+        let prev_position = std::mem::replace(&mut self.position, position);
+        let count = self.frequency;
         self.frequency += 1;
+        if let Runs::Short(hits) = &mut self.runs {
+            if count < hits.len() && previous != Some(field) {
+                hits[count] = (field as u32, position);
+                return;
+            }
+            self.runs = Runs::Wide {
+                words: expand(&hits[..count], 4),
+                header: (count - 1) * 4,
+            };
+        }
+        let Runs::Wide { words, header } = &mut self.runs else {
+            unreachable!()
+        };
+        if previous == Some(field) {
+            debug_assert!(position > prev_position);
+            words[*header + 2] += 1;
+            words.push(position - prev_position);
+        } else {
+            debug_assert!(previous < Some(field));
+            *header = words.len();
+            words.extend([field as u32, 0, 0, position]);
+        }
     }
 
     pub fn finish(
-        mut self,
+        self,
         length: usize,
         lengths: &[usize; DocumentField::ALL.len()],
     ) -> TermDocument {
         let last = |id: u32| u32::try_from(lengths[id as usize] - 1).expect("field too long");
-        if self.frequency == 1 {
-            let id = self.field.expect("one field") as u32;
-            let bound = last(id);
-            if let Some(key) = inline_field(id, bound) {
-                return TermDocument {
-                    length,
-                    term_freq: 1,
-                    fields: FieldRows::Single {
-                        key,
-                        position: self.position,
-                    },
-                };
+        let term_freq = self.frequency;
+        let mut words = match self.runs {
+            Runs::Short(hits) => {
+                let hits = &hits[..term_freq];
+                if let Some(width) = hit_width(term_freq as u32)
+                    && let Some(word) = hits
+                        .iter()
+                        .rev()
+                        .try_fold(term_freq as u64, |tail, &(id, pos)| {
+                            prepend_hit(width, id, last(id), pos, tail)
+                        })
+                {
+                    return TermDocument {
+                        length,
+                        term_freq,
+                        fields: FieldRows::Inline(word),
+                    };
+                }
+                expand(hits, 0)
             }
-            self.words.extend([id, bound, 0, self.position]);
-        } else {
-            let mut words = self.words.as_mut_slice();
-            while !words.is_empty() {
-                words[1] = last(words[0]);
-                let n = field_words(words.len(), words[2]).expect("complete field");
-                words = &mut words[n..];
-            }
+            Runs::Wide { words, .. } => words,
+        };
+        let mut rest = words.as_mut_slice();
+        while !rest.is_empty() {
+            rest[1] = last(rest[0]);
+            let n = field_words(rest.len(), rest[2]).expect("complete field");
+            rest = &mut rest[n..];
         }
         TermDocument {
             length,
-            term_freq: self.frequency,
-            fields: FieldRows::Packed(self.words.into_boxed_slice()),
+            term_freq,
+            fields: FieldRows::Packed(words.into_boxed_slice()),
         }
     }
 }
@@ -272,7 +319,7 @@ mod tests {
             let field = DocumentField::Frontmatter;
             builder.record(field, len - 1);
             let row = builder.finish(len, &[len; DocumentField::ALL.len()]);
-            assert_eq!(matches!(row.fields, FieldRows::Single { .. }), inline);
+            assert_eq!(matches!(row.fields, FieldRows::Inline(_)), inline);
             assert_eq!(
                 row.field_positions(field).unwrap().positions(),
                 [(len - 1) as u32]
@@ -281,6 +328,62 @@ mod tests {
             let json = serde_json::to_vec(&row).unwrap();
             assert_eq!(serde_json::from_slice::<TermDocument>(&json).unwrap(), row);
         }
+    }
+
+    #[test]
+    fn short_runs_round_trip_at_every_width_and_field_combination() {
+        for mask in 1u32..1 << DocumentField::ALL.len() {
+            let limit = match mask.count_ones() {
+                1 => 1 << 28,
+                2 => 1 << 13,
+                3 => 1 << 8,
+                _ => continue,
+            };
+            for length in [1, limit, limit + 1] {
+                let fields = DocumentField::ALL
+                    .into_iter()
+                    .filter(|&field| mask & (1 << field as usize) != 0);
+                let mut builder = TermBuilder::default();
+                for field in fields.clone() {
+                    builder.record(field, length - 1);
+                }
+                let row = builder.finish(
+                    length * mask.count_ones() as usize,
+                    &[length; DocumentField::ALL.len()],
+                );
+                assert_eq!(matches!(row.fields, FieldRows::Inline(_)), length <= limit);
+                assert_eq!(row.in_file_name(), mask & 1 != 0);
+                let decoded: TermDocument =
+                    serde_json::from_slice(&serde_json::to_vec(&row).unwrap()).unwrap();
+                assert_eq!(decoded, row);
+                assert!(
+                    decoded
+                        .matched_fields()
+                        .eq(fields.clone().map(|f| (f, 1, length)))
+                );
+                for field in fields {
+                    assert_eq!(
+                        decoded.field_positions(field).unwrap().positions(),
+                        [(length - 1) as u32]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_field_after_two_distinct_hits_keeps_the_prefix() {
+        let mut builder = TermBuilder::default();
+        let [first, second, third, ..] = DocumentField::ALL;
+        for (field, pos) in [(first, 1), (second, 2), (third, 3), (third, 6)] {
+            builder.record(field, pos);
+        }
+        let doc = builder.finish(21, &[7; DocumentField::ALL.len()]);
+        assert_eq!(
+            doc.matched_fields().collect::<Vec<_>>(),
+            [(first, 1, 7), (second, 1, 7), (third, 2, 7)]
+        );
+        assert_eq!(doc.field_positions(third).unwrap().positions(), [3, 6]);
     }
 
     #[test]
@@ -293,9 +396,18 @@ mod tests {
             );
         };
         let packed = |words: &[u32]| json!({"Packed":words});
-        reject(10_u64, 1, json!({"Single":{"key":15,"position":0}}));
-        reject(10, 1, json!({"Single":{"key":0,"position":1}}));
-        reject(10, 2, json!({"Single":{"key":0,"position":0}}));
+        for count in [0u64, 4, 15] {
+            reject(10, 1, json!({"Inline":count<<60}));
+        }
+        let pair = 2u64 << 60;
+        reject(2, 2, json!({"Inline":pair})); // same field twice
+        reject(2, 2, json!({"Inline":pair | 1})); // fields out of order
+        reject(2, 2, json!({"Inline":pair | (15u64<<30)}));
+        reject(1, 2, json!({"Inline":pair | (1u64<<30)}));
+        reject(3, 2, json!({"Inline":pair | (1u64<<30) | (1u64<<47)}));
+        reject(10_u64, 1, json!({"Inline": (1u64<<60) | 15}));
+        reject(10, 1, json!({"Inline": (1u64<<60) | (1u64<<32)}));
+        reject(10, 2, json!({"Inline": 1u64<<60}));
         reject(10, 1, packed(&[0, 0, 0]));
         reject(10, 1, packed(&[0, 1, u32::MAX, 0]));
         reject(10, 2, packed(&[2, 1, 1, 1, 0]));
