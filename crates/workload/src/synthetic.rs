@@ -12,6 +12,7 @@ use super::{DOMAINS, OBJECTS, VERBS};
 mod agent;
 mod probes;
 mod source;
+mod sql;
 mod syntax;
 #[cfg(test)]
 mod tests;

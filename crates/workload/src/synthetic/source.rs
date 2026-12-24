@@ -48,6 +48,17 @@ pub(super) fn background(
     rng: &mut Stream,
     newline: &str,
 ) {
+    fill(out, end, syntax, rng, newline, true);
+}
+
+fn fill(
+    out: &mut String,
+    end: usize,
+    syntax: &Syntax,
+    rng: &mut Stream,
+    newline: &str,
+    varied: bool,
+) {
     if out.len() >= end {
         return;
     }
@@ -75,7 +86,11 @@ pub(super) fn background(
             "invalid",
         ]);
         write!(&mut message, "{domain} {object} {status} {id}").unwrap();
-        (syntax.emit)(out, &name, &message);
+        if varied && syntax.ext == "sql" {
+            super::sql::statement(out, &name, &message, rng);
+        } else {
+            (syntax.emit)(out, &name, &message);
+        }
         out.push_str(newline);
     }
     // The final source line can end mid-statement, never mid-scalar.
@@ -159,6 +174,8 @@ impl Recipe {
                 _ => rng.index(spare + 1),
             },
         };
+        // Do not change the background frequency of short literal probes.
+        let varied = self.kind != Kind::Short;
         let mut out = String::with_capacity(width + 192);
         let token = match self.kind {
             Kind::Comments => {
@@ -172,7 +189,7 @@ impl Recipe {
             fill_repeated(&mut out, at, chunk);
             pad(&mut out, at);
         } else {
-            background(&mut out, at, syntax, rng, newline);
+            fill(&mut out, at, syntax, rng, newline, varied);
         }
         out.push_str(&statement);
         if let Some(chunk) = token {
@@ -186,7 +203,7 @@ impl Recipe {
             pad(&mut out, width);
         } else if out.len() < width {
             out.push('\n');
-            background(&mut out, width, syntax, rng, newline);
+            fill(&mut out, width, syntax, rng, newline, varied);
         }
         out
     }
