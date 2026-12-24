@@ -86,11 +86,12 @@ impl AnalyzedQuery {
         let intent = classify_query_intent(query);
         let profile = AnalyzerProfile::code_search();
         let mut hints = CodeHints::with_stop_words(query, Some(&config.stop_words));
+        let mut symbol = hints::SourceSymbol::default();
         let mut frequencies = HashMap::<Term, u32>::with_capacity((query.len() / 16).clamp(4, 256));
         profile
             .analyzer_for(AnalyzerField::Content)
             .for_each_source_token(query, config, |source, word| {
-                hints.note_component(source, word);
+                hints.note_component(source, word, &mut symbol);
                 if let Some(n) = frequencies.get_mut(word) {
                     *n = n.saturating_add(1);
                 } else {

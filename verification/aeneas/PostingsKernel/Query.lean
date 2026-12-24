@@ -63,3 +63,38 @@ theorem split {Word Token : Type} (words : List Word) (tokens : Word → List To
   · rw [← List.flatMap_append, List.take_append_drop]
 
 end Retrieval.Inline
+
+namespace Retrieval.SourceSymbol
+
+/-- The reuse test need only imply equal inputs, so comparing the address
+    and length of live immutable slices may miss a hit without changing
+    classification. Both true and false results can be reused. -/
+def memo {α : Type} (same : α → α → Bool) (classify : α → Bool) :
+    Option (α × Bool) → List α → List Bool
+  | _, [] => []
+  | prev, x :: xs =>
+    let value := match prev with
+      | none => classify x
+      | some (y, cached) => if same y x then cached else classify x
+    value :: memo same classify (some (x,value)) xs
+
+theorem exact_results {α : Type} (same : α → α → Bool) (classify : α → Bool)
+    (sound : ∀ a b, same a b = true → a = b) (xs : List α) (before : Option (α × Bool))
+    (valid : ∀ y v, before = some (y,v) → v = classify y) :
+    memo same classify before xs = xs.map classify := by
+  induction xs generalizing before with
+  | nil => rfl
+  | cons x xs ih =>
+    have tail := ih (some (x,classify x)) (by simp +contextual)
+    cases before with
+    | none => simp [memo, tail]
+    | some pair =>
+      rcases pair with ⟨y,v⟩
+      have h := valid y v rfl
+      by_cases hit : same y x = true
+      · have eq := sound y x hit
+        subst y
+        simp [memo, hit, h, tail]
+      · simp [memo, hit, tail]
+
+end Retrieval.SourceSymbol

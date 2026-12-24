@@ -49,6 +49,25 @@ fn named_symbol(word: &str) -> bool {
             .any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase())
 }
 
+/// All components of a source word borrow the same immutable slice.
+/// Compare both address and length without scanning that word again.
+#[derive(Default)]
+pub(crate) struct SourceSymbol<'a>(Option<(&'a str, bool)>);
+
+impl<'a> SourceSymbol<'a> {
+    #[inline]
+    fn classify(&mut self, word: &'a str) -> bool {
+        if let Some((last, symbol)) = self.0
+            && std::ptr::eq(last, word)
+        {
+            return symbol;
+        }
+        let symbol = named_symbol(word);
+        self.0 = Some((word, symbol));
+        symbol
+    }
+}
+
 // Look through introductory lines without dropping them from the query.
 // Keep multi-word Markdown summaries and qualified name prefixes intact.
 fn introduction(line: &str) -> bool {
@@ -196,11 +215,16 @@ impl CodeHints {
     /// Only credit words present in both streams. Exact words are
     /// collected first, so the order of the two spellings doesn't matter.
     #[inline]
-    pub(crate) fn note_component(&mut self, source: &str, token: &str) {
+    pub(crate) fn note_component<'a>(
+        &mut self,
+        source: &'a str,
+        token: &str,
+        symbol: &mut SourceSymbol<'a>,
+    ) {
         if self.has_body()
             && self.named_symbol
             && token != source
-            && named_symbol(source)
+            && symbol.classify(source)
             && let Some(mention) = self.exact.get_mut(token)
             && !mention.symbol
         {
@@ -239,6 +263,22 @@ mod tests {
 
     use super::CodeHints;
     use crate::AnalyzedQuery;
+
+    #[test]
+    fn symbol_reuse_distinguishes_lengths_and_caches_negative_results() {
+        let source = "prefixSuffix";
+        let mut cache = super::SourceSymbol::default();
+        for word in [
+            source,
+            source,
+            &source[..6],
+            &source[..6],
+            source,
+            &source[6..],
+        ] {
+            assert_eq!(cache.classify(word), super::named_symbol(word));
+        }
+    }
 
     #[test]
     fn collapsed_sections_preserve_literals_and_use_whole_words() {

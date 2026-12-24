@@ -80,11 +80,11 @@ impl FieldAnalyzer {
     /// Visit each analyzer token with the original lexeme that produced it.
     /// A lexeme and all its components share the same source slice.
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.tokenize", level = "trace", skip_all, fields(bytes = text.len())))]
-    pub fn for_each_source_token(
+    pub fn for_each_source_token<'a>(
         self,
-        text: &str,
+        text: &'a str,
         config: &Config,
-        mut emit: impl FnMut(&str, &str),
+        mut emit: impl FnMut(&'a str, &str),
     ) {
         self.analyze_words(scan(text), config, |word, token| emit(word.raw, token));
     }
