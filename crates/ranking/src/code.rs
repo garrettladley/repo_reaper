@@ -12,18 +12,37 @@ use crate::{FieldContribution, ScoreAccumulator, TermExplanation, scorer::Candid
 
 pub const MAX_TERMS: usize = 128;
 
-/// Reuse the file ranker's evidence weights when localizing the query.
+#[derive(Clone, Copy)]
+struct Weights {
+    body: f64,
+    quoted: f64,
+}
+
+// A title and its named symbols distinguish files. Within a file,
+// reproduction details in the body help distinguish nearby occurrences.
+const FILE: Weights = Weights {
+    body: 0.10,
+    quoted: 2.50,
+};
+const PASSAGE: Weights = Weights {
+    body: 0.16,
+    quoted: 1.55,
+};
+
 /// Integer weights keep window updates exact and independent of summation order.
 pub fn passage_terms<'a>(
     index: &impl RankedIndexReader,
     query: &'a AnalyzedQuery,
 ) -> impl ExactSizeIterator<Item = (&'a str, u16)> {
-    Plan::new(index, query).terms.into_iter().map(|ev| {
-        let weight = (ev.weight * ev.idf * 64.0)
-            .round()
-            .clamp(1.0, f64::from(u16::MAX));
-        (ev.term.0.as_str(), weight as u16)
-    })
+    Plan::weighted(index, query, PASSAGE)
+        .terms
+        .into_iter()
+        .map(|ev| {
+            let weight = (ev.weight * ev.idf * 64.0)
+                .round()
+                .clamp(1.0, f64::from(u16::MAX));
+            (ev.term.0.as_str(), weight as u16)
+        })
 }
 
 #[derive(Default)]
@@ -110,17 +129,17 @@ impl Names {
         names
     }
 
-    fn importance(&self, term: &str, query_term: &QueryTerm) -> f64 {
+    fn importance(&self, term: &str, query_term: &QueryTerm, weights: Weights) -> f64 {
         if query_term.provenance != QueryTermProvenance::Original {
             return query_term.weight;
         }
         let mut weight = 1.0 + 0.30 * f64::from(query_term.frequency.min(10)).ln();
         if self.multiline && !self.title.contains(term) {
-            weight *= 0.16;
+            weight *= weights.body;
         }
         let quoted = self.quoted.contains(term);
         if quoted {
-            weight *= 1.55;
+            weight *= weights.quoted;
         }
         match self.exact.get(term) {
             Some(true) => weight *= 1.9,
@@ -137,28 +156,39 @@ impl Names {
     }
 
     fn context_weight(&self, metadata: &DocumentMetadata) -> f64 {
-        if !self.paths.is_empty()
-            && let Some(name) = metadata.path.file_name().and_then(|s| s.to_str())
-            && let Some(paths) = self.paths.get(name)
-        {
-            if paths
-                .iter()
-                .any(|p| p.contains('/') && metadata.path.ends_with(p))
-            {
-                return 1.8;
-            }
-            return 1.15;
+        let base = self.role_weight(metadata);
+        if self.paths.is_empty() {
+            return base;
         }
+        let path = &metadata.path;
+        let Some(references) = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .and_then(|name| self.paths.get(name))
+        else {
+            return base;
+        };
+        let qualified = references.iter().any(|reference| {
+            reference.contains('/')
+                && (path.ends_with(reference)
+                    || (path.components().nth(1).is_some()
+                        && std::path::Path::new(reference).ends_with(path)))
+        });
+        let boost = if qualified { 1.8 } else { 1.15 };
+        if self.multiline { base * boost } else { boost }
+    }
+
+    fn role_weight(&self, metadata: &DocumentMetadata) -> f64 {
         let flags = &metadata.quality_signals;
         if flags.generated || flags.vendor {
             return 0.25;
         }
         if flags.test {
-            return if self.wants_tests { 1.15 } else { 0.45 };
+            return if self.wants_tests { 1.15 } else { 0.30 };
         }
         match flags.role {
             DocumentRole::History => return if self.wants_docs { 1.0 } else { 0.18 },
-            DocumentRole::Documentation => return if self.wants_docs { 1.15 } else { 0.46 },
+            DocumentRole::Documentation => return if self.wants_docs { 1.15 } else { 0.30 },
             DocumentRole::Example => return 0.55,
             DocumentRole::Resource => return if self.wants_resources { 1.1 } else { 0.18 },
             DocumentRole::Source => {}
@@ -187,6 +217,14 @@ pub(crate) struct Plan<'a> {
 
 impl<'a> Plan<'a> {
     pub(crate) fn new(index: &impl RankedIndexReader, query: &'a AnalyzedQuery) -> Self {
+        Self::weighted(index, query, FILE)
+    }
+
+    fn weighted(
+        index: &impl RankedIndexReader,
+        query: &'a AnalyzedQuery,
+        weights: Weights,
+    ) -> Self {
         let names = Names::parse(query.original_text());
         let broad = !names.multiline
             && names.exact.len() >= 4
@@ -205,7 +243,7 @@ impl<'a> Plan<'a> {
                     provenance: info.provenance,
                     df,
                     idf: idf(index.num_docs(), df).clamp(0.10, 7.0),
-                    weight: names.importance(&term.0, info),
+                    weight: names.importance(&term.0, info, weights),
                 })
             })
             .collect::<Vec<_>>();
@@ -230,14 +268,14 @@ impl<'a> Plan<'a> {
 fn field_weight(field: DocumentField) -> f64 {
     match field {
         DocumentField::FileName => 2.4,
-        DocumentField::RelativePath => 0.25,
+        DocumentField::RelativePath => 0.4,
         DocumentField::Extension => 0.05,
         DocumentField::Content => 1.0,
         DocumentField::Identifier => 0.15,
         DocumentField::Symbol => 0.70,
         DocumentField::Import => 0.05,
-        DocumentField::Comment => 0.16,
-        DocumentField::StringLiteral => 0.23,
+        DocumentField::Comment => 0.24,
+        DocumentField::StringLiteral => 0.1,
         DocumentField::Frontmatter => 0.25,
     }
 }
@@ -385,5 +423,35 @@ mod tests {
         let weight = |id| names.context_weight(docs.get(id).unwrap());
         assert!(weight(exact) > weight(suffix));
         assert!(weight(suffix) > weight(other));
+    }
+
+    #[test]
+    fn incidental_trace_does_not_disable_role_but_explicit_paths_do() {
+        use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
+        let mut docs = DocumentRegistry::new();
+        let id = docs.insert_or_update(Path::new("tests/check.odd").into(), 0, 0);
+        let mut doc = docs.get(id).unwrap().clone();
+        doc.quality_signals.test = true;
+        let score = |query: &str| Names::parse(query).context_weight(&doc);
+        assert!(score("worker stopped\n/home/build/tests/check.odd:33") < 1.0);
+        assert!(score("worker stopped\n/home/build/tests/check.odd:33") > score("worker stopped"));
+        assert!(score(r"C:\checkout\tests\check.odd:40") > score("contest/check.odd:40"));
+        assert!(score("tests/check.odd") > 1.0);
+        assert!(score("tests for worker\ntests/check.odd:33") > 1.0);
+    }
+
+    #[test]
+    fn file_and_passage_weights_preserve_incidental_evidence() {
+        let names = Names::parse("fix `alpha` beta\ngamma");
+        let info = QueryTerm {
+            frequency: 1,
+            weight: 1.0,
+            provenance: QueryTermProvenance::Original,
+        };
+        let weight = |term, weights| names.importance(term, &info, weights);
+        assert!(weight("alpha", FILE) > weight("alpha", PASSAGE));
+        assert!(weight("beta", FILE) > weight("gamma", PASSAGE));
+        assert!(weight("gamma", PASSAGE) > weight("gamma", FILE));
+        assert!(weight("gamma", FILE) > 0.0);
     }
 }

@@ -624,3 +624,20 @@ theorem include_terms {Term Block : Type} [DecidableEq Term]
     cases get t <;> simp [h, r]
 
 end Retrieval
+
+namespace Retrieval
+
+/-- In multi-line navigation the largest incidental path boost does not
+    lift a low-priority file over source with at least as much raw evidence.
+    Explicit file queries and requests for that role bypass this bound. -/
+theorem incidental_path (role boost low source : ℚ)
+    (hr : 0 ≤ role) (cap : role ≤ 3 / 10) (hb : boost ≤ 9 / 5)
+    (hl : 0 < low) (more : low ≤ source) :
+    low * (role * boost) < source := by
+  have lt : role * boost < 1 := calc
+    _ ≤ role * (9 / 5) := mul_le_mul_of_nonneg_left hb hr
+    _ ≤ (3 / 10) * (9 / 5) := mul_le_mul_of_nonneg_right cap (by norm_num)
+    _ < 1 := by norm_num
+  exact lt_of_lt_of_le (mul_lt_of_lt_one_right hl lt) more
+
+end Retrieval

@@ -60,7 +60,10 @@ line terminator stops processing with exit 2 and reports the line number.
 The default `code` ranker combines filename, path, identifier, symbol, comment
 and content matches. An explicit path or a request for tests or documentation
 changes how it weights those files. In a multi-line issue the first nonempty
-line carries more weight. It keeps at most 128 matching terms by weighted
+line and inline code have more influence on file selection. Stack traces use
+path suffixes, so a checkout prefix can differ. A trace mentioning a test
+preserves its role weighting. Excerpt selection gives more relative weight
+to reproduction details in the body. Each stage keeps at most 128 matching terms by weighted
 inverse document frequency and uses a stable path tie-breaker. Quoted phrases
 in single-line searches get a bounded proximity bonus.
 
