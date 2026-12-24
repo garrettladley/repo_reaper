@@ -1199,6 +1199,37 @@ theorem bucket_lookup {Key Bucket : Type} [DecidableEq Key] [DecidableEq Bucket]
 
 end Retrieval
 
+namespace Retrieval.TermBuffer
+
+/-- Byte ranges emitted by successive pushes, starting after an arbitrary
+    prefix. Empty words and coincident boundaries need no special case. -/
+def ranges {α : Type} (offset : ℕ) : List (List UInt8 × α) → List ((ℕ × ℕ) × α)
+  | [] => []
+  | (word, value) :: rest =>
+    let stop := offset + word.length
+    ((offset, stop), value) :: ranges stop rest
+
+def read {α : Type} (bytes : List UInt8) (row : (ℕ × ℕ) × α) : List UInt8 × α :=
+  (((bytes.drop row.1.1).take (row.1.2 - row.1.1)), row.2)
+
+/-- After arbitrary subsequent appends and any transformation of the builders,
+    visiting the saved ranges recovers exactly the original keys and order. -/
+theorem recover {α β : Type} (rows : List (List UInt8 × α)) (pre post : List UInt8)
+    (finish : α → β) :
+    let bytes := pre ++ (rows.map Prod.fst).flatten ++ post
+    ((ranges pre.length rows).map (Prod.map id finish)).map (read bytes) =
+      rows.map (Prod.map id finish) := by
+  induction rows generalizing pre with
+  | nil => rfl
+  | cons item rest ih =>
+    obtain ⟨word, value⟩ := item
+    have tail := ih (pre ++ word)
+    simp only [List.length_append, List.append_assoc] at tail
+    simp only [ranges, List.map_cons, List.flatten_cons, List.append_assoc, tail]
+    simp [read]
+
+end Retrieval.TermBuffer
+
 namespace Retrieval.Context
 
 /-- Remainder of the extra lines after allocating to the first i hits. -/

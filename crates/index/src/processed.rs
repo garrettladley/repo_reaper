@@ -17,7 +17,15 @@ use crate::{
 #[derive(Debug)]
 pub(crate) struct ProcessedDocument {
     pub metadata: DocumentMetadataUpdate,
-    pub terms: Vec<(Term, TermDocument)>,
+    pub terms: DocumentTerms,
+}
+
+/// Plain analyzers already own their token strings. Lexical and syntax
+/// analyzers share one buffer for all distinct spellings in a file.
+#[derive(Debug)]
+pub(crate) enum DocumentTerms {
+    Owned(Vec<(Term, TermDocument)>),
+    Buffered(crate::fields::TermBuffer<TermDocument>),
 }
 
 impl ProcessedDocument {
@@ -45,7 +53,7 @@ impl ProcessedDocument {
             .map(|(term, frequency)| (term, TermDocument::unfielded(length, frequency as usize)))
             .collect();
         ProcessedDocument {
-            terms,
+            terms: DocumentTerms::Owned(terms),
             metadata: DocumentMetadataUpdate {
                 field_lengths: Default::default(),
                 field_spans: Vec::new(),
@@ -140,7 +148,7 @@ impl ProcessedDocument {
             .filter(|&(_, length)| length > 0)
             .collect();
         ProcessedDocument {
-            terms: fields.terms,
+            terms: DocumentTerms::Buffered(fields.terms),
             metadata: DocumentMetadataUpdate {
                 field_lengths,
                 field_spans,

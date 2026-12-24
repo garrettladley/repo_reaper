@@ -1176,7 +1176,7 @@ name = "repo-reaper-index"
 version = "0.1.0"
 dependencies = [
  "foldhash 0.2.0",
- "indexmap",
+ "hashbrown 0.17.2",
  "quickcheck",
  "rayon",
  "repo-reaper-code-intelligence",

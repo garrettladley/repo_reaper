@@ -6,16 +6,18 @@ use repo_reaper_code_intelligence::Hints;
 use repo_reaper_tokenizer::TokenBuffer;
 #[cfg(test)]
 use repo_reaper_tokenizer::{Config, FieldAnalyzer};
-use repo_reaper_types::{DocumentFeature, DocumentField, FileType, Term};
+use repo_reaper_types::{DocumentFeature, DocumentField, FileType};
 
 use crate::{IndexMode, posting::TermDocument};
 
+mod terms;
 mod vocabulary;
+pub(crate) use terms::TermBuffer;
 pub(crate) use vocabulary::Selection;
 use vocabulary::{Dictionary, Local, Selected};
 
 pub(crate) struct Fields {
-    pub terms: Vec<(Term, TermDocument)>,
+    pub terms: TermBuffer<TermDocument>,
     pub lengths: [usize; DocumentField::ALL.len()],
     pub features: Vec<DocumentFeature>,
 }
@@ -149,8 +151,7 @@ impl Fields {
         let length = lengths.iter().sum();
         let terms = terms
             .entries()
-            .map(|(term, builder)| (term, builder.finish(length, &lengths)))
-            .collect();
+            .map(|builder| builder.finish(length, &lengths));
         Self {
             terms,
             lengths,
@@ -319,7 +320,7 @@ mod tests {
                 filtered.terms.iter().eq(full
                     .terms
                     .iter()
-                    .filter(|(term, _)| { keep.contains(term.0.as_str()) }))
+                    .filter(|(term, _)| { keep.contains(term) }))
             );
         }
     }
@@ -345,14 +346,18 @@ mod tests {
             (DocumentField::Identifier, identifiers),
         ] {
             let mut actual = vec![None; fields.lengths[field as usize]];
-            for (term, row) in &fields.terms {
+            for (term, row) in fields.terms.iter() {
                 if let Some(positions) = row.field_positions(field) {
                     for pos in positions.positions() {
-                        assert!(actual[pos as usize].replace(&term.0).is_none());
+                        assert!(actual[pos as usize].replace(term).is_none());
                     }
                 }
             }
-            assert!(actual.into_iter().eq(expected.iter().map(Some)));
+            assert!(
+                actual
+                    .into_iter()
+                    .eq(expected.iter().map(|t| Some(t.as_str())))
+            );
         }
     }
 
@@ -365,10 +370,10 @@ mod tests {
             let full = analyze(None);
             let keep: HashSet<_> = full.terms.iter().enumerate()
                 .filter(|(i, _)| seed & (1 << (i % 8)) != 0)
-                .map(|(_, (term, _))| term.0.as_str()).collect();
+                .map(|(_, (term, _))| term).collect();
             let sparse = analyze(Some(&Selection::new(&keep)));
             sparse.lengths == full.lengths && sparse.features == full.features
-              && sparse.terms.iter().eq(full.terms.iter().filter(|(k, _)| keep.contains(k.0.as_str())))
+              && sparse.terms.iter().eq(full.terms.iter().filter(|(k, _)| keep.contains(k)))
         }
 
         fn field_positions_match_separate_token_streams(text: String) -> bool {
@@ -388,10 +393,10 @@ mod tests {
             expected.extend(std::iter::repeat_n(None, repo_reaper_search_kernel::REGION_GAP as usize));
             expected.extend(FieldAnalyzer::Code.analyze(&right, &config).into_iter().map(Some));
             let mut actual = vec![None; fields.lengths[DocumentField::Content as usize]];
-            for (term, row) in fields.terms {
+            for (term, row) in fields.terms.iter() {
                 if let Some(content) = row.field_positions(DocumentField::Content) {
                     for position in content.positions() {
-                        assert!(actual[position as usize].replace(term.0.clone()).is_none());
+                        assert!(actual[position as usize].replace(term.to_owned()).is_none());
                     }
                 }
             }

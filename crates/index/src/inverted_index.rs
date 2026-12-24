@@ -15,7 +15,7 @@ use crate::{
     corpus::{FileSystemIndexCorpus, IndexCorpus, IndexCorpusDocument, SkippedDocument},
     fields::Selection,
     idf,
-    processed::ProcessedDocument,
+    processed::{DocumentTerms, ProcessedDocument},
 };
 
 /// How to analyze documents independently of the requested vocabulary.
@@ -334,8 +334,20 @@ where
         document: ProcessedDocument,
     ) {
         let doc_id = registry.insert_or_update_with_features(document.metadata);
-        for (term, posting) in document.terms {
-            postings.entry(term).or_default().insert(doc_id, posting);
+        match document.terms {
+            DocumentTerms::Owned(rows) => {
+                for (term, posting) in rows {
+                    postings.entry(term).or_default().insert(doc_id, posting);
+                }
+            }
+            DocumentTerms::Buffered(rows) => rows.for_each(|word, posting| {
+                // Allocate a key only for the first document containing it.
+                let list = match postings.get_mut(word) {
+                    Some(list) => list,
+                    None => postings.entry(Term(word.to_owned())).or_default(),
+                };
+                list.insert(doc_id, posting);
+            }),
         }
     }
 

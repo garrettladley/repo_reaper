@@ -114,3 +114,10 @@ path = "fuzz_targets/packed_fields.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "field_vocabulary"
+path = "fuzz_targets/field_vocabulary.rs"
+test = false
+doc = false
+bench = false

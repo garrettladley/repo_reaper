@@ -1,12 +1,12 @@
 //! Assign document-local IDs in first-occurrence order, including when
 //! the caller supplies an unordered vocabulary shared by every document.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, hash::BuildHasher};
 
-use indexmap::IndexMap;
+use hashbrown::HashTable;
 use repo_reaper_search_kernel::{DocumentSlots, MAX_QUERY_TERMS, QueryTerms, TermMask};
-use repo_reaper_types::Term;
 
+use super::TermBuffer;
 use crate::posting::TermBuilder;
 
 pub(crate) struct Selection<'a> {
@@ -35,13 +35,13 @@ impl<'a> Selection<'a> {
 pub(super) trait Dictionary {
     fn id(&mut self, token: &str) -> Option<usize>;
     fn builder(&mut self, id: usize) -> &mut TermBuilder;
-    fn entries(self) -> impl Iterator<Item = (Term, TermBuilder)>;
+    fn entries(self) -> TermBuffer<TermBuilder>;
 }
 
 pub(super) struct Selected<'a> {
     lookup: &'a QueryTerms<'a>,
     ids: DocumentSlots,
-    rows: Vec<(Term, TermBuilder)>,
+    rows: TermBuffer<TermBuilder>,
 }
 
 impl<'a> Selected<'a> {
@@ -49,7 +49,7 @@ impl<'a> Selected<'a> {
         Some(Self {
             lookup: selection.small.as_ref()?,
             ids: DocumentSlots::new(),
-            rows: Vec::new(),
+            rows: TermBuffer::with_capacity(0),
         })
     }
 }
@@ -61,19 +61,18 @@ impl Dictionary for Selected<'_> {
         let (id, fresh) = self.ids.assign(slot);
         if fresh {
             debug_assert_eq!(self.rows.len(), id);
-            self.rows
-                .push((Term(token.to_owned()), TermBuilder::default()));
+            self.rows.push(token, TermBuilder::default());
         }
         Some(id)
     }
 
     #[inline]
     fn builder(&mut self, id: usize) -> &mut TermBuilder {
-        &mut self.rows[id].1
+        self.rows.value(id)
     }
 
-    fn entries(self) -> impl Iterator<Item = (Term, TermBuilder)> {
-        self.rows.into_iter()
+    fn entries(self) -> TermBuffer<TermBuilder> {
+        self.rows
     }
 }
 
@@ -81,7 +80,9 @@ pub(super) struct Local<'a> {
     selection: Option<&'a Selection<'a>>,
     // Only the scratch table for this document uses the faster hasher.
     // IDs follow insertion order, independent of the per-table seed.
-    rows: IndexMap<Term, TermBuilder, foldhash::fast::RandomState>,
+    table: HashTable<usize>,
+    hash: foldhash::fast::RandomState,
+    rows: TermBuffer<TermBuilder>,
 }
 
 impl<'a> Local<'a> {
@@ -90,7 +91,9 @@ impl<'a> Local<'a> {
         let capacity = selection.map_or(capacity, |set| capacity.min(set.words.len()));
         Self {
             selection,
-            rows: IndexMap::with_capacity_and_hasher(capacity, Default::default()),
+            table: HashTable::with_capacity(capacity),
+            hash: Default::default(),
+            rows: TermBuffer::with_capacity(capacity),
         }
     }
 }
@@ -103,20 +106,27 @@ impl Dictionary for Local<'_> {
         {
             return None;
         }
-        Some(self.rows.get_index_of(token).unwrap_or_else(|| {
-            self.rows
-                .insert_full(Term(token.to_owned()), TermBuilder::default())
-                .0
-        }))
+        let rows = &mut self.rows;
+        let hash = &self.hash;
+        let entry = self.table.entry(
+            hash.hash_one(token.as_bytes()),
+            |&id| rows.word_bytes(id) == token.as_bytes(),
+            |&id| hash.hash_one(rows.word_bytes(id)),
+        );
+        Some(
+            *entry
+                .or_insert_with(|| rows.push(token, TermBuilder::default()))
+                .get(),
+        )
     }
 
     #[inline]
     fn builder(&mut self, id: usize) -> &mut TermBuilder {
-        &mut self.rows[id]
+        self.rows.value(id)
     }
 
-    fn entries(self) -> impl Iterator<Item = (Term, TermBuilder)> {
-        self.rows.into_iter()
+    fn entries(self) -> TermBuffer<TermBuilder> {
+        self.rows
     }
 }
 
@@ -137,7 +147,7 @@ mod tests {
                     return false;
                 }
             }
-            table.entries().map(|(term, _)| term.0).eq(seen.into_iter().cloned())
+            table.entries().iter().map(|(term, _)| term).eq(seen.into_iter().map(String::as_str))
         }
     }
 }
