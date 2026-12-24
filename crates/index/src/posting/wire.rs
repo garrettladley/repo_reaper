@@ -23,16 +23,39 @@ impl Serialize for Pairs<'_> {
 
 impl Serialize for TermDocument {
     fn serialize<S: Serializer>(&self, writer: S) -> Result<S::Ok, S::Error> {
-        let row = self.record();
-        if writer.is_human_readable() {
-            return row.serialize(writer);
-        }
-        let data = match row.fields {
-            FieldRows::Inline(word) => Binary::Inline(row.length, count_first(*word)),
-            FieldRows::Packed(words) if words.is_empty() => {
-                Binary::Plain(row.length, row.term_freq)
+        let length = self.length();
+        // Expand extended hits on the stack to the existing six on-disk
+        // words. The binary and JSON formats predate the in-memory shortcut.
+        let mut words = [0; 6];
+        let fields = match self.fields() {
+            FieldRows::Inline(word) if self.high() == 0 => FieldRows::Inline(*word),
+            fields @ FieldRows::Inline(_) => {
+                for (slot, hit) in words
+                    .as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
+                    .zip(fields.iter(self.high()))
+                {
+                    slot[0] = super::short_header(hit.field as u32, (hit.length - 1) as u32, 0)
+                        .expect("13-bit inline length");
+                    slot[1] = hit.positions.first();
+                }
+                FieldRows::Packed(&words[..])
             }
-            FieldRows::Packed(words) => Binary::Packed(row.length, Pairs(words)),
+            FieldRows::Packed(data) => FieldRows::Packed(&data[..]),
+        };
+        if writer.is_human_readable() {
+            return Record {
+                length,
+                term_freq: self.term_freq(),
+                fields,
+            }
+            .serialize(writer);
+        }
+        let data = match fields {
+            FieldRows::Inline(word) => Binary::Inline(length, count_first(word)),
+            FieldRows::Packed([]) => Binary::Plain(length, self.term_freq()),
+            FieldRows::Packed(rows) => Binary::Packed(length, Pairs(rows)),
         };
         data.serialize(writer)
     }
@@ -64,6 +87,21 @@ impl<'de> Deserialize<'de> for TermDocument {
         if expected.is_some_and(|n| n != count) {
             return Err(D::Error::custom("inconsistent posting frequency"));
         }
+        if count == 3
+            && let FieldRows::Packed(words) = &fields
+            && let [a, x, b, y, c, z] = words[..]
+        {
+            let hit = |key, position| {
+                let (id, last, gaps) = super::header_parts(key)?;
+                (gaps == 0).then_some((id, last, position))
+            };
+            if let (Some(i), Some(j), Some(k)) = (hit(a, x), hit(b, y), hit(c, z))
+                && let Some(row) = Self::extended(length, early, [i, j, k])
+                && row.high() != 0
+            {
+                return Ok(row);
+            }
+        }
         Ok(Self::new(length, count, fields, early))
     }
 }
@@ -73,7 +111,7 @@ impl FieldRows {
         if let Self::Inline(word) = self {
             hit_width((word >> 60) as u32)?;
         }
-        let mut rows = self.iter();
+        let mut rows = self.iter(0);
         let mut early = false;
         let mut previous = None;
         let mut total = 0usize;

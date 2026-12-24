@@ -1157,6 +1157,30 @@ end Retrieval.Component
 
 namespace Retrieval
 
+/-- Three 10-bit extensions occupy the redundant count of an inline posting.
+    The bias separates these from counts 1..3. The tag fits below the opening
+    bit, and removing the bias and consuming three slots recovers the inputs. -/
+theorem three_extensions (x y z : ℕ) (hx : x < 1024) (hy : y < 1024)
+    (hz : z < 1024) :
+    let tag := 3 + x + 1024 * (y + 1024 * z)
+    3 ≤ tag ∧ tag < 2147483648 ∧ (tag = 3 ↔ x = 0 ∧ y = 0 ∧ z = 0) ∧
+      (tag - 3) % 1024 = x ∧ (tag - 3) / 1024 % 1024 = y ∧
+      (tag - 3) / 1024 / 1024 = z := by
+  dsimp
+  omega
+
+/-- A partially consumed three-slot iterator observes the same suffix
+    whether it stops at its remaining length or first caps that length. -/
+theorem three_slot_fold {α β : Type} (hits : List α) (n : ℕ)
+    (init : β) (visit : β → α → β) (h : hits.length ≤ 3) :
+    ((hits.drop n).take 3).foldl visit init = (hits.drop n).foldl visit init := by
+  have len : (hits.drop n).length ≤ 3 := by simp only [List.length_drop]; omega
+  rw [List.take_of_length_le len]
+
+end Retrieval
+
+namespace Retrieval
+
 /-- Given identical buckets for equal keys and exact equality within a
     bucket, the first matching ID is independent of the choice of bucket
     function. No assumption about collisions or the seed is needed. -/

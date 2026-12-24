@@ -178,6 +178,9 @@ mutant triple-closed-by-two closing_quote 's[i + 2] == quote' 's[i + 1] == quote
 mutant miscount-slots hit_width '3 => Some(HitWidth(8))' '3 => Some(HitWidth(13))' hits
 mutant overwrite-field prepend_hit '(u64::from(last) << 4)' '(u64::from(last) << 3)' hits
 mutant decode-shift pop_hit 'word >> (4 + w)' 'word >> (3 + w)' hits
+mutant overwrite-low-position prepend_extended '((position & 255) << 12)' '((position & 255) << 11)' hits
+mutant lose-high-length prepend_extended '(last >> 8)' '(last >> 9)' hits
+mutant mix-extensions extend_hit '((high >> 5) & 31)' '((high >> 4) & 31)' hits
 mutant extend-saturated-counter extend_header 'key / 16 >= 4095' 'key / 16 > 4095' packed
 mutant omit-first-position short_header '16 * (gaps + 1)' '16 * gaps' packed
 mutant swapped-header header_parts 'key % 16, key / 65536' 'key / 65536, key % 16' packed

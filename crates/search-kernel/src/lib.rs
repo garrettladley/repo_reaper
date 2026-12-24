@@ -18,7 +18,7 @@ pub use coverage::{best_prefix, coverage_event, display_start, new_coverage_star
 mod delimiters;
 pub use delimiters::{keyword_end, next_delimiter};
 mod hits;
-pub use hits::{HitWidth, hit_width, pop_hit, prepend_hit};
+pub use hits::{HitWidth, extend_hit, hit_width, pop_hit, prepend_extended, prepend_hit};
 mod lines;
 mod record;
 pub use lines::{

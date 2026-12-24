@@ -84,6 +84,32 @@ fuzz_target!(|input: &[u8]| {
         }
         check(&bytes);
 
+        // Three fields with independent extents, including the transition
+        // between 13-bit offsets and the normal packed representation.
+        if let Some(triple) = tail.get(..12) {
+            let mut words = Vec::with_capacity(6);
+            let mut expected = Vec::with_capacity(3);
+            let mut length = 0usize;
+            for (i, bytes) in triple.chunks_exact(4).enumerate() {
+                let field = usize::from(head % 8) + i;
+                let mask = if head & 8 == 0 { 8191 } else { 65535 };
+                let last = u32::from(u16::from_le_bytes([bytes[0], bytes[1]])) & mask;
+                let pos = u32::from(u16::from_le_bytes([bytes[2], bytes[3]])) % (last + 1);
+                let header = short_header(field as u32, last, 0).unwrap();
+                words.extend([transpose_pair(header), transpose_pair(pos)]);
+                length += last as usize + 1;
+                expected.push((DocumentField::ALL[field], last as usize + 1, pos));
+            }
+            let bytes = postcard::to_stdvec(&(1u8, length, words)).unwrap();
+            let row = postcard::from_bytes::<TermDocument>(&bytes).unwrap();
+            assert_eq!(postcard::to_stdvec(&row).unwrap(), bytes);
+            for (field, len, pos) in expected {
+                assert_eq!(row.field_length(field), len);
+                assert_eq!(row.field_positions(field).unwrap().first(), pos);
+            }
+            check(&bytes);
+        }
+
         let mut values = vec![u32::from(*head)];
         values.extend(tail.iter().take(254).map(|&b| u32::from(b) + 1));
         let n = values.len();

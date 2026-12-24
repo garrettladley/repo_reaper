@@ -1,4 +1,7 @@
-//! Inline one hit apiece in up to three fields. Larger rows share a
+//! Inline one hit apiece in up to three fields. The inline word already
+//! contains its count. When three fields need more than eight bits per
+//! offset, reuse the redundant count for their upper bits. This extends the
+//! inline limit to 8,192 tokens per field. Larger rows share a
 //! single allocation with runs in document-field order:
 //! [key, paired positions...] or [field, last, gap count, first, gaps...].
 //! Each short key stores the field, count and last possible position.
@@ -7,8 +10,8 @@
 use std::num::NonZeroU32;
 
 use repo_reaper_search_kernel::{
-    HitWidth, PositionSlice, extend_header, header_parts, hit_width, narrow_counts, pack_run,
-    pop_hit, prepend_hit, short_header, split_count, tag_count,
+    HitWidth, PositionSlice, extend_header, extend_hit, header_parts, hit_width, narrow_counts,
+    pack_run, pop_hit, prepend_extended, prepend_hit, short_header, split_count, tag_count,
 };
 use repo_reaper_types::DocumentField;
 use serde::{Deserialize, Serialize};
@@ -24,7 +27,9 @@ pub struct TermDocument(Storage);
 enum Storage {
     Compact {
         length: u32,
-        term_freq: NonZeroU32,
+        // The top bit marks opening content. Lower bits hold the frequency
+        // for packed rows, or the inline count plus the high offset bits.
+        summary: NonZeroU32,
         fields: FieldRows,
     },
     Wide(Box<Record<FieldRows>>, bool),
@@ -39,9 +44,9 @@ struct Record<F> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-enum FieldRows {
+enum FieldRows<P = Box<[u32]>> {
     Inline(u64),
-    Packed(Box<[u32]>),
+    Packed(P),
 }
 
 #[derive(Clone, Copy)]
@@ -54,8 +59,9 @@ struct Row<'a> {
 enum Rows<'a> {
     Inline {
         word: u64,
-        left: u32,
+        left: u8,
         width: HitWidth,
+        high: u32,
     },
     Packed(&'a [u32]),
 }
@@ -72,8 +78,14 @@ impl<'a> Iterator for Rows<'a> {
     #[inline(always)]
     fn next(&mut self) -> Option<Row<'a>> {
         let (id, last, positions) = match *self {
-            Self::Inline { word, left, width } => {
+            Self::Inline {
+                word,
+                left,
+                width,
+                high,
+            } => {
                 let (id, last, position, tail) = pop_hit(word, width);
+                let (last, position, high) = extend_hit(last, position, high);
                 *self = if left == 1 {
                     Self::Packed(&[])
                 } else {
@@ -81,6 +93,7 @@ impl<'a> Iterator for Rows<'a> {
                         word: tail,
                         left: left - 1,
                         width,
+                        high,
                     }
                 };
                 (id, last, PositionSlice::from_gaps(position, &[]))
@@ -126,14 +139,22 @@ impl Iterator for Summaries<'_> {
                 mut word,
                 left,
                 width,
+                mut high,
             } => {
-                for _ in 0..left {
+                // Keep the three-visit bound visible to the optimizer,
+                // including after a caller has advanced the iterator.
+                for slot in 0..3 {
+                    if slot == left {
+                        break;
+                    }
                     let (id, last, _, tail) = pop_hit(word, width);
+                    let (last, _, rest) = extend_hit(last, 0, high);
                     total = visit(
                         total,
                         (DocumentField::ALL[id as usize], 1, last as usize + 1),
                     );
                     word = tail;
+                    high = rest;
                 }
             }
             Rows::Packed(mut data) => {
@@ -200,14 +221,15 @@ fn read_header(key: u32, rest: &[u32]) -> Option<Header<'_>> {
 
 impl FieldRows {
     #[inline]
-    fn iter(&self) -> Rows<'_> {
+    fn iter(&self, high: u32) -> Rows<'_> {
         match self {
             Self::Inline(word) => {
                 let left = (word >> 60) as u32;
                 let width = hit_width(left).expect("validated inline count");
                 Rows::Inline {
                     word: *word,
-                    left,
+                    high,
+                    left: left as u8,
                     width,
                 }
             }
@@ -221,11 +243,11 @@ impl TermDocument {
     fn new(length: usize, term_freq: usize, fields: FieldRows, early: bool) -> Self {
         if let Some((length, tf)) = narrow_counts(length, term_freq)
             && let Some(code) = tag_count(tf, early)
-            && let Some(term_freq) = NonZeroU32::new(code)
+            && let Some(summary) = NonZeroU32::new(code)
         {
             Self(Storage::Compact {
                 length,
-                term_freq,
+                summary,
                 fields,
             })
         } else {
@@ -241,22 +263,39 @@ impl TermDocument {
     }
 
     #[inline]
-    fn record(&self) -> Record<&FieldRows> {
+    fn fields(&self) -> &FieldRows {
         match &self.0 {
-            Storage::Compact {
-                length,
-                term_freq,
-                fields,
-            } => Record {
-                length: *length as usize,
-                term_freq: split_count(term_freq.get()).0 as usize,
-                fields,
-            },
-            Storage::Wide(row, _) => Record {
-                length: row.length,
-                term_freq: row.term_freq,
-                fields: &row.fields,
-            },
+            Storage::Compact { fields, .. } => fields,
+            Storage::Wide(row, _) => &row.fields,
+        }
+    }
+
+    /// A regular inline row has at most three hits. Bias the extension
+    /// by three to keep the compact tag positive and distinguish both.
+    #[inline]
+    fn extended(length: usize, early: bool, fields: [(u32, u32, u32); 3]) -> Option<Self> {
+        let mut word = 3u64;
+        let mut high = 0u32;
+        for (field, last, pos) in fields.into_iter().rev() {
+            (word, high) = prepend_extended(field, last, pos, word, high)?;
+        }
+        if high == 0 {
+            return Some(Self::new(length, 3, FieldRows::Inline(word), early));
+        }
+        let length = u32::try_from(length).ok()?;
+        let code = NonZeroU32::new(tag_count(high + 3, early)?)?;
+        Some(Self(Storage::Compact {
+            length,
+            summary: code,
+            fields: FieldRows::Inline(word),
+        }))
+    }
+
+    #[inline]
+    fn high(&self) -> u32 {
+        match self.0 {
+            Storage::Compact { summary, .. } => split_count(summary.get()).0.saturating_sub(3),
+            Storage::Wide(..) => 0,
         }
     }
 
@@ -264,18 +303,28 @@ impl TermDocument {
     #[inline]
     pub fn in_opening_content(&self) -> bool {
         match &self.0 {
-            Storage::Compact { term_freq, .. } => split_count(term_freq.get()).1,
+            Storage::Compact { summary, .. } => split_count(summary.get()).1,
             Storage::Wide(_, early) => *early,
         }
     }
 
     #[inline]
     pub fn length(&self) -> usize {
-        self.record().length
+        match &self.0 {
+            Storage::Compact { length, .. } => *length as usize,
+            Storage::Wide(row, _) => row.length,
+        }
     }
     #[inline]
     pub fn term_freq(&self) -> usize {
-        self.record().term_freq
+        match &self.0 {
+            Storage::Compact {
+                fields: FieldRows::Inline(word),
+                ..
+            } => (*word >> 60) as usize,
+            Storage::Compact { summary, .. } => split_count(summary.get()).0 as usize,
+            Storage::Wide(row, _) => row.term_freq,
+        }
     }
 
     pub fn unfielded(length: usize, term_freq: usize) -> Self {
@@ -284,18 +333,18 @@ impl TermDocument {
 
     #[inline]
     pub fn is_fielded(&self) -> bool {
-        !matches!(self.record().fields,FieldRows::Packed(data) if data.is_empty())
+        !matches!(self.fields(),FieldRows::Packed(data) if data.is_empty())
     }
 
     #[inline]
     pub fn matched_fields(&self) -> impl Iterator<Item = (DocumentField, usize, usize)> + '_ {
-        Summaries(self.record().fields.iter())
+        Summaries(self.fields().iter(self.high()))
     }
 
     /// The file name precedes every other field. Inspect its ID without decoding positions.
     #[inline]
     pub fn in_file_name(&self) -> bool {
-        match self.record().fields {
+        match self.fields() {
             FieldRows::Inline(word) => word & 15 == DocumentField::FileName as u64,
             FieldRows::Packed(data) => data
                 .first()
@@ -310,18 +359,16 @@ impl TermDocument {
 
     /// Length in a matched field. Consult document metadata for unmatched fields.
     pub fn field_length(&self, field: DocumentField) -> usize {
-        self.record()
-            .fields
-            .iter()
+        self.fields()
+            .iter(self.high())
             .find(|p| p.field == field)
             .map_or(0, |p| p.length)
     }
 
     #[inline]
     pub fn field_positions(&self, field: DocumentField) -> Option<PositionSlice<'_>> {
-        self.record()
-            .fields
-            .iter()
+        self.fields()
+            .iter(self.high())
             .find(|p| p.field == field)
             .map(|p| p.positions)
     }
@@ -422,7 +469,17 @@ impl TermBuilder {
         let mut words = match self.runs {
             Runs::Short(hits) => {
                 let hits = &hits[..term_freq];
-                if let Some(width) = hit_width(term_freq as u32)
+                if let &[(a, x), (b, y), (c, z)] = hits
+                    && let Some(row) = TermDocument::extended(
+                        length,
+                        self.early,
+                        [(a, last(a), x), (b, last(b), y), (c, last(c), z)],
+                    )
+                {
+                    return row;
+                }
+                if term_freq < 3
+                    && let Some(width) = hit_width(term_freq as u32)
                     && let Some(word) = hits
                         .iter()
                         .rev()
@@ -544,9 +601,8 @@ mod tests {
                 .is_some_and(|p| p.first() < 32)
         );
         let expected = row
-            .record()
-            .fields
-            .iter()
+            .fields()
+            .iter(row.high())
             .map(|item| (item.field, item.positions.positions().len(), item.length))
             .collect::<Vec<_>>();
         for consumed in 0..=expected.len() {
@@ -581,7 +637,7 @@ mod tests {
             }
         }
         let row = builder.finish(lengths.iter().sum(), &lengths);
-        let FieldRows::Packed(words) = row.record().fields else {
+        let FieldRows::Packed(words) = row.fields() else {
             panic!("wide row")
         };
         // Three compact runs with odd counts and three full-width runs.
@@ -610,7 +666,7 @@ mod tests {
             let field = DocumentField::Frontmatter;
             builder.record(field, len - 1);
             let row = builder.finish(len, &[len; DocumentField::ALL.len()]);
-            assert_eq!(matches!(row.record().fields, FieldRows::Inline(_)), inline);
+            assert_eq!(matches!(row.fields(), FieldRows::Inline(_)), inline);
             assert_eq!(
                 row.field_positions(field).unwrap().positions(),
                 [(len - 1) as u32]
@@ -622,12 +678,53 @@ mod tests {
     }
 
     #[test]
+    fn extended_positions_retain_high_bits_and_the_packed_wire_format() {
+        use DocumentField::{Content, Identifier, Symbol};
+        // Cases include position low bytes larger than the extent's low byte.
+        for last in [255, 256, 257, 4095, 8191, 8192] {
+            for first in [0, 31, 32, 255, last] {
+                let mut builder = TermBuilder::default();
+                let mut lengths = [0; DocumentField::ALL.len()];
+                let hits = [
+                    (Content, last, first),
+                    (Identifier, 1024, 1023),
+                    (Symbol, 511, 257),
+                ];
+                let mut words = Vec::new();
+                for (field, end, pos) in hits {
+                    lengths[field as usize] = end + 1;
+                    builder.record(field, pos);
+                    words.extend([
+                        super::short_header(field as u32, end as u32, 0).unwrap(),
+                        pos as u32,
+                    ]);
+                }
+                let length = lengths.iter().sum();
+                let row = builder.finish(length, &lengths);
+                assert_eq!(matches!(row.fields(), FieldRows::Inline(_)), last < 8192);
+                assert_eq!(row.in_opening_content(), first < 32);
+                assert_eq!(row.term_freq(), 3);
+                for (field, end, pos) in hits {
+                    assert_eq!(row.field_length(field), end + 1);
+                    assert_eq!(
+                        row.field_positions(field).unwrap().positions(),
+                        [pos as u32]
+                    );
+                }
+                check_summary(&row);
+                let old = json!({"length": length, "term_freq": 3, "fields": {"Packed": words}});
+                assert_eq!(serde_json::to_value(&row).unwrap(), old);
+                assert_eq!(serde_json::from_value::<TermDocument>(old).unwrap(), row);
+            }
+        }
+    }
+
+    #[test]
     fn short_runs_round_trip_at_every_width_and_field_combination() {
         for mask in 1u32..1 << DocumentField::ALL.len() {
             let limit = match mask.count_ones() {
                 1 => 1 << 28,
-                2 => 1 << 13,
-                3 => 1 << 8,
+                2 | 3 => 1 << 13,
                 _ => continue,
             };
             for length in [1, limit, limit + 1] {
@@ -643,7 +740,7 @@ mod tests {
                     &[length; DocumentField::ALL.len()],
                 );
                 assert_eq!(
-                    matches!(row.record().fields, FieldRows::Inline(_)),
+                    matches!(row.fields(), FieldRows::Inline(_)),
                     length <= limit
                 );
                 assert_eq!(row.in_file_name(), mask & 1 != 0);
