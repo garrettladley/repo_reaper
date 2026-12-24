@@ -191,6 +191,24 @@ funnel and total time alongside recall. A larger pool gives the ranker more
 opportunities and costs more to process. Compare reranking to `count`
 within each pool.
 
+To search whole files selected by the same probes, run
+
+```sh
+python3 benchmarks/swebench.py agent --split dev --probes suggested --output target/lines-dev.jsonl
+python3 benchmarks/swebench.py agent --split dev --probes suggested --transport paths --output target/paths-dev.jsonl
+python3 benchmarks/report.py target/paths-dev.jsonl --baseline target/lines-dev.jsonl
+```
+
+The paths run combines all `-e` arguments in one `rg -l -0 -F` invocation
+and feeds NUL-terminated names to `rr --paths0`. It independently replays
+the separate JSON searches to obtain counts and rejects mismatched file
+sets. That reference run is excluded from `seconds`. Both transports use
+temporary files. Compare `input_bytes` with `json_bytes` for traffic between
+processes. These sizes exclude source reads. Whole-file ranking can return
+more context per candidate and change the order. The paired passage report
+requires identical edit labels and output budgets. It resamples whole
+repositories just like the file scores.
+
 For a paired measurement of JSON ingestion, validation and ranking, use a
 baseline that accepts the same CLI and produces the same answers. These
 examples are four high-volume development streams.

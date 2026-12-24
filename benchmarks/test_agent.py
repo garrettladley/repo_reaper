@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
 
-from agent import replay, suggest
+from agent import path_stream, replay, suggest
 
 
 class SuggestTest(unittest.TestCase):
@@ -24,6 +24,23 @@ class SuggestTest(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('rg'), 'needs ripgrep')
 class AgentTest(unittest.TestCase):
+    def test_nul_framing_and_union_match_json_on_unusual_names(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / '.a\nb').write_text('--no-ignore\nabc()')
+            (root / 'a b').write_text('abc() abc()')
+            (root / '-x').write_text('abc\n')
+            for words, expected in [([], set()), (['missing'], set()),
+                                    (['abc()', '--no-ignore'], {'.a\nb', 'a b'})]:
+                with tempfile.TemporaryFile() as stream:
+                    names, _ = path_stream(root, words, stream, 30)
+                    self.assertEqual(names, expected)
+                    raw = stream.read()
+                    self.assertEqual(raw.endswith(b'\0'), bool(expected))
+                    self.assertEqual(raw.count(b'\0'), len(expected))
+                with tempfile.TemporaryFile() as stream:
+                    self.assertEqual(names, set(replay(root, words, stream, 30)[0]))
+
     def test_combines_independent_steps_without_shell_or_pattern_syntax(self):
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as stream:
             root = Path(directory)

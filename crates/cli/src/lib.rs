@@ -60,6 +60,9 @@ struct Args {
     /// Rank only validated ripgrep --json matches and context from stdin
     #[arg(long, requires = "query", conflicts_with_all = ["rg_json", "index_dir"])]
     stdin: bool,
+    /// Rank whole files named on stdin, separated and terminated by NUL (rg -l -0)
+    #[arg(long, requires = "query", conflicts_with_all = ["stdin","rg_json","suggest","batch","index_dir"])]
+    paths0: bool,
     /// Augment directory results with ripgrep --json input from FILE or -
     #[arg(long, requires = "query", value_name = "FILE")]
     rg_json: Option<PathBuf>,

@@ -12,13 +12,25 @@ use crate::IndexBuildReport;
 /// Keep both the queue and the completed documents bounded. The indexed
 /// drain preserves input order so the consumer alone assigns document IDs.
 pub(crate) fn ordered_map<T: Send, U: Send>(
-    mut input: impl Iterator<Item = T>,
+    input: impl Iterator<Item = T>,
     map: impl Fn(T) -> U + Sync,
     mut consume: impl FnMut(U),
 ) {
+    let Ok(()) = try_ordered_map(input, map, |item| {
+        consume(item);
+        Ok::<_, std::convert::Infallible>(())
+    });
+}
+
+/// Stop scheduling new batches on the first error in input order.
+pub(crate) fn try_ordered_map<T: Send, U: Send, E>(
+    mut input: impl Iterator<Item = T>,
+    map: impl Fn(T) -> U + Sync,
+    mut consume: impl FnMut(U) -> Result<(), E>,
+) -> Result<(), E> {
     let upper = input.size_hint().1.unwrap_or(usize::MAX);
     if upper <= 1 || rayon::current_num_threads() == 1 {
-        return input.map(map).for_each(consume);
+        return input.map(map).try_for_each(consume);
     }
     let size = (rayon::current_num_threads() * 8).min(64).min(upper);
     let mut work = Vec::with_capacity(size);
@@ -29,8 +41,9 @@ pub(crate) fn ordered_map<T: Send, U: Send>(
             break;
         }
         work.par_drain(..).map(&map).collect_into_vec(&mut results);
-        results.drain(..).for_each(&mut consume);
+        results.drain(..).try_for_each(&mut consume)?;
     }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

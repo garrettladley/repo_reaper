@@ -912,3 +912,52 @@ theorem score_explained (terms : List ℚ) (role prior : ℚ) :
     linarith
 
 end Retrieval.Heading
+
+namespace Retrieval.Paths
+
+variable {Raw Path : Type} [DecidableEq Path]
+
+/-- The resolver includes scope and source checks against a fixed tree.
+    Any invalid record rejects the entire result. -/
+def collect (resolve : Raw → Option Path) : List Raw → Option (Finset Path)
+  | [] => some ∅
+  | raw :: rest => do
+    let p ← resolve raw
+    let ps ← collect resolve rest
+    pure (insert p ps)
+
+theorem accepted (resolve : Raw → Option Path) (xs : List Raw) :
+    (collect resolve xs).isSome ↔ ∀ x ∈ xs, (resolve x).isSome := by
+  induction xs with
+  | nil => simp [collect]
+  | cons x xs ih =>
+    cases r : resolve x with
+    | none => simp [collect, r]
+    | some p =>
+      cases t : collect resolve xs <;> simp [collect, r, t, ← ih]
+
+theorem exact_files (resolve : Raw → Option Path) (xs : List Raw) (s : Finset Path)
+    (ok : collect resolve xs = some s) (p : Path) :
+    p ∈ s ↔ ∃ x ∈ xs, resolve x = some p := by
+  induction xs generalizing s with
+  | nil => simp [collect] at ok; simp [← ok]
+  | cons x xs ih =>
+    cases r : resolve x with
+    | none => simp [collect, r] at ok
+    | some q =>
+      cases t : collect resolve xs with
+      | none => simp [collect, r, t] at ok
+      | some rest =>
+        simp [collect, r, t] at ok
+        rw [← ok, Finset.mem_insert, ih rest t]
+        simp [r, eq_comm]
+
+/-- Spelling aliases, duplicates and input order do not change membership. -/
+theorem same_set (resolve : Raw → Option Path) (xs ys : List Raw) (s t : Finset Path)
+    (left : collect resolve xs = some s) (right : collect resolve ys = some t)
+    (same : ∀ p, (∃ x ∈ xs, resolve x = some p) ↔ ∃ y ∈ ys, resolve y = some p) :
+    s = t := by
+  ext p
+  rw [exact_files resolve xs s left, exact_files resolve ys t right, same]
+
+end Retrieval.Paths

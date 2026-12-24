@@ -159,8 +159,18 @@ is one suggestion per line. Exit status 1 means there were no suggestions.
 
 ```sh
 rg --json -C 3 -F 'doc_freq' crates | target/release/rr --stdin --json 'weight rare terms' crates
+rg -l -0 -F -e 'doc_freq' -e 'idf' crates | target/release/rr --paths0 --json 'weight rare terms' crates
 target/release/rr --rg-json matches.jsonl 'weight rare terms' crates
 ```
+
+Use `--paths0` to rank whole files selected by another tool. This can save
+considerable pipe traffic for broad searches and find context outside the
+matching lines. It reads each distinct file in full. Send UTF-8 paths of up
+to 64 KiB, each ending in NUL, including the last one. Empty input is a
+valid empty result. Paths are relative to the working directory or absolute.
+Explicit files may be ignored by the normal walker. Each must resolve to a
+regular text file in scope, outside any nested `.git` directory. Any invalid
+record or unreadable source fails the search. The selection is temporary.
 
 Use `--stdin` to rank only the supplied lines, without walking the tree.
 Multiple ripgrep streams can be concatenated. Matching and neighboring

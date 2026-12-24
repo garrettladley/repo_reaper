@@ -1,7 +1,8 @@
 //! Validate externally supplied source ranges against a fixed search scope.
-//! Syntax is line-oriented JSON. Source coordinates are independent of event order.
+//! Accept line-oriented JSON events or NUL-delimited candidate filenames.
 
 mod decode;
+mod paths;
 mod scope;
 
 use std::{
@@ -12,6 +13,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use decode::decode;
+pub use paths::read_paths;
 use rayon::prelude::*;
 use repo_reaper_search_kernel::{adjacent_lines, checked_line_range};
 pub use scope::Scope;

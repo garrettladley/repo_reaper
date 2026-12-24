@@ -8,6 +8,8 @@ import time
 from passages import edits, fixed_window, validate
 
 CONTEXT = 3
+RG = ['rg', '--no-config', '--encoding', 'none', '--threads=2', '--no-ignore',
+      '--hidden', '--fixed-strings']
 
 
 def suggest(binary, issue, timeout):
@@ -32,8 +34,7 @@ def replay(root, literals, stream, timeout):
     steps = []
     seconds = 0.0
     for word in literals:
-        command = ['rg', '--no-config', '--encoding', 'none', '--threads=2', '--no-ignore',
-                   '--hidden', '--json', '--fixed-strings', '-C', str(CONTEXT), '-e', word, '.']
+        command = [*RG, '--json', '-C', str(CONTEXT), '-e', word, '.']
         start = time.perf_counter()
         result = subprocess.run(command, cwd=root, stdout=stream, stderr=subprocess.PIPE, timeout=timeout)
         seconds += time.perf_counter() - start
@@ -57,14 +58,48 @@ def replay(root, literals, stream, timeout):
     return sorted(counts, key=lambda p: (-counts[p], p)), cumulative, seconds
 
 
-def evaluate(cache, root, task, data, binary, algo, timeout, lines):
+def path_stream(root, literals, stream, timeout):
+    """Search once with the union of all fixed strings. No arguments are shell-parsed."""
+    if not literals:
+        return set(), 0.0
+    flags = [arg for word in literals for arg in ('-e', word)]
+    start = time.perf_counter()
+    result = subprocess.run([*RG, '-l', '-0', *flags, '.'], cwd=root, stdout=stream,
+                            stderr=subprocess.PIPE, timeout=timeout)
+    elapsed = time.perf_counter() - start
+    if result.returncode not in (0, 1):
+        raise RuntimeError(f'rg failed with {result.returncode}')
+    stream.seek(0)
+    fields = stream.read().split(b'\0')
+    if fields.pop() or b'' in fields or bool(fields) != (result.returncode == 0):
+        raise ValueError('incorrectly framed paths or status from rg')
+    paths = {name.decode().removeprefix('./') for name in fields}
+    stream.seek(0)
+    return paths, elapsed
+
+
+def evaluate(cache, root, task, data, binary, algo, timeout, lines, transport='lines'):
     binary = binary.resolve()
     query = data['queries']['issue']
     literals = data['literals']
     # Neither the fix nor the changed paths enter either command.
     with tempfile.TemporaryFile(dir=cache) as stream:
-        candidates, cumulative, rg_seconds = replay(root, literals, stream, timeout)
-        cmd = [binary, '--stdin', '--json', '--lines', str(lines), '--top-n', '10']
+        # The separate JSON run supplies the independent count baseline and
+        # checks that batching -e flags yields exactly the same file set.
+        candidates, cumulative, count_seconds = replay(root, literals, stream, timeout)
+        json_bytes = stream.seek(0, 2)
+        stream.seek(0)
+        rg_seconds = count_seconds
+        flag = '--stdin'
+        if transport == 'paths':
+            stream.truncate(0)
+            names, rg_seconds = path_stream(root, literals, stream, timeout)
+            if names != set(candidates):
+                raise ValueError('different candidate sets for JSON and path probes')
+            flag = '--paths0'
+        input_bytes = stream.seek(0, 2)
+        stream.seek(0)
+        cmd = [binary, flag, '--json', '--lines', str(lines), '--top-n', '10']
         if algo:
             cmd.extend(['--ranking-algorithm', algo])
         start = time.perf_counter()
@@ -93,4 +128,5 @@ def evaluate(cache, root, task, data, binary, algo, timeout, lines):
                 candidates=len(candidates), candidate_hits=len(set(candidates) & data['relevant'].keys()),
                 lines=lines, edits=edits(task['patch']), windows={'agent': {'rr': spans}, 'count': {'rr': first}},
                 seconds=rg_seconds + rerank_seconds, rg_seconds=rg_seconds, rerank_seconds=rerank_seconds,
-                candidate_counts=cumulative, context=CONTEXT)
+                candidate_counts=cumulative, context=CONTEXT, transport=transport,
+                input_bytes=input_bytes, json_bytes=json_bytes, count_rg_seconds=count_seconds)

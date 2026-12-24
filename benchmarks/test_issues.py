@@ -58,6 +58,23 @@ diff --git a/new b/new
         with self.assertRaises(ValueError):
             summarize({'task': {}}, {})
 
+    def test_edit_recall_pairs_spans_and_checks_labels_and_budget(self):
+        def sample(line):
+            span = dict(start=line, end=line, start_byte=line, end_byte=line + 1)
+            return dict(repo='r', dataset='multi', base='rev', files=1, bytes=18,
+                        relevant={'a': []}, query_hash='hash', ranked={'issue': ['a']},
+                        edits={'a': [[1, 2]]}, lines=21, windows={'issue': {'rr': [span]}},
+                        seconds=0.01, candidates=1, candidate_hits=1, missing=[])
+        rows, old = {'x': sample(2)}, {'x': sample(3)}
+        result = summarize(rows, old)['passages']['issue']['rr_vs_baseline']
+        self.assertEqual(result['edit_recall_delta_ci95'], [1, 1])
+        self.assertEqual((result['wins'], result['losses']), (1, 0))
+        for change in [dict(lines=20), dict(edits={'a': [[2, 3]]})]:
+            with self.assertRaises(ValueError):
+                summarize(rows, {'x': {**sample(3), **change}})
+        del old['x']['windows']
+        self.assertNotIn('rr_vs_baseline', summarize(rows, old)['passages']['issue'])
+
     def test_repo_weighting_and_pairing_by_task_id(self):
         def case(repo, ranking):
             return dict(repo=repo, dataset='multi', base='rev', files=2, bytes=18,

@@ -195,3 +195,109 @@ fn phrase_and_proximity_evidence_cannot_cross_omitted_lines() {
     assert_eq!(bigrams.len(), 1);
     assert_eq!(bigrams[0]["path"], "b.py");
 }
+
+#[test]
+fn explicit_paths_rank_whole_files_once_in_a_stable_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(
+        root.join("src/a b.z"),
+        "probe\n".to_owned() + &"padding\n".repeat(50) + "parseRequest\n",
+    )
+    .unwrap();
+    fs::write(root.join("src/-b.z"), "parseRequest\nprobe\n").unwrap();
+    fs::write(root.join("outside.z"), "parseRequest\n").unwrap();
+    for ranker in [
+        "code",
+        "bm25",
+        "cosim",
+        "bm25f",
+        "bm25-proximity",
+        "tfidf",
+        "ql",
+        "ql-jm",
+    ] {
+        let flags = ["-r", ranker, "--json", "--explain", "parseRequest", "src"];
+        let expected = hits(run(root, &flags, ""));
+        let args = [&["--paths0"][..], &flags].concat();
+        let rows = hits(run(root, &args, "./src/a b.z\0src/-b.z\0src/a b.z\0"));
+        assert_eq!(rows, expected, "{ranker}");
+        assert_eq!(rows.len(), 2);
+    }
+    let only = hits(run(
+        root,
+        &["--paths0", "--json", "parseRequest"],
+        "src/a b.z\0",
+    ));
+    assert_eq!(only.len(), 1);
+    assert_eq!(only[0]["path"], "src/a b.z");
+    assert_eq!(only[0]["end"], 52);
+    assert!(
+        only[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("parseRequest")
+    );
+}
+
+#[test]
+fn paths_reject_invalid_input_without_returning_partial_results() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("src/.git")).unwrap();
+    fs::write(root.join("src/ok"), "probe").unwrap();
+    fs::write(root.join("src/binary"), b"probe\0").unwrap();
+    fs::write(root.join("src/.git/config"), "probe").unwrap();
+    fs::write(root.join("outside"), "probe").unwrap();
+    let args = ["--paths0", "--json", "probe", "src"];
+    let empty = run(root, &args, "");
+    assert_eq!(empty.status.code(), Some(1));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&empty.stdout).unwrap(),
+        json!([])
+    );
+    for invalid in [
+        "src/nope\0",
+        "src/binary\0",
+        "src/../outside\0",
+        "src/.git/config\0",
+        "src\0",
+        "src/ok",
+        "\0",
+    ] {
+        let result = run(root, &args, &format!("src/ok\0{invalid}"));
+        assert_eq!(result.status.code(), Some(2), "{invalid:?}");
+        assert!(result.stdout.is_empty());
+    }
+    for other in [
+        "--stdin",
+        "--batch",
+        "--suggest",
+        "--index-dir=index",
+        "--rg-json=-",
+    ] {
+        let output = run(root, &["--paths0", other, "probe"], "");
+        assert_eq!(output.status.code(), Some(2), "{other}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn paths_respect_symlink_targets_and_non_line_names() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/two\nlines"), "probe").unwrap();
+    fs::write(root.join("secret"), "probe").unwrap();
+    symlink("../secret", root.join("src/out")).unwrap();
+    symlink("two\nlines", root.join("src/alias")).unwrap();
+    let args = ["--paths0", "--json", "probe", "src"];
+    let rows = hits(run(root, &args, "src/alias\0src/two\nlines\0"));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["path"], "two\nlines");
+    let denied = run(root, &args, "src/out\0");
+    assert_eq!(denied.status.code(), Some(2));
+    assert!(denied.stdout.is_empty());
+}

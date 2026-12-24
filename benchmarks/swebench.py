@@ -170,7 +170,8 @@ def session(cache, task, strategy, binary, timeout):
     return literals, digest(json.dumps(inputs, sort_keys=True)), elapsed
 
 
-def evaluate(cache, task, binary, algo, timeout, lines=None, pipeline=False, strategy='fixed'):
+def evaluate(cache, task, binary, algo, timeout, lines=None, pipeline=False, strategy='fixed',
+             transport='lines'):
     dest = task_dir(cache, task)
     data = json.loads((dest / f"{task['id']}.json").read_text())
     if pipeline:
@@ -178,7 +179,7 @@ def evaluate(cache, task, binary, algo, timeout, lines=None, pipeline=False, str
             raise ValueError('prepared issue differs from pinned input')
         data['literals'], data['query_hash'], elapsed = session(cache, task, strategy, binary, timeout)
         data['probes'] = strategy
-        agent.evaluate(cache, dest / 'tree', task, data, binary, algo, timeout, lines)
+        agent.evaluate(cache, dest / 'tree', task, data, binary, algo, timeout, lines, transport)
         data['suggest_seconds'] = elapsed
         data['seconds'] += elapsed
         data.pop('queries')
@@ -233,6 +234,8 @@ def run(args, selected):
                 raise ValueError('different evaluation mode')
             if row.get('probes', 'fixed') != args.probes:
                 raise ValueError('different agent probe strategy')
+            if row.get('transport', 'lines') != args.transport:
+                raise ValueError('different agent input format')
             if row.get('lines') != args.lines:
                 raise ValueError('different passage budget')
             previous[row['id']] = row
@@ -247,7 +250,7 @@ def run(args, selected):
                     raise ValueError('cannot resume a different benchmark')
                 continue
             row = evaluate(args.cache, task, args.binary, args.algo, args.timeout,
-                           args.lines, args.action == 'agent', args.probes)
+                           args.lines, args.action == 'agent', args.probes, args.transport)
             row.update(binary=tag, algo=args.algo, split=args.split, mode=args.action)
             print(json.dumps(row), file=output, flush=True)
             print(task['id'], f"{row['seconds']:.3f}s", file=sys.stderr, flush=True)
@@ -265,9 +268,13 @@ def main():
     parser.add_argument('--resume', action='store_true')
     parser.add_argument('--probes', choices=['fixed', 'recorded', 'suggested'], default='fixed',
                         help='fixed issue-only literals, archived searches or CLI suggestions')
+    parser.add_argument('--transport', choices=['lines', 'paths'], default='lines',
+                        help='rank matching lines and context or whole files from rg -l -0')
     parser.add_argument('--timeout', type=int, default=240)
     parser.add_argument('--lines', type=int, help='also measure predicted ranges at this line budget')
     args = parser.parse_args()
+    if args.transport != 'lines' and args.action != 'agent':
+        parser.error('--transport paths requires agent')
     if args.probes != 'fixed' and args.action not in ('fetch', 'agent'):
         parser.error('--probes is only valid with fetch and agent')
     if args.probes == 'suggested' and args.action != 'agent':

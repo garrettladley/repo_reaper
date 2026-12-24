@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::OnceLock,
 };
@@ -180,6 +180,39 @@ impl InvertedIndex<DocumentRegistry> {
         mode: IndexMode,
     ) -> IndexBuildResult {
         Self::with_terms(corpus, config, mode, None)
+    }
+
+    /// Index only the supplied logical paths, in order. Documents are read in
+    /// bounded parallel batches. A failed read never yields a partial index.
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.index.paths", skip_all, fields(files = paths.len())))]
+    pub fn try_from_paths<E: Send>(
+        paths: BTreeSet<PathBuf>,
+        read: impl Fn(&Path) -> Result<String, E> + Sync,
+        config: &Config,
+        mode: IndexMode,
+        selected: Option<&HashSet<&str>>,
+    ) -> Result<Self, E> {
+        let selected = selected.map(Selection::new);
+        let mut documents = DocumentRegistry::new();
+        let mut postings = HashMap::new();
+        crate::corpus::try_ordered_map(
+            paths.into_iter(),
+            |path| {
+                read(&path).map(|content| {
+                    let doc = IndexCorpusDocument {
+                        path,
+                        file_size_bytes: content.len() as u64,
+                        content,
+                    };
+                    ProcessedDocument::analyze(doc, config, mode, selected.as_ref())
+                })
+            },
+            |row| {
+                Self::insert_processed_document(&mut documents, &mut postings, row?);
+                Ok::<_, E>(())
+            },
+        )?;
+        Ok(Self::from_parts(postings, documents))
     }
 
     /// For a known fielded vocabulary, omit unrequested postings while

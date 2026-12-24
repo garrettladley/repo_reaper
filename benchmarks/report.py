@@ -58,10 +58,15 @@ def paired_files(rows, current, previous):
     return change
 
 
-def passages(rows, k):
+def passages(rows, k, baseline=None):
     sample = next(iter(rows.values()))
     if not all(row['lines'] == sample['lines'] for row in rows.values()):
         raise ValueError('different passage budgets')
+    if baseline is not None:
+        for ident, row in rows.items():
+            previous = baseline[ident]
+            if previous['lines'] != row['lines'] or previous['edits'] != row['edits']:
+                raise ValueError(f'different edit labels or passage budgets for {ident}')
     summary = {'lines': sample['lines'],
                'edits': sum(len(edits) for row in rows.values() for edits in row['edits'].values())}
     for query, sources in sample['windows'].items():
@@ -72,6 +77,9 @@ def passages(rows, k):
         result = {key: means(list(values.values())) for key, values in variants.items()}
         for source in variants.keys() - {'rr'}:
             result['rr_vs_' + source] = paired(rows, variants['rr'], variants[source], 'edit_recall')
+        if baseline is not None:
+            prior = {ident: scores(row, 'rr') for ident, row in baseline.items()}
+            result['rr_vs_baseline'] = paired(rows, variants['rr'], prior, 'edit_recall')
         summary[query] = result
     return summary
 
@@ -81,7 +89,8 @@ def validate(rows):
         raise ValueError('no tasks in the requested subset')
     first = next(iter(rows.values()))
     for ident, row in rows.items():
-        if any(row.get(key) != first.get(key) for key in ('binary', 'algo', 'split', 'mode')):
+        if (any(row.get(key) != first.get(key) for key in ('binary', 'algo', 'split', 'mode'))
+                or ('windows' in first) != ('windows' in row)):
             raise ValueError(f'mixed run settings for {ident}')
         if row['ranked'].keys() != first['ranked'].keys():
             raise ValueError(f'mixed query types for {ident}')
@@ -114,7 +123,8 @@ def summarize(rows, baseline=None, k=10):
         'k': k,
     }
     if 'windows' in next(iter(rows.values())):
-        summary['passages'] = passages(rows, k)
+        compare_spans = baseline is not None and 'windows' in next(iter(baseline.values()))
+        summary['passages'] = passages(rows, k, baseline if compare_spans else None)
     for query in next(iter(rows.values()))['ranked']:
         def values(row):
             return metrics(row['ranked'][query], row['relevant'], k)
@@ -129,6 +139,13 @@ def summarize(rows, baseline=None, k=10):
             aggregate.update(paired_files(rows, current, previous))
         summary[query] = aggregate
     if 'agent' in summary:
+        formats = {row.get('transport', 'lines') for row in rows.values()}
+        if len(formats) != 1:
+            raise ValueError('mixed agent input formats')
+        summary['transport'] = formats.pop()
+        if all('input_bytes' in v for v in rows.values()):
+            for key in ('json_bytes', 'input_bytes', 'count_rg_seconds'):
+                summary[key] = sum(v[key] for v in rows.values())
         sources = {row.get('probes', 'fixed') for row in rows.values()}
         if len(sources) != 1:
             raise ValueError('mixed probe sources')
