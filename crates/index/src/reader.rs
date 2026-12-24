@@ -78,6 +78,11 @@ impl OwnedPostingList {
         repo_reaper_search_kernel::upsert(&mut self.postings, id.as_u32(), entry);
     }
 
+    pub(crate) fn discard(&mut self, ids: &std::collections::HashSet<DocId>) {
+        self.postings
+            .retain(|&(id, _)| !ids.contains(&DocId::from_u32(id)));
+    }
+
     pub(crate) fn remove(&mut self, id: DocId) {
         repo_reaper_search_kernel::remove(&mut self.postings, id.as_u32());
     }

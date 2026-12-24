@@ -101,6 +101,17 @@ impl SearchEngine {
         Ok(())
     }
 
+    pub fn with_write<T>(
+        &self,
+        f: impl FnOnce(&mut InvertedIndex) -> T,
+    ) -> Result<T, SearchEngineError> {
+        let mut index = self
+            .index
+            .write()
+            .map_err(|_| SearchEngineError::WriteLockPoisoned)?;
+        Ok(f(&mut index))
+    }
+
     pub fn with_read<T>(
         &self,
         f: impl FnOnce(&InvertedIndex) -> T,

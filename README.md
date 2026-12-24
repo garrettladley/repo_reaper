@@ -65,3 +65,19 @@ five levels:
 The proofs cover `plan-kernel` (a plan admits every document containing a
 match) and `postings-kernel` (merges are exact). Translating a parsed regex into
 a kernel `Shape` and reading postings are tested, not proved.
+
+## Local indexes
+
+Use `rr --index-dir .rr "query"` to reuse a ranked index across runs.
+The directory is excluded from the indexed tree. The cache compares the
+current visible paths and file contents on each invocation, including changes
+to ignore rules. Use `--reindex` to force a rebuild. Changed files retire old
+postings in one batch. Extensive changes switch to the streaming builder.
+Temporary files are renamed over a single checksummed snapshot. Concurrent
+edits can still race a scan, so consistent measurements require a stable tree.
+
+One-shot searches read only the requested term blocks when the ranker can
+use that projection. Cosine norms, query likelihood, feedback and interactive
+search require the complete index. Interactive search coalesces file events
+and reconciles on the next query. Query logging is opt-in with
+`--query-log PATH`. Keep logs outside the corpus.

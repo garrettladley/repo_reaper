@@ -202,3 +202,34 @@ theorem next_after_restore (ids : List ℕ) (start key : ℕ) (mem : key ∈ ids
     · exact rest i member
 
 end Retrieval
+
+namespace Retrieval
+
+/-- A ranker which reads a fixed set of term blocks and the original document
+    statistics observes the same inputs after projection. Consequently any
+    deterministic scoring and tie-breaking function of those inputs agrees. -/
+theorem query_projection {Term Block Stats Result : Type} [DecidableEq Term]
+    (get : Term → Option Block) (terms : List Term) (kept : Finset Term)
+    (needed : ∀ t ∈ terms, t ∈ kept) (stats : Stats)
+    (rank : Stats → List (Option Block) → Result) :
+    rank stats (terms.map (fun t => if t ∈ kept then get t else none)) =
+      rank stats (terms.map get) := by
+  have same : terms.map (fun t => if t ∈ kept then get t else none) = terms.map get :=
+    List.map_congr_left fun t ht => by simp [needed t ht]
+  rw [same]
+
+/-- After comparing the manifest, exactly unchanged rows are reused. A path
+    absent from the new tree is dropped. Hash equality implies content equality
+    is an assumption, as are a stable input tree and deterministic analysis. -/
+theorem reconcile {Path Source Row : Type}
+    (old current : Path → Option Source) (unchanged : Path → Bool)
+    (sound : ∀ p, unchanged p = true → old p = current p)
+    (analyze : Source → Row) :
+    (fun p => if unchanged p then (old p).map analyze else (current p).map analyze) =
+      (fun p => (current p).map analyze) := by
+  funext p
+  by_cases h : unchanged p = true
+  · simp [h, sound p h]
+  · simp [h]
+
+end Retrieval

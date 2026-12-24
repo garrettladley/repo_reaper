@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/cache",
     "crates/cli",
     "crates/code-intelligence",
     "crates/core",
@@ -23,6 +24,7 @@ exclude = ["fuzz"]
 resolver = "3"
 
 [workspace.dependencies]
+repo-reaper-cache = { path = "crates/cache", version = "0.1.0" }
 repo-reaper-code-intelligence = { path = "crates/code-intelligence", version = "0.1.0", default-features = false }
 repo-reaper-documents = { path = "crates/documents", version = "0.1.0" }
 repo-reaper-engine = { path = "crates/engine", version = "0.1.0" }

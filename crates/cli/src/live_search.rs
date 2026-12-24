@@ -1,26 +1,21 @@
 use std::{
     collections::HashMap,
     env,
-    fs::{self, OpenOptions},
+    fs::OpenOptions,
     io::{IsTerminal, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-    thread,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use anyhow::{Context, Result};
 use jiff::Timestamp;
-use notify::{
-    Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
-    event::{ModifyKind, RemoveKind},
-};
+use notify::{EventKind, RecursiveMode, Watcher};
+use repo_reaper_cache::{Layout, Tracker, prepare};
 use repo_reaper_engine::SearchEngine;
-use repo_reaper_index::{
-    FileSystemIndexCorpus, InvertedIndex,
-    event_log::{IndexEvent, append_event, clear_events, read_events, replay_events},
-    inverted_file::InvertedFileLayout,
-    snapshot::{load_snapshot, snapshot_path, write_snapshot},
-};
+use repo_reaper_index::{FileSystemIndexCorpus, InvertedIndex};
 use repo_reaper_query::{AnalyzedQuery, QueryExpansionConfig};
 use repo_reaper_ranking::{RankingAlgo, Score, Scored};
 use repo_reaper_tokenizer::{Config as ReaperConfig, n_gram_transform};
@@ -32,6 +27,16 @@ pub(crate) struct LiveSearchOptions {
     pub(crate) index_dir: Option<PathBuf>,
     pub(crate) reindex: bool,
     pub(crate) respect_gitignore: bool,
+    pub(crate) query_log: Option<PathBuf>,
+}
+
+impl LiveSearchOptions {
+    fn layout(&self, algo: &RankingAlgo) -> Layout {
+        Layout {
+            fielded: algo.needs_fielded_index(),
+            respect_gitignore: self.respect_gitignore,
+        }
+    }
 }
 
 pub(crate) fn run(
@@ -40,24 +45,67 @@ pub(crate) fn run(
     algo: RankingAlgo,
     options: LiveSearchOptions,
 ) -> Result<()> {
-    let prepared = prepare_ranked_search(&directory, Arc::clone(&config), &algo, &options, true)?;
-    let transformer = build_transformer(Arc::clone(&config));
+    let directory = directory.canonicalize().context("invalid search root")?;
+    let ui = TerminalUi::new();
+    ui.status("index", &format!("{} preparing", directory.display()));
 
-    spawn_watcher(
-        directory,
-        prepared.engine.clone(),
-        transformer,
-        Arc::clone(&config),
-        prepared.fielded,
-        options.index_dir,
-    );
+    // The watcher only marks the corpus dirty. A burst of events needs one
+    // reconciliation on the next search, including renames and ignore changes.
+    let dirty = Arc::new(AtomicBool::new(false));
+    let flagged = dirty.clone();
+    let cache = options
+        .index_dir
+        .as_ref()
+        .and_then(|p| p.canonicalize().ok());
+    let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+        if let Ok(event) = &result
+            && !event.need_rescan()
+            && (matches!(event.kind, EventKind::Access(_))
+                || (!event.paths.is_empty()
+                    && event
+                        .paths
+                        .iter()
+                        .all(|p| cache.as_ref().is_some_and(|c| p.starts_with(c)))))
+        {
+            return;
+        }
+        flagged.store(true, Ordering::Release);
+    })
+    .ok();
+    let watching = watcher
+        .as_mut()
+        .is_some_and(|w| w.watch(&directory, RecursiveMode::Recursive).is_ok());
+    if !watching {
+        ui.detail("No filesystem notifications. Checking for changes before each query.");
+    }
+
+    let loaded = prepare(
+        &directory,
+        options.index_dir.as_deref(),
+        &config,
+        options.layout(&algo),
+        options.reindex,
+        None,
+    )?;
+    if let Some(dir) = &options.index_dir {
+        ui.status(
+            "cache",
+            &format!(
+                "{:?} ({})",
+                loaded.status,
+                file_size_label(&dir.join("ranked.rr"))
+            ),
+        );
+    }
+    let engine = SearchEngine::new(loaded.index);
+    ui.status("ready", &format!("{} files indexed", engine.num_docs()?));
     run_repl(
         config,
         algo,
-        options.top_n,
-        prepared.engine,
-        options.query_expansion,
-        options.feedback_expansion,
+        options,
+        engine,
+        loaded.tracker.context("missing refresh state")?,
+        || !watching || dirty.swap(false, Ordering::AcqRel),
     )
 }
 
@@ -68,18 +116,18 @@ pub(crate) fn run_once(
     options: LiveSearchOptions,
     query: &str,
 ) -> Result<()> {
-    let prepared = prepare_ranked_search(&directory, Arc::clone(&config), &algo, &options, false)?;
-    let analyzed_query = analyze_query(
+    let query = analyze_query(
         &config,
         &algo,
         query,
         options.query_expansion,
         options.feedback_expansion,
     );
+    let index = prepare_ranked_search(&directory, &config, &algo, &options, &query)?;
     let ranking = search_ranked(
-        &prepared.engine,
+        &SearchEngine::new(index),
         &algo,
-        &analyzed_query,
+        &query,
         options.top_n,
         options.feedback_expansion,
     )?;
@@ -87,167 +135,60 @@ pub(crate) fn run_once(
     Ok(())
 }
 
-struct PreparedRankedSearch {
-    engine: SearchEngine,
-    fielded: bool,
-}
-
-#[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.prepare", level = "info", skip_all, fields(cache = options.index_dir.is_some(), reindex = options.reindex)))]
+#[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.prepare", skip_all, fields(cache = options.index_dir.is_some(), reindex = options.reindex)))]
 fn prepare_ranked_search(
-    directory: &PathBuf,
-    config: Arc<ReaperConfig>,
+    directory: &Path,
+    config: &ReaperConfig,
     algo: &RankingAlgo,
     options: &LiveSearchOptions,
-    verbose: bool,
-) -> Result<PreparedRankedSearch> {
-    let transformer = build_transformer(Arc::clone(&config));
-    let ui = TerminalUi::new();
-
-    if verbose {
-        ui.status("index", &format!("{} preparing", directory.display()));
+    query: &AnalyzedQuery,
+) -> Result<InvertedIndex> {
+    let directory = directory.canonicalize().context("invalid search root")?;
+    let layout = options.layout(algo);
+    if let Some(dir) = &options.index_dir {
+        let local = matches!(
+            algo,
+            RankingAlgo::Code
+                | RankingAlgo::BM25(_)
+                | RankingAlgo::BM25F(_)
+                | RankingAlgo::BM25Proximity(_, _)
+                | RankingAlgo::TFIDF
+        );
+        let terms = (local && !options.feedback_expansion).then(|| {
+            query
+                .terms()
+                .map(|(term, _)| term)
+                .chain(query.phrases().iter().flat_map(|p| p.terms.iter()))
+                .collect()
+        });
+        return Ok(prepare(
+            &directory,
+            Some(dir),
+            config,
+            layout,
+            options.reindex,
+            terms.as_ref(),
+        )?
+        .index);
     }
 
-    let fielded = algo.needs_fielded_index();
-    let should_write_cache;
-    let index = if let Some(index_dir) = options.index_dir.as_ref().filter(|_| !options.reindex) {
-        let path = snapshot_path(index_dir);
-        if path.exists() {
-            if verbose {
-                ui.status(
-                    "cache",
-                    &format!(
-                        "{} loading snapshot ({})",
-                        index_dir.display(),
-                        file_size_label(&path)
-                    ),
-                );
-            }
-            match load_snapshot(index_dir, directory, &config) {
-                Ok(mut index) => {
-                    let events =
-                        read_events(index_dir).context("failed to read index event log")?;
-                    let event_count = events.len();
-                    replay_events(&mut index, &events, transformer.as_ref(), &config, fielded);
-                    should_write_cache = event_count > 0;
-                    if verbose {
-                        ui.status(
-                            "cache",
-                            &format!(
-                                "{} loaded{}",
-                                index_dir.display(),
-                                if event_count == 0 {
-                                    String::new()
-                                } else {
-                                    format!(" + {event_count} pending updates")
-                                }
-                            ),
-                        );
-                    }
-                    index
-                }
-                Err(error) => {
-                    should_write_cache = true;
-                    if verbose {
-                        ui.status(
-                            "cache",
-                            &format!("{} snapshot unusable; rebuilding", index_dir.display()),
-                        );
-                        ui.detail(&error.to_string());
-                    }
-                    build_index(
-                        directory,
-                        &config,
-                        transformer.as_ref(),
-                        fielded,
-                        options.respect_gitignore,
-                    )
-                }
-            }
-        } else {
-            should_write_cache = true;
-            if verbose {
-                ui.status(
-                    "cache",
-                    &format!("{} no snapshot yet; building", index_dir.display()),
-                );
-            }
-            build_index(
-                directory,
-                &config,
-                transformer.as_ref(),
-                fielded,
-                options.respect_gitignore,
-            )
-        }
+    // One-shot searches without persistence avoid computing content digests.
+    let prefix = if directory.is_file() {
+        directory.parent()
     } else {
-        should_write_cache = options.index_dir.is_some();
-        if verbose && options.reindex {
-            ui.status("cache", "reindex requested; rebuilding");
-        }
-        build_index(
-            directory,
-            &config,
-            transformer.as_ref(),
-            fielded,
-            options.respect_gitignore,
-        )
+        Some(directory.as_path())
     };
-
-    let engine = SearchEngine::new(index);
-    let document_count = engine.num_docs()?;
-
-    if let Some(index_dir) = &options.index_dir
-        && should_write_cache
-    {
-        if verbose {
-            ui.status(
-                "cache",
-                &format!("{} writing snapshot", index_dir.display()),
-            );
-        }
-        engine.with_read(|index| {
-            write_snapshot(index, index_dir, directory, &config)?;
-            InvertedFileLayout::write(index, index_dir)?;
-            clear_events(index_dir)?;
-            Ok::<_, anyhow::Error>(())
-        })??;
-        if verbose {
-            ui.status("cache", &format!("{} snapshot ready", index_dir.display()));
-        }
-    }
-
-    if verbose {
-        ui.status("ready", &format!("{document_count} files indexed"));
-    }
-
-    Ok(PreparedRankedSearch { engine, fielded })
-}
-
-fn build_transformer(
-    config: Arc<ReaperConfig>,
-) -> Arc<impl Fn(&str) -> HashMap<repo_reaper_types::Term, u32> + Send + Sync + 'static> {
-    Arc::new(move |content: &str| n_gram_transform(content, &config))
-}
-
-fn build_index(
-    directory: &PathBuf,
-    config: &ReaperConfig,
-    transformer: &(impl Fn(&str) -> HashMap<repo_reaper_types::Term, u32> + Sync),
-    fielded: bool,
-    respect_gitignore: bool,
-) -> InvertedIndex {
-    let corpus = FileSystemIndexCorpus::new(directory, None::<&PathBuf>)
-        .with_respect_gitignore(respect_gitignore);
-
-    if fielded {
+    let corpus = FileSystemIndexCorpus::new(&directory, prefix)
+        .with_respect_gitignore(layout.respect_gitignore);
+    Ok(if layout.fielded {
         InvertedIndex::from_corpus_fielded(&corpus, config).index
     } else {
-        InvertedIndex::from_corpus(&corpus, transformer).index
-    }
+        InvertedIndex::from_corpus(&corpus, |s| n_gram_transform(s, config)).index
+    })
 }
 
 fn file_size_label(path: &Path) -> String {
-    fs::metadata(path)
+    std::fs::metadata(path)
         .map(|metadata| human_bytes(metadata.len()))
         .unwrap_or_else(|_| "unknown size".to_string())
 }
@@ -265,99 +206,21 @@ fn human_bytes(bytes: u64) -> String {
     }
 }
 
-fn spawn_watcher(
-    path: PathBuf,
-    engine: SearchEngine,
-    transformer: Arc<
-        impl Fn(&str) -> HashMap<repo_reaper_types::Term, u32> + Send + Sync + 'static,
-    >,
-    config: Arc<ReaperConfig>,
-    fielded: bool,
-    index_dir: Option<PathBuf>,
-) {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let rx = Arc::new(Mutex::new(rx));
-
-    thread::spawn(move || {
-        let mut watcher = match RecommendedWatcher::new(tx, Config::default()) {
-            Ok(watcher) => watcher,
-            Err(error) => {
-                eprintln!("failed to create file watcher: {error}");
-                return;
-            }
-        };
-
-        if let Err(error) = watcher.watch(path.as_ref(), RecursiveMode::Recursive) {
-            eprintln!("failed to watch directory: {error}");
-            return;
-        }
-
-        loop {
-            let event = match rx.lock() {
-                Ok(rx) => rx.recv(),
-                Err(_) => {
-                    eprintln!("watch error: event receiver lock poisoned");
-                    return;
-                }
-            };
-
-            match event {
-                Ok(Ok(event)) => match event.kind {
-                    EventKind::Modify(ModifyKind::Metadata(_)) => continue,
-                    EventKind::Remove(RemoveKind::File | RemoveKind::Any) => {
-                        for path in &event.paths {
-                            let event = IndexEvent::FileDeleted { path: path.clone() };
-                            if let Some(index_dir) = &index_dir
-                                && let Err(error) = append_event(index_dir, &event)
-                            {
-                                eprintln!("watch error: failed to append index event: {error}");
-                                return;
-                            }
-                            if let Err(error) =
-                                engine.apply_event(&event, transformer.as_ref(), &config, fielded)
-                            {
-                                eprintln!("watch error: {error}");
-                                return;
-                            }
-                        }
-                    }
-                    _ => {
-                        for path in &event.paths {
-                            let event = if path.exists() {
-                                IndexEvent::FileModified { path: path.clone() }
-                            } else {
-                                IndexEvent::FileDeleted { path: path.clone() }
-                            };
-                            if let Some(index_dir) = &index_dir
-                                && let Err(error) = append_event(index_dir, &event)
-                            {
-                                eprintln!("watch error: failed to append index event: {error}");
-                                return;
-                            }
-                            if let Err(error) =
-                                engine.apply_event(&event, transformer.as_ref(), &config, fielded)
-                            {
-                                eprintln!("watch error: {error}");
-                                return;
-                            }
-                        }
-                    }
-                },
-                Ok(Err(error)) => eprintln!("watch error: {error:?}"),
-                Err(error) => eprintln!("watch error: {error:?}"),
-            }
-        }
-    });
-}
-
 fn run_repl(
     config: Arc<ReaperConfig>,
     algo: RankingAlgo,
-    top_n: usize,
+    options: LiveSearchOptions,
     engine: SearchEngine,
-    query_expansion: bool,
-    feedback_expansion: bool,
+    mut tracker: Tracker,
+    changed: impl Fn() -> bool,
 ) -> Result<()> {
+    let LiveSearchOptions {
+        top_n,
+        query_expansion,
+        feedback_expansion,
+        query_log,
+        ..
+    } = options;
     let ui = TerminalUi::new();
 
     loop {
@@ -381,10 +244,21 @@ fn run_repl(
             continue;
         }
 
-        let query = analyze_query(&config, &algo, &query, query_expansion, feedback_expansion);
+        if changed() {
+            engine.with_write(|index| tracker.refresh(index, &config))??;
+        }
+        let query = analyze_query(
+            &config,
+            &algo,
+            trimmed_query,
+            query_expansion,
+            feedback_expansion,
+        );
         let ranking = search_ranked(&engine, &algo, &query, top_n, feedback_expansion)?;
 
-        log_query(&query, &ranking, &algo, top_n)?;
+        if let Some(path) = &query_log {
+            log_query(path, &query, &ranking, &algo, top_n)?;
+        }
 
         match ranking {
             Some(ranking) => {
@@ -540,6 +414,7 @@ impl Style {
 }
 
 fn log_query(
+    path: &Path,
     query: &AnalyzedQuery,
     ranking: &Option<repo_reaper_ranking::Scored>,
     algo: &RankingAlgo,
@@ -570,11 +445,10 @@ fn log_query(
     let mut file = OpenOptions::new()
         .append(true)
         .create(true)
-        .open("./query_log.txt")
+        .open(path)
         .context("failed to open query log file")?;
 
-    file.write_all(query_log.as_bytes())
-        .context("failed to write query log")?;
+    writeln!(file, "{query_log}").context("failed to write query log")?;
 
     Ok(())
 }

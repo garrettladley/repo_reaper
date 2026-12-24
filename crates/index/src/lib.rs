@@ -23,3 +23,6 @@ pub use inverted_index::{
 };
 pub use reader::{OwnedPostingList, PostingList, RankedIndexReader};
 pub use weighting::idf;
+
+/// Identifies which field extractor produced a persisted index.
+pub const HAS_SYNTAX_PARSER: bool = cfg!(feature = "tree-sitter");

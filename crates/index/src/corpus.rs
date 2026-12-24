@@ -4,7 +4,7 @@ use std::{
 };
 
 use rayon::prelude::*;
-use repo_reaper_fs_walk::filesystem_files;
+use repo_reaper_fs_walk::files_excluding;
 
 use crate::IndexBuildReport;
 
@@ -78,6 +78,7 @@ pub struct FileSystemIndexCorpus {
     root: PathBuf,
     drop_prefix: Option<PathBuf>,
     respect_gitignore: bool,
+    excluded: Option<PathBuf>,
 }
 
 impl FileSystemIndexCorpus {
@@ -86,11 +87,17 @@ impl FileSystemIndexCorpus {
             root: root.as_ref().to_path_buf(),
             drop_prefix: drop_prefix.map(|path| path.as_ref().to_path_buf()),
             respect_gitignore: true,
+            excluded: None,
         }
     }
 
     pub fn with_respect_gitignore(mut self, respect_gitignore: bool) -> Self {
         self.respect_gitignore = respect_gitignore;
+        self
+    }
+
+    pub fn excluding(mut self, path: impl Into<PathBuf>) -> Self {
+        self.excluded = Some(path.into());
         self
     }
 
@@ -138,7 +145,7 @@ impl IndexCorpus for FileSystemIndexCorpus {
     ) -> IndexBuildReport {
         let mut paths = Vec::new();
         let mut skipped_documents = Vec::new();
-        for entry in filesystem_files(&self.root, self.respect_gitignore) {
+        for entry in files_excluding(&self.root, self.respect_gitignore, self.excluded.clone()) {
             match entry {
                 Ok(path) => paths.push(path),
                 Err(error) => skipped_documents.push(SkippedDocument {

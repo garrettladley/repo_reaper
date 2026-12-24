@@ -4,15 +4,27 @@ use std::path::{Path, PathBuf};
 
 use ignore::WalkBuilder;
 
+pub fn filesystem_files(root: &Path, respect_gitignore: bool) -> Vec<Result<PathBuf, WalkError>> {
+    files_excluding(root, respect_gitignore, None)
+}
+
+/// Skip an entire output directory before descending into it. The excluded
+/// directory uses the same path representation as the root.
 #[cfg_attr(
     feature = "tracing",
     tracing::instrument(name = "rr.walk", level = "info", skip_all, fields(respect_gitignore = respect_gitignore))
 )]
-pub fn filesystem_files(root: &Path, respect_gitignore: bool) -> Vec<Result<PathBuf, WalkError>> {
+pub fn files_excluding(
+    root: &Path,
+    respect_gitignore: bool,
+    excluded: Option<PathBuf>,
+) -> Vec<Result<PathBuf, WalkError>> {
     let mut builder = WalkBuilder::new(root);
     builder
         .hidden(false)
-        .filter_entry(|entry| entry.file_name() != ".git")
+        .filter_entry(move |entry| {
+            entry.file_name() != ".git" && excluded.as_deref() != Some(entry.path())
+        })
         .ignore(false)
         .git_global(respect_gitignore)
         .git_ignore(respect_gitignore)

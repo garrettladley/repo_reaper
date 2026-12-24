@@ -1,0 +1,205 @@
+use std::{collections::HashSet, fs, path::Path};
+
+use repo_reaper_cache::{Layout, Status, prepare};
+use repo_reaper_index::{FileSystemIndexCorpus, InvertedIndex};
+use repo_reaper_query::AnalyzedQuery;
+use repo_reaper_ranking::RankingAlgo;
+use repo_reaper_tokenizer::Config;
+use repo_reaper_types::Term;
+use rust_stemmers::{Algorithm, Stemmer};
+
+const LAYOUT: Layout = Layout {
+    fielded: true,
+    respect_gitignore: true,
+};
+
+fn config() -> Config {
+    Config {
+        n_grams: 1,
+        stemmer: Stemmer::create(Algorithm::English),
+        stop_words: HashSet::new(),
+    }
+}
+
+fn fresh(root: &Path, cache: &Path, config: &Config) -> InvertedIndex {
+    let root = fs::canonicalize(root).unwrap();
+    let corpus =
+        FileSystemIndexCorpus::new(&root, Some(&root)).excluding(fs::canonicalize(cache).unwrap());
+    InvertedIndex::from_corpus_fielded(&corpus, config).index
+}
+
+fn same_results(a: &InvertedIndex, b: &InvertedIndex, config: &Config) {
+    assert_eq!(a.num_docs(), b.num_docs());
+    assert_eq!(a.corpus_stats(10), b.corpus_stats(10));
+    for text in [
+        "oldTag",
+        "newTag",
+        "fn core",
+        "key",
+        "missing",
+        "hello world",
+        "alpha beta",
+        "test",
+    ] {
+        let q = AnalyzedQuery::new_code_search(text, config);
+        for algorithm in ["code", "bm25-proximity", "bm25f", "tfidf", "ql"] {
+            let ranker = algorithm.parse::<RankingAlgo>().unwrap();
+            assert_eq!(
+                ranker.rank(a, &q, 10),
+                ranker.rank(b, &q, 10),
+                "{text} / {algorithm}"
+            );
+        }
+    }
+}
+
+#[test]
+fn invalidate_same_length_edits_even_with_restored_mtime_and_reconcile_gaps() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cache = root.join(".rr");
+    let config = config();
+    let load = || prepare(root, Some(&cache), &config, LAYOUT, false, None).unwrap();
+    for (name, text) in [
+        ("a.rs", "fn oldTag() {}"),
+        ("b.cf", "alpha beta"),
+        ("c.go", "key"),
+        ("d.py", "hello world"),
+    ] {
+        fs::write(root.join(name), text).unwrap();
+    }
+    assert_eq!(load().status, Status::Built);
+    let first = load();
+    assert_eq!(first.status, Status::Reused);
+    assert_eq!(first.index.num_docs(), 4);
+    let stable_id = first.index.doc_id(Path::new("d.py"));
+    let original = root.join("a.rs");
+    let time = fs::metadata(&original).unwrap().modified().unwrap();
+    fs::write(&original, "fn newTag() {}").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&original)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    fs::remove_file(root.join("b.cf")).unwrap();
+    fs::rename(root.join("c.go"), root.join("new.go")).unwrap();
+    fs::write(root.join("e.rb"), "fn core()").unwrap();
+    let updated = load();
+    assert_eq!(
+        updated.status,
+        Status::Updated {
+            changed: 3,
+            removed: 2
+        }
+    );
+    let full = fresh(root, &cache, &config);
+    same_results(&updated.index, &full, &config);
+    let warm = load();
+    assert_eq!(warm.status, Status::Reused);
+    assert_eq!(warm.index.doc_id(Path::new("d.py")), stable_id);
+    same_results(&warm.index, &full, &config);
+}
+
+#[test]
+fn warm_projection_only_decodes_requested_terms_with_global_document_statistics() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cache = root.join("cache");
+    let config = config();
+    for i in 0..90 {
+        fs::write(
+            root.join(format!("unit{i}.rs")),
+            format!("fn parseRequest() {{ let long_name_{i} = {i}; }}"),
+        )
+        .unwrap();
+    }
+    let full = prepare(root, Some(&cache), &config, LAYOUT, true, None).unwrap();
+    let query = AnalyzedQuery::new_code_search("parseRequest", &config);
+    let terms = query.terms().map(|(term, _)| term).collect();
+    let projected = prepare(root, Some(&cache), &config, LAYOUT, false, Some(&terms)).unwrap();
+    assert_eq!(projected.status, Status::Reused);
+    assert!(projected.tracker.is_none());
+    assert_eq!(projected.index.num_docs(), 90);
+    assert!(projected.index.vocabulary_size() <= terms.len());
+    assert!(full.index.get_postings(&Term("let".into())).is_some());
+    assert!(projected.index.get_postings(&Term("let".into())).is_none());
+    for name in ["code", "bm25f", "bm25", "bm25-proximity", "tfidf"] {
+        let algo = name.parse::<RankingAlgo>().unwrap();
+        assert_eq!(
+            algo.rank(&projected.index, &query, 10),
+            algo.rank(&full.index, &query, 10)
+        );
+    }
+}
+
+#[test]
+fn corruption_layout_and_root_mismatch_rebuild_without_using_foreign_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cache = root.join("cache");
+    let config = config();
+    fs::write(root.join("one.rs"), "fn first() {}").unwrap();
+    let load = |layout| prepare(root, Some(&cache), &config, layout, false, None).unwrap();
+    let expected = load(LAYOUT);
+    let file = cache.join("ranked.rr");
+    for pos in [0, 8, 15, fs::metadata(&file).unwrap().len() as usize - 1] {
+        let mut bytes = fs::read(&file).unwrap();
+        bytes[pos] ^= 0x80;
+        fs::write(&file, bytes).unwrap();
+        let after = load(LAYOUT);
+        assert_eq!(after.status, Status::Built);
+        same_results(&after.index, &expected.index, &config);
+    }
+    fs::write(&file, b"partial").unwrap();
+    assert_eq!(load(LAYOUT).status, Status::Built);
+    assert_eq!(
+        load(Layout {
+            fielded: false,
+            ..LAYOUT
+        })
+        .status,
+        Status::Built
+    );
+    assert_eq!(load(LAYOUT).status, Status::Built);
+    let other = tempfile::tempdir().unwrap();
+    let empty = prepare(other.path(), Some(&cache), &config, LAYOUT, false, None).unwrap();
+    assert_eq!(empty.status, Status::Built);
+    assert_eq!(empty.index.num_docs(), 0);
+    assert!(prepare(root, Some(root), &config, LAYOUT, false, None).is_err());
+}
+
+#[test]
+fn refresh_handles_ignore_rules_nested_cache_and_large_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join(".git")).unwrap();
+    let cache = root.join("cache");
+    let config = config();
+    fs::write(root.join("file.txt"), "key").unwrap();
+    let mut live = prepare(root, Some(&cache), &config, LAYOUT, false, None).unwrap();
+    let mut tracker = live.tracker.take().unwrap();
+    fs::write(root.join(".gitignore"), "file.txt\n").unwrap();
+    assert!(matches!(
+        tracker.refresh(&mut live.index, &config).unwrap(),
+        Status::Updated { .. }
+    ));
+    assert!(live.index.doc_id(Path::new("file.txt")).is_none());
+    same_results(&live.index, &fresh(root, &cache, &config), &config);
+    fs::write(root.join(".gitignore"), "").unwrap();
+    for i in 0..12 {
+        fs::write(root.join(format!("x{i}.rb")), "hello world").unwrap();
+    }
+    assert_eq!(
+        tracker.refresh(&mut live.index, &config).unwrap(),
+        Status::Built
+    );
+    assert_eq!(
+        tracker.refresh(&mut live.index, &config).unwrap(),
+        Status::Reused
+    );
+    same_results(&live.index, &fresh(root, &cache, &config), &config);
+    fs::write(root.join("file.txt"), [0xff]).unwrap();
+    tracker.refresh(&mut live.index, &config).unwrap();
+    assert!(live.index.doc_id(Path::new("file.txt")).is_none());
+}

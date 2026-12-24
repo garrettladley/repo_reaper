@@ -436,6 +436,61 @@ where
         }
     }
 
+    /// Apply a batch of already read files under their logical (root-relative)
+    /// paths. Retire stale postings in one pass, retaining IDs on replacements.
+    pub fn replace_batch(
+        &mut self,
+        removed: &[std::path::PathBuf],
+        mut changed: Vec<IndexCorpusDocument>,
+        config: &Config,
+        fielded: bool,
+    ) {
+        if removed.is_empty() && changed.is_empty() {
+            return;
+        }
+        self.document_norms.take();
+        let mut retired = std::collections::HashSet::new();
+        for path in removed {
+            if let Some(doc) = self.documents.remove(path) {
+                retired.insert(doc.id);
+            }
+        }
+        // Stable sorting followed by keeping the last value makes repeated
+        // updates equivalent to processing the batch in arrival order.
+        changed.sort_by(|a, b| a.path.cmp(&b.path));
+        changed.dedup_by(|later, earlier| {
+            if later.path == earlier.path {
+                std::mem::swap(earlier, later);
+                true
+            } else {
+                false
+            }
+        });
+        retired.extend(
+            changed
+                .iter()
+                .filter_map(|doc| self.documents.doc_id(&doc.path)),
+        );
+        if retired.len() == 1 {
+            self.remove_postings_for_doc(*retired.iter().next().unwrap());
+        } else if !retired.is_empty() {
+            self.postings.retain(|_, list| {
+                list.discard(&retired);
+                !list.is_empty()
+            });
+        }
+        for doc in changed {
+            let processed = if fielded {
+                Self::analyze_fielded_document(doc, config)
+            } else {
+                Self::analyze_document(doc, &|text| {
+                    repo_reaper_tokenizer::n_gram_transform(text, config)
+                })
+            };
+            Self::insert_processed_document(&mut self.documents, &mut self.postings, processed);
+        }
+    }
+
     pub fn remove_document(&mut self, path: &Path) {
         if let Some(metadata) = self.documents.remove(path) {
             self.remove_postings_for_doc(metadata.id);

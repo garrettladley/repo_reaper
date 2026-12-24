@@ -70,7 +70,10 @@ struct Args {
     /// Write ranking feature export JSONL while evaluating
     #[clap(long)]
     export_features: Option<PathBuf>,
-    /// Directory for ranked index snapshots and update event logs
+    /// Append interactive queries and rankings to a JSONL file
+    #[arg(long)]
+    query_log: Option<PathBuf>,
+    /// Directory for a persistent ranked index
     #[clap(long)]
     index_dir: Option<PathBuf>,
     /// Rebuild the ranked index even when a compatible snapshot exists
@@ -193,6 +196,7 @@ fn live_search_options(args: &Args) -> live_search::LiveSearchOptions {
         top_n: args.top_n,
         query_expansion: args.query_expansion,
         feedback_expansion: args.feedback_expansion,
+        query_log: args.query_log.clone(),
         index_dir: args.index_dir.clone(),
         reindex: args.reindex,
         respect_gitignore: args.respect_gitignore,
