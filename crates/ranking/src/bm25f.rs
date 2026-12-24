@@ -1,12 +1,10 @@
 use std::collections::HashMap;
 
-use dashmap::DashMap;
-use rayon::iter::{ParallelBridge, ParallelIterator};
 use repo_reaper_index::{PostingList, RankedIndexReader, TermDocument, idf};
 use repo_reaper_query::{AnalyzedQuery, QueryIntent, QueryTerm};
-use repo_reaper_types::{DocId, DocumentField, Term};
+use repo_reaper_types::{DocumentField, Term};
 
-use crate::scorer::Scorer;
+use crate::{ScoreAccumulator, scorer::Scorer};
 
 #[derive(serde::Deserialize, Debug, Clone)]
 pub struct BM25FHyperParams {
@@ -158,7 +156,7 @@ impl Scorer for BM25F {
         _: &Term,
         query_term: QueryTerm,
         documents: &P,
-        scores: &DashMap<DocId, f64>,
+        scores: &mut ScoreAccumulator,
     ) where
         I: RankedIndexReader + Sync,
         P: PostingList + Sync,
@@ -166,15 +164,12 @@ impl Scorer for BM25F {
         let num_docs = index.num_docs();
         let idf = idf(num_docs, documents.len());
 
-        documents
-            .iter()
-            .par_bridge()
-            .for_each(|(doc_id, term_doc)| {
-                let weighted_tf = self.weighted_term_frequency(index, term_doc, query.intent());
-                let score = self.score_weighted_tf(query_term.weight, idf, weighted_tf);
+        documents.iter().for_each(|(doc_id, term_doc)| {
+            let weighted_tf = self.weighted_term_frequency(index, term_doc, query.intent());
+            let score = self.score_weighted_tf(query_term.weight, idf, weighted_tf);
 
-                *scores.entry(doc_id).or_insert(0.0) += score;
-            });
+            scores.add(doc_id, score);
+        });
     }
 }
 

@@ -38,7 +38,6 @@ repo-reaper-search-kernel = { path = "crates/search-kernel", version = "0.1.0" }
 repo-reaper-tokenizer = { path = "crates/tokenizer", version = "0.1.0" }
 repo-reaper-types = { path = "crates/types", version = "0.1.0" }
 
-dashmap = "^6"
 rayon = "^1.11"
 regex = "^1.12"
 rust-stemmers = "^1.2"

@@ -1,10 +1,8 @@
-use dashmap::DashMap;
-use rayon::iter::{ParallelBridge, ParallelIterator};
 use repo_reaper_index::{PostingList, RankedIndexReader, idf};
 use repo_reaper_query::{AnalyzedQuery, QueryTerm};
-use repo_reaper_types::{DocId, Term};
+use repo_reaper_types::Term;
 
-use crate::scorer::Scorer;
+use crate::{ScoreAccumulator, scorer::Scorer};
 
 #[derive(Debug, Clone)]
 pub struct BM25HyperParams {
@@ -30,7 +28,7 @@ impl Scorer for BM25 {
         _: &Term,
         query_term: QueryTerm,
         documents: &P,
-        scores: &DashMap<DocId, f64>,
+        scores: &mut ScoreAccumulator,
     ) where
         I: RankedIndexReader + Sync,
         P: PostingList + Sync,
@@ -40,16 +38,13 @@ impl Scorer for BM25 {
 
         let idf = idf(num_docs, documents.len());
 
-        documents
-            .iter()
-            .par_bridge()
-            .for_each(|(doc_id, term_doc)| {
-                let tf = term_doc.term_freq as f64;
-                let doc_length = term_doc.length as f64;
-                let score = self.score_term(query_term.weight, idf, tf, doc_length, avgdl);
+        documents.iter().for_each(|(doc_id, term_doc)| {
+            let tf = term_doc.term_freq as f64;
+            let doc_length = term_doc.length as f64;
+            let score = self.score_term(query_term.weight, idf, tf, doc_length, avgdl);
 
-                *scores.entry(doc_id).or_insert(0.0) += score;
-            });
+            scores.add(doc_id, score);
+        });
     }
 }
 
@@ -77,19 +72,18 @@ impl BM25 {
 mod tests {
     use std::{collections::HashMap, path::PathBuf};
 
-    use dashmap::DashMap;
     use repo_reaper_index::InvertedIndex;
     use repo_reaper_query::AnalyzedQuery;
-    use repo_reaper_types::{DocId, Term};
+    use repo_reaper_types::Term;
 
     use super::{BM25, BM25HyperParams};
-    use crate::scorer::Scorer;
+    use crate::{ScoreAccumulator, scorer::Scorer};
 
     fn index_from(docs: &[(&str, &[(&str, u32)])]) -> InvertedIndex {
         InvertedIndex::from_documents(docs)
     }
 
-    fn score_for_path(index: &InvertedIndex, scores: &DashMap<DocId, f64>, path: &str) -> f64 {
+    fn score_for_path(index: &InvertedIndex, scores: &ScoreAccumulator, path: &str) -> f64 {
         let doc_id = index.doc_id(PathBuf::from(path).as_path()).unwrap();
         *scores.get(&doc_id).unwrap()
     }
@@ -108,7 +102,7 @@ mod tests {
         ]);
         let term = Term("rust".to_string());
         let query = AnalyzedQuery::from_frequencies("rust", HashMap::from([(term.clone(), 1)]));
-        let scores = DashMap::new();
+        let mut scores = ScoreAccumulator::default();
 
         let docs = index.get_postings(&term).unwrap();
         bm25().score(
@@ -117,7 +111,7 @@ mod tests {
             &term,
             *query.terms().next().unwrap().1,
             docs,
-            &scores,
+            &mut scores,
         );
 
         let high = score_for_path(&index, &scores, "high.rs");
@@ -140,10 +134,10 @@ mod tests {
             ]),
         );
 
-        let scores = DashMap::new();
+        let mut scores = ScoreAccumulator::default();
         for (term, query_term) in query.terms() {
             if let Some(docs) = index.get_postings(term) {
-                bm25().score(&index, &query, term, *query_term, docs, &scores);
+                bm25().score(&index, &query, term, *query_term, docs, &mut scores);
             }
         }
 
@@ -160,7 +154,7 @@ mod tests {
         let index = index_from(&[("a.rs", &[("rust", 3)])]);
         let term = Term("rust".to_string());
         let query = AnalyzedQuery::from_frequencies("rust", HashMap::from([(term.clone(), 1)]));
-        let scores = DashMap::new();
+        let mut scores = ScoreAccumulator::default();
 
         let docs = index.get_postings(&term).unwrap();
         bm25().score(
@@ -169,7 +163,7 @@ mod tests {
             &term,
             *query.terms().next().unwrap().1,
             docs,
-            &scores,
+            &mut scores,
         );
 
         let score = score_for_path(&index, &scores, "a.rs");
@@ -185,24 +179,24 @@ mod tests {
             AnalyzedQuery::from_weights("rust^3", HashMap::from([(term.clone(), 3.0)]));
         let docs = index.get_postings(&term).unwrap();
 
-        let low_scores = DashMap::new();
+        let mut low_scores = ScoreAccumulator::default();
         bm25().score(
             &index,
             &low_query,
             &term,
             *low_query.terms().next().unwrap().1,
             docs,
-            &low_scores,
+            &mut low_scores,
         );
 
-        let high_scores = DashMap::new();
+        let mut high_scores = ScoreAccumulator::default();
         bm25().score(
             &index,
             &high_query,
             &term,
             *high_query.terms().next().unwrap().1,
             docs,
-            &high_scores,
+            &mut high_scores,
         );
 
         let low = score_for_path(&index, &low_scores, "a.rs");

@@ -1,60 +1,78 @@
-use dashmap::DashMap;
-use rayon::iter::{ParallelBridge, ParallelIterator};
 use repo_reaper_index::{PostingList, RankedIndexReader, idf};
 use repo_reaper_query::{AnalyzedQuery, QueryTerm};
-use repo_reaper_types::{DocId, Term};
+use repo_reaper_types::Term;
 
-use crate::scorer::Scorer;
+use crate::{ScoreAccumulator, scorer::Scorer};
 
 pub struct CosineSimilarity;
+
+impl CosineSimilarity {
+    pub(crate) fn prepare(index: &impl RankedIndexReader, query: &AnalyzedQuery) -> impl Scorer {
+        let num_docs = index.num_docs();
+        let magnitude = query
+            .terms()
+            .map(|(term, info)| {
+                let weight = info.weight * idf(num_docs, index.doc_freq(term));
+                weight * weight
+            })
+            .sum::<f64>()
+            .sqrt();
+        PreparedCosine(magnitude)
+    }
+}
+
+struct PreparedCosine(f64);
 
 impl Scorer for CosineSimilarity {
     fn score<I, P>(
         &self,
         index: &I,
         query: &AnalyzedQuery,
-        _: &Term,
+        term: &Term,
         query_term: QueryTerm,
         documents: &P,
-        scores: &DashMap<DocId, f64>,
+        scores: &mut ScoreAccumulator,
     ) where
         I: RankedIndexReader + Sync,
         P: PostingList + Sync,
     {
+        Self::prepare(index, query).score(index, query, term, query_term, documents, scores);
+    }
+}
+
+impl Scorer for PreparedCosine {
+    fn score<I, P>(
+        &self,
+        index: &I,
+        _: &AnalyzedQuery,
+        _: &Term,
+        query_term: QueryTerm,
+        documents: &P,
+        scores: &mut ScoreAccumulator,
+    ) where
+        I: RankedIndexReader + Sync,
+        P: PostingList + Sync,
+    {
+        let query_magnitude = self.0;
         let num_docs = index.num_docs();
-
-        let query_magnitude = query
-            .terms()
-            .par_bridge()
-            .map(|(term, query_term)| {
-                let idf = idf(num_docs, index.doc_freq(term));
-                let weight = query_term.weight * idf;
-                weight * weight
-            })
-            .sum::<f64>()
-            .sqrt();
-
         let term_idf = idf(num_docs, documents.len());
 
-        documents
-            .iter()
-            .par_bridge()
-            .for_each(|(doc_id, term_doc)| {
-                let tf = term_doc.term_freq as f64;
-                let dot_product = query_term.weight * tf * term_idf * term_idf;
+        documents.iter().for_each(|(doc_id, term_doc)| {
+            let tf = term_doc.term_freq as f64;
+            let dot_product = query_term.weight * tf * term_idf * term_idf;
 
-                let Some(doc_magnitude) = index.document_norm(doc_id) else {
-                    return;
-                };
+            let Some(doc_magnitude) = index.document_norm(doc_id) else {
+                return;
+            };
 
-                if query_magnitude == 0.0 || doc_magnitude == 0.0 {
-                    return;
-                }
+            if query_magnitude == 0.0 || doc_magnitude == 0.0 {
+                return;
+            }
 
-                let cosine_similarity = dot_product / (query_magnitude * doc_magnitude);
+            let cosine_similarity = dot_product / (query_magnitude * doc_magnitude);
 
-                *scores.entry(doc_id).or_insert(0.0) += cosine_similarity;
-            });
+            scores.add(doc_id, cosine_similarity);
+        });
     }
 }
 
@@ -62,23 +80,22 @@ impl Scorer for CosineSimilarity {
 mod tests {
     use std::{collections::HashMap, path::PathBuf};
 
-    use dashmap::DashMap;
     use repo_reaper_index::{InvertedIndex, idf};
     use repo_reaper_query::AnalyzedQuery;
     use repo_reaper_types::Term;
 
     use super::CosineSimilarity;
-    use crate::scorer::Scorer;
+    use crate::{ScoreAccumulator, scorer::Scorer};
 
     fn index_from(docs: &[(&str, &[(&str, u32)])]) -> InvertedIndex {
         InvertedIndex::from_documents(docs)
     }
 
     fn score_query(index: &InvertedIndex, query: &AnalyzedQuery) -> HashMap<PathBuf, f64> {
-        let scores = DashMap::new();
+        let mut scores = ScoreAccumulator::default();
         for (term, query_term) in query.terms() {
             if let Some(documents) = index.get_postings(term) {
-                CosineSimilarity.score(index, query, term, *query_term, documents, &scores);
+                CosineSimilarity.score(index, query, term, *query_term, documents, &mut scores);
             }
         }
         scores

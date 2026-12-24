@@ -72,3 +72,29 @@ theorem ordered_batches {File Doc Index : Type}
     exact ih _
 
 end Retrieval
+
+namespace Retrieval
+
+/-- Sorting just the selected partition gives exactly the prefix of a full
+    sort, for an antisymmetric total order including the tie-breaker. The
+    partition and permutation are contracts of Rust's selection routine. -/
+theorem selected_prefix {α : Type} [LinearOrder α]
+    (chosen rest full : List α) (perm : (chosen ++ rest).Perm full)
+    (front : chosen.Pairwise (· ≤ ·)) (sorted : full.Pairwise (· ≤ ·))
+    (separated : ∀ a ∈ chosen, ∀ b ∈ rest, a ≤ b) :
+    full.take chosen.length = chosen := by
+  let tail := rest.mergeSort (fun a b => decide (a ≤ b))
+  have reorder : tail.Perm rest := List.mergeSort_perm _ _
+  have back : tail.Pairwise (· ≤ ·) := by
+    simpa [tail] using List.pairwise_mergeSort (le := fun a b : α => decide (a ≤ b))
+      (fun a b c => by simp only [decide_eq_true_eq]; exact le_trans)
+      (fun a b => by simp only [Bool.or_eq_true, decide_eq_true_eq]; exact le_total a b) rest
+  have both : (chosen ++ tail).Pairwise (· ≤ ·) :=
+    List.pairwise_append.mpr ⟨front, back, fun a ha b hb => separated a ha b (reorder.subset hb)⟩
+  have same : full = chosen ++ tail := List.Perm.eq_of_pairwise
+    (fun _ _ _ _ => le_antisymm) sorted both
+    (perm.symm.trans (List.Perm.append_left _ reorder.symm))
+  rw [same]
+  simp
+
+end Retrieval

@@ -1,10 +1,8 @@
-use dashmap::DashMap;
-use rayon::iter::{ParallelBridge, ParallelIterator};
 use repo_reaper_index::{PostingList, RankedIndexReader, idf};
 use repo_reaper_query::{AnalyzedQuery, QueryTerm};
-use repo_reaper_types::{DocId, Term};
+use repo_reaper_types::Term;
 
-use crate::scorer::Scorer;
+use crate::{ScoreAccumulator, scorer::Scorer};
 
 pub struct TFIDF;
 
@@ -16,22 +14,18 @@ impl Scorer for TFIDF {
         _: &Term,
         query_term: QueryTerm,
         documents: &P,
-        scores: &DashMap<DocId, f64>,
+        scores: &mut ScoreAccumulator,
     ) where
         I: RankedIndexReader + Sync,
         P: PostingList + Sync,
     {
-        let num_docs = index.num_docs();
+        let idf = idf(index.num_docs(), documents.len());
 
-        documents
-            .iter()
-            .par_bridge()
-            .for_each(|(doc_id, term_doc)| {
-                let tf = term_doc.term_freq as f64 / term_doc.length as f64;
-                let idf = idf(num_docs, documents.len());
+        documents.iter().for_each(|(doc_id, term_doc)| {
+            let tf = term_doc.term_freq as f64 / term_doc.length as f64;
 
-                *scores.entry(doc_id).or_insert(0.0) += query_term.weight * tf * idf;
-            });
+            scores.add(doc_id, query_term.weight * tf * idf);
+        });
     }
 }
 
@@ -39,19 +33,18 @@ impl Scorer for TFIDF {
 mod tests {
     use std::{collections::HashMap, path::PathBuf};
 
-    use dashmap::DashMap;
     use repo_reaper_index::InvertedIndex;
     use repo_reaper_query::AnalyzedQuery;
-    use repo_reaper_types::{DocId, Term};
+    use repo_reaper_types::Term;
 
     use super::TFIDF;
-    use crate::scorer::Scorer;
+    use crate::{ScoreAccumulator, scorer::Scorer};
 
     fn index_from(docs: &[(&str, &[(&str, u32)])]) -> InvertedIndex {
         InvertedIndex::from_documents(docs)
     }
 
-    fn score_for_path(index: &InvertedIndex, scores: &DashMap<DocId, f64>, path: &str) -> f64 {
+    fn score_for_path(index: &InvertedIndex, scores: &ScoreAccumulator, path: &str) -> f64 {
         let doc_id = index.doc_id(PathBuf::from(path).as_path()).unwrap();
         *scores.get(&doc_id).unwrap()
     }
@@ -65,7 +58,7 @@ mod tests {
         ]);
         let term = Term("rust".to_string());
         let query = AnalyzedQuery::from_frequencies("rust", HashMap::from([(term.clone(), 1)]));
-        let scores = DashMap::new();
+        let mut scores = ScoreAccumulator::default();
 
         let docs = index.get_postings(&term).unwrap();
         TFIDF.score(
@@ -74,7 +67,7 @@ mod tests {
             &term,
             *query.terms().next().unwrap().1,
             docs,
-            &scores,
+            &mut scores,
         );
 
         let dense = score_for_path(&index, &scores, "dense.rs");
@@ -90,7 +83,7 @@ mod tests {
         let index = index_from(&[("a.rs", &[("rust", 3)])]);
         let term = Term("rust".to_string());
         let query = AnalyzedQuery::from_frequencies("rust", HashMap::from([(term.clone(), 1)]));
-        let scores = DashMap::new();
+        let mut scores = ScoreAccumulator::default();
 
         let docs = index.get_postings(&term).unwrap();
         TFIDF.score(
@@ -99,7 +92,7 @@ mod tests {
             &term,
             *query.terms().next().unwrap().1,
             docs,
-            &scores,
+            &mut scores,
         );
 
         let score = score_for_path(&index, &scores, "a.rs");
@@ -115,24 +108,24 @@ mod tests {
             AnalyzedQuery::from_weights("rust^3", HashMap::from([(term.clone(), 3.0)]));
         let docs = index.get_postings(&term).unwrap();
 
-        let low_scores = DashMap::new();
+        let mut low_scores = ScoreAccumulator::default();
         TFIDF.score(
             &index,
             &low_query,
             &term,
             *low_query.terms().next().unwrap().1,
             docs,
-            &low_scores,
+            &mut low_scores,
         );
 
-        let high_scores = DashMap::new();
+        let mut high_scores = ScoreAccumulator::default();
         TFIDF.score(
             &index,
             &high_query,
             &term,
             *high_query.terms().next().unwrap().1,
             docs,
-            &high_scores,
+            &mut high_scores,
         );
 
         let low = score_for_path(&index, &low_scores, "a.rs");

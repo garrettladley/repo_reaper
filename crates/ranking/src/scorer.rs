@@ -1,14 +1,13 @@
 use std::{path::PathBuf, str::FromStr};
 
-use dashmap::DashMap;
-use rayon::iter::{ParallelBridge, ParallelIterator};
+use repo_reaper_documents::DocumentMetadata;
 use repo_reaper_index::{PostingList, RankedIndexReader, TermDocument, idf};
 use repo_reaper_query::{AnalyzedQuery, QueryTerm};
 use repo_reaper_types::{DocId, DocumentField, Term};
 
 use crate::{
     BM25, BM25F, BM25FHyperParams, BM25HyperParams, CosineSimilarity, FieldContribution,
-    ProximityConfig, QueryLikelihood, QueryLikelihoodParams, ScoreExplanation,
+    ProximityConfig, QueryLikelihood, QueryLikelihoodParams, ScoreAccumulator, ScoreExplanation,
     ScoreWithExplanation, ScoredWithExplanations, StaticQualityContribution, TFIDF,
     TermExplanation,
 };
@@ -64,110 +63,147 @@ pub trait Scorer: Send + Sync {
         term: &Term,
         query_term: QueryTerm,
         documents: &P,
-        scores: &DashMap<DocId, f64>,
+        scores: &mut ScoreAccumulator,
     ) where
         I: RankedIndexReader + Sync,
         P: PostingList + Sync;
 }
 
-impl RankingAlgorithm for RankingAlgo {
-    fn score<I>(&self, index: &I, query: &AnalyzedQuery) -> Scored
-    where
-        I: RankedIndexReader + Sync,
-    {
-        match self {
-            RankingAlgo::CosineSimilarity => score_with(CosineSimilarity, index, query),
-            RankingAlgo::BM25(hyper_params) => score_with(
-                BM25 {
-                    hyper_params: hyper_params.clone(),
-                },
-                index,
-                query,
-            ),
-            RankingAlgo::BM25F(hyper_params) => score_with(
-                BM25F {
-                    hyper_params: hyper_params.clone(),
-                },
-                index,
-                query,
-            ),
-            RankingAlgo::BM25Proximity(hyper_params, config) => {
-                let mut scored = score_with(
-                    BM25 {
-                        hyper_params: hyper_params.clone(),
-                    },
-                    index,
-                    query,
-                );
-                for score in &mut scored.0 {
-                    if let Some(doc_id) = index.doc_id(&score.doc_path) {
-                        score.score +=
-                            crate::proximity::positional_bonus(index, query, doc_id, config);
-                    }
-                }
-                scored
-            }
-            RankingAlgo::QueryLikelihood(params) => QueryLikelihood {
-                params: params.clone(),
-            }
-            .score(index, query),
-            RankingAlgo::TFIDF => score_with(TFIDF, index, query),
+pub(crate) struct Candidate<'a> {
+    pub metadata: &'a DocumentMetadata,
+    pub score: f64,
+}
+
+impl Candidate<'_> {
+    fn compare(&self, other: &Self) -> std::cmp::Ordering {
+        other
+            .score
+            .total_cmp(&self.score)
+            .then_with(|| self.metadata.path.cmp(&other.metadata.path))
+    }
+
+    pub(crate) fn into_score(self) -> Score {
+        Score {
+            doc_path: self.metadata.path.clone(),
+            score: self.score,
         }
     }
 }
 
-fn score_with<S, I>(scorer: S, index: &I, query: &AnalyzedQuery) -> Scored
-where
-    S: Scorer,
-    I: RankedIndexReader + Sync,
-{
-    let scores = DashMap::new();
+impl RankingAlgorithm for RankingAlgo {
+    fn score<I: RankedIndexReader + Sync>(&self, index: &I, query: &AnalyzedQuery) -> Scored {
+        Scored(
+            self.candidates(index, query)
+                .into_iter()
+                .map(Candidate::into_score)
+                .collect(),
+        )
+    }
+}
 
-    query.terms().par_bridge().for_each(|(term, query_term)| {
+fn score_with<'a, S: Scorer, I: RankedIndexReader + Sync>(
+    scorer: S,
+    index: &'a I,
+    query: &AnalyzedQuery,
+) -> Vec<Candidate<'a>> {
+    let longest = query
+        .terms()
+        .map(|(term, _)| index.doc_freq(term))
+        .max()
+        .unwrap_or(0);
+    if longest == 0 {
+        return Vec::new();
+    }
+    let mut scores = ScoreAccumulator::with_hint(index.num_docs(), longest);
+    for (term, info) in query.terms() {
         if let Some(documents) = index.postings(term) {
-            scorer.score(index, query, term, *query_term, &documents, &scores)
+            scorer.score(index, query, term, *info, &documents, &mut scores);
         }
-    });
-
-    Scored(
-        scores
-            .iter()
-            .par_bridge()
-            .filter_map(|score| {
-                index.document(*score.key()).map(|metadata| Score {
-                    doc_path: metadata.path.clone(),
-                    score: *score.value(),
-                })
-            })
-            .collect(),
-    )
+    }
+    scores
+        .into_iter()
+        .filter_map(|(id, score)| {
+            index
+                .document(id)
+                .map(|metadata| Candidate { metadata, score })
+        })
+        .collect()
 }
 
 impl RankingAlgo {
-    pub fn rank<I>(&self, index: &I, query: &AnalyzedQuery, top_n: usize) -> Option<Scored>
-    where
-        I: RankedIndexReader + Sync,
-    {
-        if query.is_empty() {
+    fn candidates<'a, I: RankedIndexReader + Sync>(
+        &self,
+        index: &'a I,
+        query: &AnalyzedQuery,
+    ) -> Vec<Candidate<'a>> {
+        match self {
+            Self::CosineSimilarity => {
+                score_with(CosineSimilarity::prepare(index, query), index, query)
+            }
+            Self::BM25(params) => score_with(
+                BM25 {
+                    hyper_params: params.clone(),
+                },
+                index,
+                query,
+            ),
+            Self::BM25F(params) => score_with(
+                BM25F {
+                    hyper_params: params.clone(),
+                },
+                index,
+                query,
+            ),
+            Self::BM25Proximity(params, config) => {
+                let mut scores = score_with(
+                    BM25 {
+                        hyper_params: params.clone(),
+                    },
+                    index,
+                    query,
+                );
+                for candidate in &mut scores {
+                    candidate.score += crate::proximity::positional_bonus(
+                        index,
+                        query,
+                        candidate.metadata.id,
+                        config,
+                    );
+                }
+                scores
+            }
+            Self::QueryLikelihood(params) => QueryLikelihood {
+                params: params.clone(),
+            }
+            .candidates(index, query),
+            Self::TFIDF => score_with(TFIDF, index, query),
+        }
+    }
+
+    pub fn rank<I: RankedIndexReader + Sync>(
+        &self,
+        index: &I,
+        query: &AnalyzedQuery,
+        top_n: usize,
+    ) -> Option<Scored> {
+        if query.is_empty() || top_n == 0 {
             return None;
         }
-
-        let mut ranking = self.score(index, query).0;
-
-        apply_static_quality_priors(index, &mut ranking);
-
-        ranking.sort_by(|a, b| {
-            b.score
-                .total_cmp(&a.score)
-                .then_with(|| a.doc_path.cmp(&b.doc_path))
-        });
-        ranking.truncate(top_n);
-
-        if ranking.is_empty() {
-            None
-        } else {
-            Some(Scored(ranking))
+        let mut candidates = self.candidates(index, query);
+        if candidates.is_empty() {
+            return None;
         }
+        for candidate in &mut candidates {
+            candidate.score += candidate.metadata.quality_signals.prior_score();
+        }
+        if top_n < candidates.len() {
+            candidates.select_nth_unstable_by(top_n, Candidate::compare);
+            candidates.truncate(top_n);
+        }
+        candidates.sort_unstable_by(Candidate::compare);
+        Some(Scored(
+            candidates.into_iter().map(Candidate::into_score).collect(),
+        ))
     }
 
     pub fn rank_with_explanations<I>(
@@ -418,19 +454,6 @@ fn field_contributions_with_weights(
     fields
 }
 
-fn apply_static_quality_priors<I>(index: &I, ranking: &mut [Score])
-where
-    I: RankedIndexReader + Sync,
-{
-    for score in ranking {
-        if let Some(doc_id) = index.doc_id(&score.doc_path)
-            && let Some(metadata) = index.document(doc_id)
-        {
-            score.score += metadata.quality_signals.prior_score();
-        }
-    }
-}
-
 fn static_quality_explanation<I>(index: &I, doc_id: DocId) -> Vec<StaticQualityContribution>
 where
     I: RankedIndexReader + Sync,
@@ -548,6 +571,29 @@ mod tests {
     use rust_stemmers::{Algorithm, Stemmer};
 
     use super::{BM25FHyperParams, BM25HyperParams, ProximityConfig, RankingAlgo};
+
+    quickcheck::quickcheck! {
+        fn selection_matches_full_sort(raw: Vec<u8>, cutoff: u8) -> bool {
+            use super::RankingAlgorithm;
+
+            let rows: Vec<_> = raw.into_iter().enumerate().rev()
+                .map(|(id, freq)| (format!("f{id}.rs"), [("key", u32::from(freq % 7) + 1), ("filler", 2)]))
+                .collect();
+            let input: Vec<_> = rows.iter().map(|(path,terms)| (path.as_str(), terms.as_slice())).collect();
+            let index = InvertedIndex::from_documents(&input);
+            let query = AnalyzedQuery::from_frequencies("key", HashMap::from([(Term("key".to_owned()), 1)]));
+            let ranker = RankingAlgo::BM25(BM25HyperParams::default());
+            let mut reference = ranker.score(&index, &query).0;
+            for row in &mut reference {
+                let id = index.doc_id(&row.doc_path).unwrap();
+                row.score += index.document(id).unwrap().quality_signals.prior_score();
+            }
+            reference.sort_by(|a,b| b.score.total_cmp(&a.score).then_with(|| a.doc_path.cmp(&b.doc_path)));
+            let k = usize::from(cutoff) % (rows.len() + 2);
+            reference.truncate(k);
+            ranker.rank(&index, &query, k).map(|s| s.0).unwrap_or_default() == reference
+        }
+    }
 
     struct OwnedPostingsReader {
         postings: HashMap<Term, OwnedPostingList>,

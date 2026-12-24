@@ -1,5 +1,6 @@
 //! Ranking algorithms and score explanations.
 
+mod accumulator;
 pub mod bm25;
 pub mod bm25f;
 pub mod cosine_similarity;
@@ -10,6 +11,7 @@ pub mod query_likelihood;
 pub mod scorer;
 pub mod tf_idf;
 
+pub use accumulator::ScoreAccumulator;
 pub use bm25::{BM25, BM25HyperParams};
 pub use bm25f::{BM25F, BM25FHyperParams};
 pub use cosine_similarity::CosineSimilarity;

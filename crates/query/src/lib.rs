@@ -1,6 +1,6 @@
 //! Query analysis and expansion.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use repo_reaper_tokenizer::{AnalyzerProfile, Config, n_gram_transform};
 use repo_reaper_types::{AnalyzerField, FileType, Term};
@@ -9,7 +9,7 @@ use repo_reaper_types::{AnalyzerField, FileType, Term};
 pub struct AnalyzedQuery {
     original_text: String,
     intent: QueryIntent,
-    terms: HashMap<Term, QueryTerm>,
+    terms: BTreeMap<Term, QueryTerm>,
     phrases: Vec<QueryPhrase>,
 }
 

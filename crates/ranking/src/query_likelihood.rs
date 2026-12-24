@@ -2,7 +2,7 @@ use repo_reaper_index::{PostingList, RankedIndexReader};
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_types::{DocId, Term};
 
-use crate::{Score, Scored};
+use crate::{Scored, scorer::Candidate};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueryLikelihoodParams {
@@ -38,6 +38,19 @@ impl QueryLikelihood {
     where
         I: RankedIndexReader,
     {
+        Scored(
+            self.candidates(index, query)
+                .into_iter()
+                .map(Candidate::into_score)
+                .collect(),
+        )
+    }
+
+    pub(crate) fn candidates<'a>(
+        &self,
+        index: &'a impl RankedIndexReader,
+        query: &AnalyzedQuery,
+    ) -> Vec<Candidate<'a>> {
         let terms: Vec<_> = query
             .terms()
             .map(|(term, info)| {
@@ -48,7 +61,7 @@ impl QueryLikelihood {
                 )
             })
             .collect();
-        let scores = index
+        index
             .documents()
             .into_iter()
             .map(|metadata| {
@@ -63,13 +76,9 @@ impl QueryLikelihood {
                         weight * self.smooth(tf, length, *background).ln()
                     })
                     .sum();
-                Score {
-                    doc_path: metadata.path.clone(),
-                    score,
-                }
+                Candidate { metadata, score }
             })
-            .collect();
-        Scored(scores)
+            .collect()
     }
 
     pub fn smoothed_term_probability(
