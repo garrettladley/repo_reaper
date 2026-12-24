@@ -28,7 +28,10 @@ pub use neighbors::previous_at_least;
 mod ordered;
 mod packed;
 mod quote;
-pub use packed::{REGION_GAP, field_words, inline_field, next_region, valid_positions};
+pub use packed::{
+    REGION_GAP, extend_header, field_words, header_parts, inline_field, next_region, short_header,
+    valid_positions,
+};
 pub use quote::closing_quote;
 mod segment;
 mod signature;

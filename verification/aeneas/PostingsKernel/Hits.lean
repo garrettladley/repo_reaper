@@ -41,4 +41,38 @@ theorem inline_fields {α : Type} (base : ℕ) (xs : List ℕ) (pos : 0 < base)
   dsimp only
   rw [tag, values]
 
+/-- A header contains the field and extent, followed by a logical count.
+    Its payload is the first position followed by the remaining gaps. -/
+structure Run (Meta Word : Type) where
+  info : Meta
+  payload : List Word
+
+variable {Meta Word Acc : Type}
+
+def visit (header : List Word → Option (Meta × ℕ × List Word))
+    (step : Acc → Meta → ℕ → Acc) : ℕ → Acc → List Word → Option Acc
+  | 0, acc, ws => if ws.isEmpty then some acc else none
+  | k + 1, acc, ws => do
+    let (m, n, rest) ← header ws
+    if n ≤ rest.length then
+      visit header step k (step acc m n) (rest.drop n)
+    else none
+
+/-- When each header describes the exact following payload, a summary
+    fold may skip it entirely. The accumulator and folding function are
+    arbitrary, so this preserves order even for non-associative scoring. -/
+theorem visit_summary (rows : List (Run Meta Word)) (write : Run Meta Word → List Word)
+    (header : List Word → Option (Meta × ℕ × List Word))
+    (exact : ∀ r ∈ rows, ∀ tail, header (write r ++ tail) =
+      some (r.info, r.payload.length, r.payload ++ tail))
+    (step : Acc → Meta → ℕ → Acc) (initial : Acc) :
+    visit header step rows.length initial (rows.flatMap write) =
+      some (rows.foldl (fun acc r => step acc r.info r.payload.length) initial) := by
+  induction rows generalizing initial with
+  | nil => rfl
+  | cons r rs ih =>
+    have first := exact r (by simp) (rs.flatMap write)
+    have tail := ih (fun r' mem => exact r' (by simp [mem]))
+    simp [List.flatMap_cons, visit, first, tail]
+
 end Retrieval.Hits

@@ -145,6 +145,9 @@ mutant triple-closed-by-two closing_quote 's[i + 2] == quote' 's[i + 1] == quote
 mutant miscount-slots hit_width '3 => Some(HitWidth(8))' '3 => Some(HitWidth(13))' hits
 mutant overwrite-field prepend_hit '(u64::from(last) << 4)' '(u64::from(last) << 3)' hits
 mutant decode-shift pop_hit 'word >> (4 + w)' 'word >> (3 + w)' hits
+mutant extend-saturated-counter extend_header 'key / 16 >= 255' 'key / 16 > 255' packed
+mutant omit-first-position short_header '16 * (gaps + 1)' '16 * gaps' packed
+mutant swapped-header header_parts 'key % 16, key / 4096' 'key / 4096, key % 16' packed
 mutant strip-one-field-word field_words 'Some(4 + gaps as usize)' 'Some(3 + gaps as usize)' packed
 mutant allow-zero-field-gap valid_positions 'gap == 0 || gap > last - current' 'gap > last - current' packed
 mutant decoder-drops-final-gap positions 'while i < self.gaps.len()' 'while i + 1 < self.gaps.len()' window

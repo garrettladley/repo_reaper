@@ -61,6 +61,54 @@ pub fn inline_field(field: u32, last: u32) -> Option<u32> {
     Some(last * 16 + field)
 }
 
+/// The low four bits always name the field. Zero occurrences are
+/// reserved to distinguish an uncompressed header.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures
+        out.is_some() <==> (field < 16 && last < 1048576 && gaps < 255),
+        out matches Some(key) ==> (key >= 16 && key % 16 == field &&
+            (key / 16) % 256 == gaps + 1 && key / 4096 == last),
+))]
+pub fn short_header(field: u32, last: u32, gaps: u32) -> Option<u32> {
+    if field >= 16 || last >= 1048576 || gaps >= 255 {
+        return None;
+    }
+    Some(field + 16 * (gaps + 1) + 4096 * last)
+}
+
+#[inline]
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures
+        out.is_some() <==> (key / 16) % 256 != 0,
+        out matches Some(parts) ==> (parts.0 == key % 16 &&
+            parts.1 == key / 4096 && parts.2 + 1 == (key / 16) % 256),
+))]
+pub fn header_parts(key: u32) -> Option<(u32, u32, u32)> {
+    let n = (key / 16) % 256;
+    if n == 0 {
+        return None;
+    }
+    Some((key % 16, key / 4096, n - 1))
+}
+
+/// Grow a pending key (the extent has not been filled in yet).
+/// At 255 occurrences, spill before recording another delta.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures
+        out.is_some() <==> 1 <= key / 16 < 255,
+        out matches Some(next) ==> (
+            next % 16 == key % 16 && next / 16 == key / 16 + 1 && next < 4096
+        ),
+))]
+pub fn extend_header(key: u32) -> Option<u32> {
+    if key / 16 == 0 || key / 16 >= 255 {
+        return None;
+    }
+    Some(key + 16)
+}
+
 /// Four header words followed by exactly `gaps` deltas. Never add an
 /// untrusted count to an offset before validating the remaining space.
 #[inline]
@@ -137,5 +185,28 @@ mod tests {
         assert_eq!(field_words(7, 3), Some(7));
         assert!(!valid_positions(u32::MAX, &[1], u32::MAX));
         assert!(valid_positions(0, &[u32::MAX], u32::MAX));
+    }
+
+    #[test]
+    fn pending_headers_cover_every_field_and_count() {
+        for field in 0..16 {
+            let mut pending = field + 16;
+            for gaps in 0..255 {
+                assert_eq!(short_header(field, 0, gaps), Some(pending));
+                for limit in [0, 1, 1048575] {
+                    let key = short_header(field, limit, gaps).unwrap();
+                    assert_eq!(header_parts(key), Some((field, limit, gaps)));
+                }
+                if gaps == 254 {
+                    assert!(extend_header(pending).is_none());
+                } else {
+                    pending = extend_header(pending).unwrap();
+                }
+            }
+            assert!(header_parts(field).is_none());
+            assert!(short_header(field, 1048576, 0).is_none());
+            assert!(short_header(field, 0, 255).is_none());
+        }
+        assert!(short_header(16, 0, 0).is_none());
     }
 }

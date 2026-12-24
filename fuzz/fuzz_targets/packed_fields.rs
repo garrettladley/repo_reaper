@@ -12,6 +12,11 @@ fn check(input: &[u8]) {
     let bytes = postcard::to_stdvec(&row).unwrap();
     assert_eq!(postcard::from_bytes::<TermDocument>(&bytes).unwrap(), row);
     let fields = row.matched_fields().collect::<Vec<_>>();
+    let summaries = row.matched_fields().fold(Vec::new(), |mut rows, summary| {
+        rows.push(summary);
+        rows
+    });
+    assert_eq!(fields, summaries);
     assert_eq!(row.is_fielded(), !fields.is_empty());
     assert_eq!(
         row.in_file_name(),
