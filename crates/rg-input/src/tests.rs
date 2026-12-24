@@ -104,6 +104,65 @@ fn outside_sibling_and_symlink_are_out_of_scope() {
     }
 }
 
+#[test]
+fn reopened_files_stay_under_the_original_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("src");
+    fs::create_dir_all(dir.join(".git")).unwrap();
+    fs::create_dir(dir.join("sub")).unwrap();
+    for name in ["../outside", ".git/config", "two", "one"] {
+        fs::write(dir.join(name), "data").unwrap();
+    }
+    let root = Scope::new(&dir).unwrap();
+    let single = Scope::new(&dir.join("one")).unwrap();
+    for bad in ["../outside", "sub/../two", ".git/config", "sub"] {
+        assert!(root.read(Path::new(bad)).is_err(), "{bad}");
+    }
+    assert!(root.read(&tmp.path().join("outside")).is_err());
+    assert!(single.read(Path::new("two")).is_err());
+    assert_eq!(single.read(Path::new("one")).unwrap(), "data");
+    assert_eq!(root.read(Path::new("two")).unwrap(), "data");
+    assert!(single.relative(&single.root().join("child")).is_err());
+}
+
+#[test]
+fn resolved_names_include_hard_links_and_unicode() {
+    let tmp = tempfile::tempdir().unwrap();
+    let primary = tmp.path().join("動作-é");
+    let alias = tmp.path().join("other");
+    fs::write(&primary, "abc").unwrap();
+    fs::hard_link(&primary, &alias).unwrap();
+    let scope = Scope::new(tmp.path()).unwrap();
+    for raw in [&primary, &alias, &primary] {
+        let canonical = raw.canonicalize().unwrap();
+        let name = scope.relative(&canonical).unwrap();
+        assert_eq!(scope.read(&name).unwrap(), "abc");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn resolved_aliases_work_and_replaced_ancestors_are_rejected() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("src");
+    let dir = root.join("dir");
+    let other = tmp.path().join("other");
+    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir(&other).unwrap();
+    fs::write(dir.join("name"), "inside").unwrap();
+    fs::write(other.join("name"), "outside").unwrap();
+    let link = root.join("alias");
+    symlink(&dir, &link).unwrap();
+    let scope = Scope::new(&root).unwrap();
+    let canonical = link.join("name").canonicalize().unwrap();
+    let rel = scope.relative(&canonical).unwrap();
+    assert_eq!(scope.read(&rel).unwrap(), "inside");
+    fs::rename(&dir, root.join("old")).unwrap();
+    symlink(&other, &dir).unwrap();
+    assert!(scope.read(&rel).is_err());
+}
+
 quickcheck::quickcheck! {
     fn only_connected_matched_lines_are_retained(events:Vec<(u8,u8,bool)>) -> bool {
         let mut input = Vec::new();

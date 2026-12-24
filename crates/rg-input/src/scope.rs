@@ -30,8 +30,16 @@ impl Scope {
     }
 
     pub fn relative(&self, canonical: &Path) -> Result<PathBuf> {
+        self.checked_relative(canonical).map(Path::to_owned)
+    }
+
+    fn checked_relative<'a>(&self, canonical: &'a Path) -> Result<&'a Path> {
         ensure!(
-            canonical.starts_with(&self.root),
+            if self.single {
+                canonical == self.root
+            } else {
+                canonical.starts_with(&self.root)
+            },
             "path is outside search scope"
         );
         let relative = canonical.strip_prefix(self.prefix())?;
@@ -41,19 +49,49 @@ impl Scope {
                 .all(|part| matches!(part, Component::Normal(s) if s != ".git")),
             "invalid source path"
         );
-        Ok(relative.to_owned())
+        Ok(relative)
     }
 
     pub fn read(&self, relative: &Path) -> Result<String> {
         let path = self.prefix().join(relative);
+        self.read_path(&path, relative)
+            .with_context(|| format!("cannot read {}", relative.display()))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn read_path(&self, path: &Path, relative: &Path) -> Result<String> {
+        use std::{
+            fs::OpenOptions,
+            os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+        };
+
+        // Inputs have already been canonicalized. Reject a replaced ancestor
+        // at open, then compare the descriptor path before reading any bytes.
+        ensure!(
+            self.checked_relative(path)? == relative,
+            "invalid source path"
+        );
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(path)?;
+        let actual = rustix::fs::getpath(&file)?;
+        ensure!(
+            Path::new(std::ffi::OsStr::from_bytes(actual.as_bytes())) == path,
+            "source path changed during search"
+        );
+        Ok(repo_reaper_fs_walk::read_regular_source(file)?)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn read_path(&self, path: &Path, relative: &Path) -> Result<String> {
         let canonical = path
             .canonicalize()
             .with_context(|| format!("cannot resolve {}", relative.display()))?;
         ensure!(
-            self.relative(&canonical)? == relative && canonical.is_file(),
+            self.checked_relative(&canonical)? == relative && canonical.is_file(),
             "source path changed during search"
         );
-        repo_reaper_fs_walk::read_source(&canonical)
-            .with_context(|| format!("cannot read {}", relative.display()))
+        Ok(repo_reaper_fs_walk::read_source(&canonical)?)
     }
 }

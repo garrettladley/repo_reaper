@@ -13,6 +13,18 @@ pub fn read_source(path: &Path) -> io::Result<String> {
     read_text(file, estimate)
 }
 
+/// Read the same handle the caller validated, without reopening its path.
+pub fn read_regular_source(file: File) -> io::Result<String> {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a regular file",
+        ));
+    }
+    read_text(file, metadata.len().min(WINDOW as u64) as usize)
+}
+
 const PROBE: usize = 8192;
 const WINDOW: usize = 1 << 20;
 

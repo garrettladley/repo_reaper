@@ -5,7 +5,7 @@ mod source;
 use std::path::{Path, PathBuf};
 
 use ignore::WalkBuilder;
-pub use source::read_source;
+pub use source::{read_regular_source, read_source};
 
 pub fn filesystem_files(root: &Path, respect_gitignore: bool) -> Vec<Result<PathBuf, WalkError>> {
     files_excluding(root, respect_gitignore, None)

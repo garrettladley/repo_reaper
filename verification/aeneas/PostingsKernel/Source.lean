@@ -48,3 +48,42 @@ theorem probe (valid definiteError : Bytes → Bool)
     next => rfl
 
 end Retrieval.Source
+
+namespace Retrieval.Paths
+
+variable {Part : Type}
+
+/-- Paths are sequences of OS-normalized components. The descriptor path,
+    type check and prohibition on following symlinks are OS assumptions. -/
+def permitted (normal : Part → Prop) (root : List Part) (single : Option Part)
+    (requested actual : List Part) : Prop :=
+  actual.take root.length = root ∧
+  actual.drop root.length = requested ∧
+  (∀ part ∈ actual.drop root.length, normal part) ∧
+  (∀ leaf, single = some leaf → actual = root ++ [leaf])
+
+/-- Preflight the relative name, then check the complete path of the
+    opened file. This authorizes exactly the same names as first checking
+    the observed prefix and then comparing the stripped components. -/
+theorem opened_path (normal : Part → Prop) (root : List Part) (single : Option Part)
+    (requested actual : List Part) :
+    permitted normal root single requested actual ↔
+      (∀ part ∈ requested, normal part) ∧
+      (∀ leaf, single = some leaf → requested = [leaf]) ∧
+      actual = root ++ requested := by
+  constructor
+  · rintro ⟨head, tail, ok, file⟩
+    have eq : actual = root ++ requested := by
+      have h := List.take_append_drop root.length actual
+      rw [head, tail] at h
+      exact h.symm
+    rw [tail] at ok
+    refine ⟨ok, ?_, eq⟩
+    intro leaf fixed
+    have h := file leaf fixed
+    rw [eq] at h
+    exact List.append_cancel_left h
+  · rintro ⟨ok, file, rfl⟩
+    simpa [permitted] using And.intro ok file
+
+end Retrieval.Paths
