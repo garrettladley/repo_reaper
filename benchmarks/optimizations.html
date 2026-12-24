@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>repo_reaper · Search performance against main</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --ink: var(--foreground, CanvasText);
+      --quiet: var(--muted-foreground, color-mix(in srgb, var(--ink) 70%, transparent));
+      --copy: color-mix(in srgb, var(--quiet) 65%, var(--ink));
+      --line: var(--border, color-mix(in srgb, var(--ink) 18%, transparent));
+      --old: color-mix(in srgb, var(--ink) 46%, transparent);
+      --new: var(--chart-2, light-dark(teal, mediumturquoise));
+      --tint: color-mix(in srgb, var(--new) 9%, transparent);
+      --soft: color-mix(in srgb, var(--ink) 6%, transparent);
+      --mono: var(--font-mono, ui-monospace, monospace);
+      --round: var(--radius, 10px);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 14px/1.48 var(--font-sans, system-ui, sans-serif);
+      font-variant-numeric: tabular-nums;
+      color: var(--ink);
+    }
+    main { max-width: 920px; margin: auto; }
+    h2, h3, p, figure, ol, ul { margin: 0; }
+    button, summary { color: inherit; font: inherit; cursor: pointer; }
+    button:focus-visible, summary:focus-visible { outline: 2px solid var(--ring, Highlight); outline-offset: 3px; }
+    code, .legend { font: 12px/1.5 var(--mono); }
+    .legend { display: flex; gap: 8px 18px; align-items: center; flex-wrap: wrap; }
+    .legend span { display: inline-flex; align-items: center; gap: 7px; }
+    .legend span::before { content: ""; width: 14px; height: 7px; border-radius: 2px; background: var(--series); }
+    .baseline { --series: var(--old); }
+    .candidate { --series: var(--new); }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px 0;
+      margin: 18px 0 10px;
+    }
+    .metric { min-width: 0; padding-inline: clamp(11px, 2.5vw, 24px); }
+    .metric:first-child { padding-left: 0; }
+    .metric:last-child { padding-right: 0; }
+    .metric + .metric { border-left: 1px solid var(--line); }
+    .metric h3 { font-size: 13px; font-weight: 550; color: var(--quiet); }
+    .change { margin: 2px 0 10px; font-size: clamp(24px, 4.1vw, 34px); font-weight: 640; line-height: 1.24; letter-spacing: -.04em; }
+    .change small { font-size: 0.54em; font-weight: 500; letter-spacing: -.01em; }
+    .plot { display: grid; grid-template-columns: 1fr auto; gap: 6px 9px; align-items: center; }
+    .track { height: 8px; border-radius: 2px; background: var(--soft); }
+    .bar { display: block; height: 100%; width: var(--width, 0); border-radius: inherit; background: var(--series); }
+    .value { font-size: 12px; line-height: 1.3; text-align: right; white-space: nowrap; }
+    .value.baseline, .scope, .details { color: var(--quiet); }
+    .value.candidate { font-weight: 600; }
+    .scope { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px 12px; font-size: 12px; }
+    details { font-size: 13px; margin-top: 8px; }
+    summary { width: fit-content; font-weight: 550; }
+    summary::marker { color: var(--quiet); }
+    .details { margin: 8px 0 6px; }
+    .details p + p { margin-top: 6px; }
+    table { border-collapse: collapse; font-size: 12px; margin-top: 10px; text-align: right; width: min(100%, 420px); }
+    th, td { padding: 4px 0; border-bottom: 1px solid var(--line); }
+    th { font-weight: 550; }
+    th:first-child { text-align: left; }
+    .flow { border-top: 1px solid var(--line); margin: 19px 0 0; padding-top: 16px; }
+    .heading { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+    h2 { font-size: 17px; letter-spacing: -.022em; font-weight: 630; }
+    .hint { color: var(--quiet); font-size: 12px; }
+    ol { padding: 0; list-style: none; display: grid; grid-template-columns: repeat(4, 1fr); gap: clamp(14px, 4.3vw, 36px); margin-top: 12px; }
+    li { position: relative; min-width: 0; }
+    li + li::before {
+      content: "";
+      position: absolute;
+      right: calc(100% + clamp(3px, .75vw, 6px));
+      top: 32px;
+      width: clamp(8px, 2.8vw, 24px);
+      height: 10px;
+      background: var(--old);
+      clip-path: polygon(0 42%, 68% 42%, 68% 0, 100% 50%, 68% 100%, 68% 58%, 0 58%);
+    }
+    .step { width: 100%; padding: 0; font-size: 13px; font-weight: 550; line-height: 1.28; border: 0; background: transparent; text-wrap: balance; }
+    .step svg {
+      display: block;
+      width: 100%;
+      height: 74px;
+      margin-bottom: 7px;
+      color: var(--quiet);
+      border: 1px solid var(--line);
+      border-radius: var(--round);
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.7;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .hot { color: var(--new); }
+    .step:hover svg { background: var(--soft); }
+    .step[aria-pressed="true"] svg { color: var(--ink); background: var(--tint); border-color: var(--new); }
+    .step[aria-pressed="true"] { font-weight: 700; }
+    .lesson { margin: 15px 0 16px; padding-left: 13px; border-left: 3px solid var(--new); }
+    .lesson strong { display: block; font-size: 14px; font-weight: 620; margin-bottom: 2px; }
+    .lesson p { font-size: 13px; color: var(--copy); }
+    .checks { display: flex; gap: 9px; align-items: flex-start; padding-top: 12px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--copy); }
+    .checks svg { flex: none; margin-top: 1px; }
+    .checks strong { color: var(--ink); font-weight: 600; }
+    @media (max-width: 565px) {
+      .legend { gap: 4px 14px; font-size: 11px; }
+      .metrics { grid-template-columns: minmax(0, 1fr); gap: 0; margin: 8px 0; }
+      .metric, .metric + .metric { padding: 10px 0; border: 0; display: grid; grid-template-columns: minmax(110px, 38%) 1fr; column-gap: 12px; align-items: center; }
+      .metric + .metric { border-top: 1px solid var(--line); }
+      .metric h3 { font-size: 12px; }
+      .change { grid-column: 1; font-size: clamp(20px, 6.6vw, 26px); margin: 0; }
+      .plot { grid-column: 2; grid-row: 1 / 3; }
+      .scope { display: grid; }
+      h2 { font-size: 16px; }
+      .step { font-size: 12px; }
+      .step svg { height: 54px; }
+      li + li::before { top: 22px; }
+    }
+    @media (max-width: 310px) {
+      .metric, .metric + .metric { display: block; }
+      .plot { margin-top: 6px; }
+      ol { grid-template-columns: 1fr 1fr; }
+      li:nth-child(3)::before { display: none; }
+    }
+    @media print {
+      .lesson[hidden], details > .details { display: block; }
+      summary, .hint { display: none; }
+      * { print-color-adjust: exact; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <figure aria-label="repo_reaper against local main">
+    <figcaption class="legend">
+      <span class="baseline">main</span>
+      <span class="candidate">perf-hillclimb</span>
+    </figcaption>
+    <div class="metrics" id="metrics"></div>
+    <div class="scope">
+      <span id="performance"></span>
+      <span id="retrieval"></span>
+    </div>
+    <details>
+      <summary>Measurement details</summary>
+      <div class="details">
+        <p id="builds"></p>
+        <p id="timing-note"></p>
+        <p id="retrieval-note"></p>
+        <p>Recall is the share of files changed by a fix that appear in the first ten results, averaged across issues. The reference patch supplies labels after search. Useful unchanged files get no credit.</p>
+        <table hidden id="other-scores">
+          <thead><tr><th scope="col">Issue search</th><th scope="col">main</th><th scope="col">branch</th><th scope="col">Change</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </details>
+  </figure>
+
+  <section class="flow" aria-label="Ranked search">
+    <div class="heading">
+      <h2>From query to source</h2>
+      <span class="hint">Select a step to explore</span>
+    </div>
+    <ol>
+      <li>
+        <button class="step" type="button" aria-pressed="true" aria-controls="filter">
+          <svg viewBox="0 0 104 66" aria-hidden="true">
+            <path d="M21 13h26m-26 10h15m-15 10h33m-33 10h22m-22 10h33" opacity=".45"/>
+            <path class="hot" d="M21 23h15m-15 20h22" stroke-width="3"/>
+            <path d="M51 12h34L73 29v24l-9-5V29Z"/>
+            <path class="hot" d="M61 19h14m-10 5h6m-3 7v8" stroke-width="2.5"/>
+          </svg>
+          Filter early
+        </button>
+      </li>
+      <li>
+        <button class="step" type="button" aria-pressed="false" aria-controls="pack">
+          <svg viewBox="0 0 104 66" aria-hidden="true">
+            <g stroke-width="1.5">
+              <rect x="13" y="11" width="20" height="15" rx="3"/>
+              <rect x="42" y="11" width="20" height="15" rx="3"/>
+              <rect x="71" y="11" width="20" height="15" rx="3"/>
+            </g>
+            <path d="M23 30l11 7m18-7v7m29-7-11 7" opacity=".5"/>
+            <rect class="hot" x="29" y="41" width="46" height="14" rx="3"/>
+            <path class="hot" d="M44 41v14m16-14v14M18 19h10m19 0h10m19 0h10M35 48h4m11 0h4m11 0h4" stroke-width="2"/>
+          </svg>
+          Pack positions
+        </button>
+      </li>
+      <li>
+        <button class="step" type="button" aria-pressed="false" aria-controls="rank">
+          <svg viewBox="0 0 104 66" aria-hidden="true">
+            <g stroke-width="6">
+              <path class="hot" d="M22 16h50"/>
+              <path d="M22 28h38m-38 12h22m-22 12h12" opacity=".5"/>
+            </g>
+            <path class="hot" d="M80 16l3 3 6-7" stroke-width="2.5"/>
+            <path d="M19 35h68" stroke-dasharray="1 5" opacity=".65"/>
+          </svg>
+          Rank files
+        </button>
+      </li>
+      <li>
+        <button class="step" type="button" aria-pressed="false" aria-controls="show">
+          <svg viewBox="0 0 104 66" aria-hidden="true">
+            <rect x="23" y="9" width="58" height="48" rx="4"/>
+            <path d="M32 17h24m-18 7h29M38 45h22m-28 6h11" opacity=".5"/>
+            <rect class="hot" x="18" y="28" width="68" height="12" rx="2" fill="var(--tint)"/>
+            <path class="hot" d="M38 34h9m5 0h19" stroke-width="3"/>
+          </svg>
+          Show context
+        </button>
+      </li>
+    </ol>
+    <div aria-live="polite">
+      <div class="lesson" id="filter">
+        <strong>Keep only the terms a query can use.</strong>
+        <p>Workers scan files in small parallel batches. When the query is known, the default ranker keeps positions for its terms while still counting the whole file for scoring. A saved index can supply just those term lists.</p>
+      </div>
+      <div class="lesson" id="pack" hidden>
+        <strong>Store the first position and the gaps that follow.</strong>
+        <p>Hits at positions <code>8, 11, 17</code> become <code>8, +3, +6</code>. Small gaps fit side by side in one word. Common single hits fit directly in the index entry, saving a separate allocation.</p>
+      </div>
+      <div class="lesson" id="rank" hidden>
+        <strong>Use the clues in the issue.</strong>
+        <p>The ranker weighs rare code names, paths from stack traces and how close the issue title’s words appear in a file. It selects the top files before reading excerpts.</p>
+      </div>
+      <div class="lesson" id="show" hidden>
+        <strong>Show where the evidence comes together.</strong>
+        <p>A moving window scores distinct query terms so a repeated word cannot dominate. A wider excerpt keeps surrounding lines visible. File-only output skips these source reads altogether.</p>
+      </div>
+    </div>
+  </section>
+  <div class="checks">
+    <svg class="hot" width="17" height="18" viewBox="0 0 18 19" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true">
+      <path d="M9 1 16 4v5c0 4-4 7-7 9-3-2-7-5-7-9V4Z M5 9l3 3 5-6" stroke-linejoin="round"/>
+    </svg>
+    <p><strong>Correctness checks.</strong> Unit tests, generated cases and fuzzing exercise the search engine. Verus and Lean prove selected operations such as position packing and merging sorted lists. Retrieval quality is measured on real issues.</p>
+  </div>
+</main>
+<script>
+  // Use the same pre-fix trees on both sides. Scores are fractions in [0, 1].
+  const study = {
+    main: { ref: "cbff210", ms: 5114.42175, mib: 1351.25, recall: 0.62321668, map: 0.32314835, f1: 0.13508013 },
+    branch: { ref: "d8b2047", ms: 221.804792, mib: 19.0, recall: 0.87538726, map: 0.70039443, f1: 0.19347592 },
+    runs: 9, issueCount: 83, repoCount: 19, split: "Development",
+    timingNote: "Medians from alternating release builds on Apple silicon with three Rayon workers. Each fresh process searched for “order status job” in the same seeded, mixed-language tree. The OS file cache was warm. Neither build used a saved index. Both use their default rankers. Output on main lists scores and paths. The branch also prints excerpts. Peak RSS measures resident memory per process.",
+    retrievalNote: "Full issue text on pre-fix repositories from SWE-bench Verified and Multilingual. This custom development split was used for tuning."
+  };
+
+  const byId = id => document.getElementById(id);
+  const number = (n, digits = 1) => n.toLocaleString("en-US", {
+    minimumFractionDigits: digits, maximumFractionDigits: digits
+  });
+  const points = (a, b) => (b > a ? "+" : "") + number((b - a) * 100);
+  const metrics = [
+    { key: "ms", title: "Time per search", value: n => number(n) + " ms",
+      change: (a, b) => a >= b ? [number(a / b) + "×", "speedup"] : [number(b / a) + "×", "slower"] },
+    { key: "mib", title: "Peak RSS", value: n => number(n) + " MiB",
+      change: (a, b) => [number(100 * Math.abs(1 - b / a)) + "%", b <= a ? "less" : "more"] },
+    { key: "recall", title: "Issue recall@10", value: n => number(n * 100) + "%",
+      change: (a, b) => [points(a, b), "pts"] }
+  ];
+  function element(tag, css, value) {
+    const node = document.createElement(tag);
+    node.className = css;
+    if (value !== undefined) node.textContent = value;
+    return node;
+  }
+  for (const { key, title, value, change } of metrics) {
+    const a = study.main[key], b = study.branch[key];
+    const ready = [a, b].every(n => Number.isFinite(n) && (key === "recall" || n > 0));
+    const [delta, suffix] = !ready ? ["—", "pending"] : a === b ? ["No change", ""] : change(a, b);
+    const card = element("section", "metric");
+    const headline = element("p", "change", delta);
+    headline.append(" ", element("small", "", suffix));
+    const plot = element("div", "plot");
+    const max = key === "recall" ? 1 : Math.max(a, b);
+    for (const [name, style, n] of [["main", "baseline", a], ["branch", "candidate", b]]) {
+      const track = element("span", "track " + style);
+      const bar = element("i", "bar");
+      if (ready) bar.style.setProperty("--width", 100 * n / max + "%");
+      track.append(bar);
+      const label = element("span", "value " + style, Number.isFinite(n) ? value(n) : "—");
+      label.setAttribute("aria-label", name + " " + label.textContent);
+      plot.append(track, label);
+    }
+    card.append(element("h3", "", title), headline, plot);
+    byId("metrics").append(card);
+  }
+  const join = parts => parts.filter(Boolean).join(" · ");
+  byId("performance").textContent = join(["XL", "16,384 files", study.runs && study.runs + " paired runs"]);
+  byId("retrieval").textContent = join([study.split, study.issueCount && study.issueCount + " issues",
+    study.repoCount && study.repoCount + " repos"]);
+  byId("builds").textContent = join(["main " + study.main.ref, "gml/perf-hillclimb" + (study.branch.ref ? " " + study.branch.ref : "")]);
+  byId("timing-note").textContent = study.timingNote;
+  byId("retrieval-note").textContent = study.retrievalNote;
+  for (const [name, key] of [["MAP@10", "map"], ["F1@10", "f1"]]) {
+    const a = study.main[key], b = study.branch[key];
+    if (![a, b].every(Number.isFinite)) continue;
+    const table = byId("other-scores");
+    table.hidden = false;
+    const row = table.tBodies[0].insertRow();
+    const th = element("th", "", name);
+    th.scope = "row";
+    row.append(th);
+    for (const n of [a, b]) row.insertCell().textContent = number(n * 100, 2) + "%";
+    row.insertCell().textContent = points(a, b) + " pts";
+  }
+  const steps = document.querySelectorAll(".step");
+  for (const button of steps) {
+    button.addEventListener("click", () => {
+      for (const step of steps) {
+        step.setAttribute("aria-pressed", step === button);
+        byId(step.getAttribute("aria-controls")).hidden = step !== button;
+      }
+    });
+  }
+</script>
+</body>
+</html>
