@@ -1,5 +1,6 @@
 use std::{
     fs::{self, File},
+    io::{BufWriter, Write},
     path::Path,
     process::Command as ProcessCommand,
 };
@@ -215,13 +216,16 @@ pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Re
     .evaluate_report(&inverted_index, args.top_n);
 
     if let Some(path) = &args.export_features {
+        let file = File::create(path)
+            .with_context(|| format!("failed to create feature export at {}", path.display()))?;
         write_feature_export(
-            path,
+            file,
             &inverted_index,
             &args.ranking_algorithm,
             &evaluation_data,
             args.top_n,
-        )?;
+        )
+        .with_context(|| format!("failed to write feature export at {}", path.display()))?;
     }
 
     if let Some(baseline_path) = &args.eval_compare {
@@ -390,24 +394,22 @@ fn read_evaluation_baseline(path: &Path) -> Result<EvaluationReport> {
 }
 
 fn write_feature_export(
-    path: &Path,
+    writer: impl Write,
     inverted_index: &InvertedIndex,
     ranking_algorithm: &RankingAlgo,
     evaluation_data: &EvaluationData,
     top_n: usize,
 ) -> Result<()> {
-    let file = File::create(path)
-        .with_context(|| format!("failed to create feature export at {}", path.display()))?;
-    let mut sink = JsonlFeatureSink::new(file);
+    let mut output = BufWriter::new(writer);
+    let mut sink = JsonlFeatureSink::new(&mut output);
     export_evaluation_features_to_sink(
         &mut sink,
         inverted_index,
         ranking_algorithm,
         evaluation_data,
         top_n,
-    )
-    .context("failed to write feature export")?;
-    Ok(())
+    )?;
+    output.flush().context("failed to flush feature export")
 }
 
 fn compare_evaluation_reports(
@@ -676,6 +678,36 @@ fn ensure_command_succeeded(command: &str, output: std::process::Output) -> Resu
 #[cfg(test)]
 mod tests {
     use super::prepare_git_eval_workdir;
+
+    #[test]
+    fn feature_export_reports_delayed_write_errors() {
+        use std::io::{self, Write};
+
+        use super::{EvaluationCorpus, EvaluationData, InvertedIndex, RankingAlgo};
+
+        struct FlushFails;
+
+        impl Write for FlushFails {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::Error::other("delayed failure"))
+            }
+        }
+
+        let data = EvaluationData {
+            corpus: EvaluationCorpus::Tree {
+                root: Default::default(),
+            },
+            examples: Vec::new(),
+        };
+        let index = InvertedIndex::from_parts(Default::default(), Default::default());
+        let error = super::write_feature_export(FlushFails, &index, &RankingAlgo::Code, &data, 10)
+            .unwrap_err();
+        assert_eq!(error.root_cause().to_string(), "delayed failure");
+    }
 
     #[test]
     fn prepare_git_eval_workdir_allows_missing_directory() {

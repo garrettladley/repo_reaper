@@ -1629,3 +1629,25 @@ theorem short_stream (word a b c : List UInt8) (left : 0 < a.length)
     by_cases empty : c = [] <;> simp_all [keep] <;> split <;> rfl
 
 end Retrieval.Component
+
+namespace Retrieval.Export
+
+/-- A buffered writer can flush at any fragment boundary, including
+    within a record. Model only successful writes. An error must be
+    reported by the Rust caller, including at the final flush. -/
+def send {Byte : Type} (state : List Byte × List Byte) (piece : List Byte × Bool) :
+    List Byte × List Byte :=
+  if piece.2 then (state.1 ++ state.2 ++ piece.1, [])
+  else (state.1, state.2 ++ piece.1)
+
+theorem flush {Byte : Type} (parts : List (List Byte × Bool))
+    (written pending : List Byte) :
+    let final := parts.foldl send (written, pending)
+    final.1 ++ final.2 = written ++ pending ++ parts.flatMap Prod.fst := by
+  induction parts generalizing written pending with
+  | nil => simp
+  | cons p ps ih =>
+    rcases p with ⟨bytes, ready⟩
+    cases ready <;> simp [send, ih, List.append_assoc]
+
+end Retrieval.Export

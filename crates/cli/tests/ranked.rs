@@ -397,6 +397,70 @@ fn statuses_distinguish_misses_from_invalid_arguments() {
 }
 
 #[test]
+fn feature_export_preserves_query_and_pair_order_across_buffer_boundaries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let src = root.join("src");
+    fs::create_dir(&src).unwrap();
+    for file in ["one.rs", "two.rs"] {
+        fs::write(src.join(file), "fn retryQueue() {}").unwrap();
+    }
+    let examples = (0..11)
+        .map(|i| {
+            let query = if i == 4 {
+                format!("retryQueue\n{}", "検索 ".repeat(2000))
+            } else {
+                "retryQueue".to_owned()
+            };
+            serde_json::json!({
+                "query":query, "query_shape":"identifier", "narrative":"",
+                "results":[
+                    {"path":"one.rs", "content":"", "relevant":true, "rank":1},
+                    {"path":"two.rs", "content":"", "relevant":true, "rank":2}
+                ]
+            })
+        })
+        .collect::<Vec<_>>();
+    let data = serde_json::json!({"local_root":src, "examples":examples});
+    fs::write(root.join("eval.json"), data.to_string()).unwrap();
+    let mut args = vec![
+        "--evaluate",
+        "--eval-data",
+        "eval.json",
+        "--eval-format",
+        "json",
+    ];
+    let plain = search(root, &args);
+    assert!(plain.status.success(), "{plain:?}");
+    args.extend(["--export-features", "features.jsonl"]);
+    let exported = search(root, &args);
+    assert!(exported.status.success(), "{exported:?}");
+    assert_eq!(plain.stdout, exported.stdout);
+    let bytes = fs::read_to_string(root.join("features.jsonl")).unwrap();
+    assert!(bytes.ends_with('\n'));
+    let rows: Vec<Value> = bytes
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows.len(), examples.len() * 3);
+    for (i, triple) in rows.as_chunks::<3>().0.iter().enumerate() {
+        assert!(
+            triple
+                .iter()
+                .all(|r| r["query_id"] == format!("q{}", i + 1))
+        );
+        for (j, hit) in triple[..2].iter().enumerate() {
+            assert_eq!(hit["kind"], "feature");
+            assert_eq!(hit["query"], examples[i]["query"]);
+            assert_eq!(hit["rank"], j + 1);
+        }
+        assert_eq!(triple[2]["kind"], "pairwise_preference");
+        assert_eq!(triple[2]["preferred_doc"], "one.rs");
+        assert_eq!(triple[2]["dispreferred_doc"], "two.rs");
+    }
+}
+
+#[test]
 fn eval_passages_agree_with_search_and_omit_source() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
