@@ -98,3 +98,61 @@ theorem selected_prefix {α : Type} [LinearOrder α]
   simp
 
 end Retrieval
+
+namespace Retrieval
+
+/-- The field contribution over the rationals. Frequency is nonnegative,
+    the document normalization is positive, and all weights are nonnegative. -/
+def contribution (scale frequency norm : ℚ) :=
+  scale * (13/5 * frequency / (frequency + norm))
+
+theorem bounded_contribution (s f n : ℚ) (hs : 0 ≤ s) (hf : 0 ≤ f) (hn : 0 < n) :
+    0 ≤ contribution s f n ∧ contribution s f n ≤ s * (13 / 5) := by
+  unfold contribution
+  constructor
+  · exact mul_nonneg hs (div_nonneg (mul_nonneg (by norm_num) hf) (add_nonneg hf hn.le))
+  · apply mul_le_mul_of_nonneg_left _ hs
+    rw [div_le_iff₀ (by positivity : 0 < f + n)]
+    rw [mul_add]
+    exact le_add_of_nonneg_right (by positivity)
+
+theorem increasing_frequency (s f g n : ℚ) (hs : 0 ≤ s) (hf : 0 ≤ f) (hfg : f ≤ g)
+    (hn : 0 < n) : contribution s f n ≤ contribution s g n := by
+  have hg : 0 ≤ g := hf.trans hfg
+  unfold contribution
+  apply mul_le_mul_of_nonneg_left _ hs
+  rw [div_le_div_iff₀ (by positivity : 0 < f + n) (by positivity : 0 < g + n)]
+  have h := mul_le_mul_of_nonneg_right hfg hn.le
+  calc
+    _ = 13 / 5 * (f * g + f * n) := by ring
+    _ ≤ 13 / 5 * (f * g + g * n) :=
+      mul_le_mul_of_nonneg_left (add_le_add_right h _) (by norm_num)
+    _ = _ := by ring
+
+theorem sum_explanations (scale : ℚ) (terms : List ℚ) :
+    (terms.map (scale * ·)).sum = scale * terms.sum := by
+  induction terms with
+  | nil => simp
+  | cons term tail ih => simp [ih, mul_add]
+
+end Retrieval
+
+namespace Retrieval
+
+/-- Broad queries mix the raw field sum with a saturating contribution. The
+    exact expression is monotone and is applied equally to all explanations. -/
+def blended (x : ℚ) := (1/5 + (4/5) * (13/5) / (8/5 + x)) * x
+
+theorem blend_eq (x : ℚ) : blended x = x / 5 + contribution (4 / 5) x (8 / 5) := by
+  unfold blended contribution
+  rw [add_comm (8 / 5 : ℚ) x]
+  simp only [div_eq_mul_inv]
+  ring
+
+theorem blend_monotone (x y : ℚ) (hx : 0 ≤ x) (h : x ≤ y) :
+    blended x ≤ blended y := by
+  rw [blend_eq, blend_eq]
+  exact add_le_add (div_le_div_of_nonneg_right h (by norm_num))
+    (increasing_frequency _ _ _ _ (by norm_num) hx h (by norm_num))
+
+end Retrieval

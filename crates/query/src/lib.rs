@@ -262,7 +262,7 @@ pub fn classify_query_intent(query: &str) -> QueryIntent {
     if looks_config_like(trimmed, &lower) {
         return QueryIntent::Config;
     }
-    if looks_path_like(trimmed, &lower) {
+    if looks_path_like(trimmed) {
         return QueryIntent::Path;
     }
     if looks_error_like(trimmed, &lower) {
@@ -275,16 +275,15 @@ pub fn classify_query_intent(query: &str) -> QueryIntent {
     QueryIntent::NaturalLanguage
 }
 
-fn looks_path_like(query: &str, lower: &str) -> bool {
-    query.contains('/')
-        || query.contains('\\')
-        || lower.starts_with("./")
-        || lower.starts_with("../")
-        || lower.ends_with(".rs")
-        || lower.ends_with(".toml")
-        || lower.ends_with(".json")
-        || lower.ends_with(".yaml")
-        || lower.ends_with(".yml")
+fn looks_path_like(query: &str) -> bool {
+    query.contains(['/', '\\'])
+        || (!query.contains(char::is_whitespace)
+            && query.rsplit_once('.').is_some_and(|(stem, ext)| {
+                !stem.is_empty()
+                    && (1..=16).contains(&ext.len())
+                    && ext.as_bytes()[0].is_ascii_alphabetic()
+                    && ext.bytes().all(|c| c.is_ascii_alphanumeric())
+            }))
 }
 
 fn looks_identifier_like(query: &str) -> bool {
@@ -417,6 +416,10 @@ mod tests {
 
     #[test]
     fn classifies_query_intents() {
+        for path in ["lexer.c", "file.EXT99", "Widget.swift", "data.sql"] {
+            assert_eq!(classify_query_intent(path), QueryIntent::Path);
+        }
+        assert_ne!(classify_query_intent("release 3.12"), QueryIntent::Path);
         assert_eq!(
             classify_query_intent("src/ranking/bm25.rs"),
             QueryIntent::Path

@@ -15,6 +15,7 @@ pub struct ScoreWithExplanation {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScoreExplanation {
     pub final_score: f64,
+    pub positional_bonus: f64,
     pub query_intent: QueryIntent,
     pub terms: Vec<TermExplanation>,
     pub static_quality: Vec<StaticQualityContribution>,

@@ -41,6 +41,7 @@ impl std::fmt::Display for Score {
 
 #[derive(Debug, Clone)]
 pub enum RankingAlgo {
+    Code,
     CosineSimilarity,
     BM25(BM25HyperParams),
     BM25F(BM25FHyperParams),
@@ -137,6 +138,19 @@ impl RankingAlgo {
         query: &AnalyzedQuery,
     ) -> Vec<Candidate<'a>> {
         match self {
+            Self::Code => {
+                let mut scores = crate::code::candidates(index, query);
+                if let Some(config) = crate::code::phrase_config(query) {
+                    let prepared = crate::proximity::prepare(index, query, &config);
+                    let mut scratch = crate::proximity::Scratch::default();
+                    for row in &mut scores {
+                        row.score += prepared
+                            .bonus(row.metadata.id, &config, &mut scratch)
+                            .min(4.0);
+                    }
+                }
+                scores
+            }
             Self::CosineSimilarity => {
                 score_with(CosineSimilarity::prepare(index, query), index, query)
             }
@@ -219,13 +233,14 @@ impl RankingAlgo {
         I: RankedIndexReader + Sync,
     {
         let ranked = self.rank(index, query, top_n)?;
+        let code = matches!(self, Self::Code).then(|| crate::code::Plan::new(index, query));
         let results = ranked
             .0
             .into_iter()
             .filter_map(|score| {
                 let doc_id = index.doc_id(&score.doc_path)?;
                 Some(ScoreWithExplanation {
-                    explanation: self.explain_doc(index, query, doc_id, score.score),
+                    explanation: self.explain_doc(index, query, doc_id, score.score, code.as_ref()),
                     score,
                 })
             })
@@ -258,11 +273,13 @@ impl RankingAlgo {
         query: &AnalyzedQuery,
         doc_id: DocId,
         final_score: f64,
+        code: Option<&crate::code::Plan<'_>>,
     ) -> ScoreExplanation
     where
         I: RankedIndexReader + Sync,
     {
         let terms = match self {
+            Self::Code => crate::code::explain(index, code.expect("code query plan"), doc_id),
             RankingAlgo::BM25(hyper_params) => explain_bm25(index, query, doc_id, hyper_params),
             RankingAlgo::BM25F(hyper_params) => explain_bm25f(index, query, doc_id, hyper_params),
             RankingAlgo::BM25Proximity(hyper_params, _) => {
@@ -273,8 +290,18 @@ impl RankingAlgo {
             | RankingAlgo::TFIDF => explain_matched_terms(index, query, doc_id),
         };
 
+        let positional_bonus = match self {
+            Self::Code => crate::code::phrase_config(query).map_or(0.0, |config| {
+                crate::proximity::positional_bonus(index, query, doc_id, &config).min(4.0)
+            }),
+            Self::BM25Proximity(_, config) => {
+                crate::proximity::positional_bonus(index, query, doc_id, config)
+            }
+            _ => 0.0,
+        };
         ScoreExplanation {
             final_score,
+            positional_bonus,
             query_intent: query.intent(),
             terms,
             static_quality: static_quality_explanation(index, doc_id),
@@ -282,7 +309,10 @@ impl RankingAlgo {
     }
 
     pub fn needs_fielded_index(&self) -> bool {
-        matches!(self, Self::BM25F(_) | Self::BM25Proximity(_, _))
+        matches!(
+            self,
+            Self::Code | Self::BM25F(_) | Self::BM25Proximity(_, _)
+        )
     }
 }
 
@@ -537,6 +567,7 @@ impl FromStr for RankingAlgo {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
+            "code" => Ok(Self::Code),
             "cosim" => Ok(RankingAlgo::CosineSimilarity),
             "bm25" => Ok(RankingAlgo::BM25(BM25HyperParams::default())),
             "bm25f" => Ok(RankingAlgo::BM25F(BM25FHyperParams::code_search_defaults())),
@@ -596,6 +627,101 @@ mod tests {
             reference.truncate(k);
             ranker.rank(&index, &query, k).map(|s| s.0).unwrap_or_default() == reference
         }
+    }
+
+    #[test]
+    fn code_search_explains_the_actual_score_and_honors_weights() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["src/parser.unseen", "tests/parser.unseen", "docs/parser.md"] {
+            write_temp_file(dir.path(), name, "class parseRequest { parseRequest() }");
+        }
+        let config = test_config();
+        let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
+        let ranker = RankingAlgo::Code;
+        let query = AnalyzedQuery::new_code_search("parseRequest", &config);
+        let result = ranker.rank_with_explanations(&index, &query, 5).unwrap();
+        assert_eq!(
+            result.results[0].score.doc_path,
+            Path::new("src/parser.unseen")
+        );
+        for row in result.results {
+            let ex = row.explanation;
+            let mut total: f64 = ex.static_quality.iter().map(|e| e.contribution).sum();
+            for term in ex.terms {
+                let sum: f64 = term.matched_fields.iter().map(|f| f.contribution).sum();
+                assert!((term.contribution - sum).abs() < 1e-9);
+                total += term.contribution;
+            }
+            assert!((row.score.score - total).abs() < 1e-9);
+        }
+        let weighted = |weight| {
+            let query = AnalyzedQuery::from_weights(
+                "parseRequest",
+                HashMap::from([(Term("parserequest".to_owned()), weight)]),
+            );
+            ranker
+                .rank_with_explanations(&index, &query, 1)
+                .unwrap()
+                .results[0]
+                .explanation
+                .terms[0]
+                .contribution
+        };
+        assert!((weighted(0.25) * 4.0 - weighted(1.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn code_search_rewards_the_requested_role_and_adjacent_words() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in [
+            ("a.dsl", "open store here close"),
+            ("b.dsl", "open close store here"),
+            ("tests/sample.dsl", "open store here close"),
+        ] {
+            write_temp_file(dir.path(), name, text);
+        }
+        let config = test_config();
+        let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
+        let search = |text| {
+            RankingAlgo::Code
+                .rank_with_explanations(&index, &AnalyzedQuery::new_code_search(text, &config), 3)
+                .unwrap()
+        };
+        let phrase = search("\"open close\"");
+        assert_eq!(phrase.results[0].score.doc_path, Path::new("b.dsl"));
+        assert_eq!(phrase.results[0].explanation.positional_bonus, 2.0);
+        assert_eq!(phrase.results[1].explanation.positional_bonus, 0.0);
+        let tests = search("tests store");
+        assert_eq!(
+            tests.results[0].score.doc_path,
+            Path::new("tests/sample.dsl")
+        );
+    }
+
+    #[test]
+    fn code_term_budget_keeps_salient_terms_and_deterministic_ties() {
+        let terms = (0..220).map(|i| format!("term_{i}")).collect::<Vec<_>>();
+        let fields: Vec<_> = terms.iter().map(|term| (term.as_str(), 1)).collect();
+        let index = InvertedIndex::from_documents(&[("path.xyz", &fields)]);
+        let query = AnalyzedQuery::from_frequencies(
+            format!("{}\n{}", terms.last().unwrap(), terms.join(" ")),
+            terms.iter().map(|word| (Term(word.clone()), 1)).collect(),
+        );
+        let run = || {
+            RankingAlgo::Code
+                .rank_with_explanations(&index, &query, 1)
+                .unwrap()
+        };
+        let first = run();
+        assert_eq!(first, run());
+        let evidence = &first.results[0].explanation.terms;
+        assert_eq!(evidence.len(), 128);
+        assert!(
+            evidence
+                .iter()
+                .any(|row| row.term == *terms.last().unwrap())
+        );
+        assert!(evidence.windows(2).all(|pair| pair[0].term < pair[1].term));
     }
 
     struct OwnedPostingsReader {

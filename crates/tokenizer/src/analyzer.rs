@@ -15,16 +15,20 @@ pub struct AnalyzerProfile {
 
 impl AnalyzerProfile {
     pub fn for_path(path: &Path) -> Self {
-        Self::for_file_type(FileType::detect(path))
+        Self::for_document(path, FileType::detect(path))
+    }
+
+    pub fn for_document(path: &Path, file_type: FileType) -> Self {
+        let content = if file_type.is_prose(path) {
+            FieldAnalyzer::Prose
+        } else {
+            FieldAnalyzer::Code
+        };
+        Self { file_type, content }
     }
 
     pub fn for_file_type(file_type: FileType) -> Self {
-        let content = if is_code(file_type) {
-            FieldAnalyzer::Code
-        } else {
-            FieldAnalyzer::Prose
-        };
-        Self { file_type, content }
+        Self::for_document(Path::new(""), file_type)
     }
 
     pub fn code_search() -> Self {
@@ -187,18 +191,6 @@ struct TokenBuffer {
     ranges: Vec<Range<usize>>,
 }
 
-fn is_code(file_type: FileType) -> bool {
-    matches!(
-        file_type,
-        FileType::Rust
-            | FileType::Python
-            | FileType::JavaScript
-            | FileType::TypeScript
-            | FileType::Go
-            | FileType::Shell
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use std::{collections::HashSet, path::Path};
@@ -209,6 +201,35 @@ mod tests {
 
     use super::AnalyzerProfile;
     use crate::Config;
+
+    #[test]
+    fn unknown_language_extensions_keep_exact_terms() {
+        use std::path::Path;
+        let config = test_config();
+        for name in [
+            "main.RS",
+            "index.unseen",
+            "file.swift",
+            "file.sql",
+            "app.C",
+            "config.json",
+        ] {
+            let p = AnalyzerProfile::for_path(Path::new(name));
+            assert_eq!(
+                p.analyze(AnalyzerField::Content, "the running parser", &config),
+                ["the", "running", "parser"],
+                "{name}"
+            );
+        }
+        for name in ["notes.TXT", "README", "notes.rst", "doc.MD"] {
+            let p = AnalyzerProfile::for_path(Path::new(name));
+            assert_eq!(
+                p.analyze(AnalyzerField::Content, "the running parser", &config),
+                ["run", "parser"],
+                "{name}"
+            );
+        }
+    }
 
     quickcheck::quickcheck! {
         fn streaming_matches_materialized_code_tokens(raw: Vec<u8>) -> bool {

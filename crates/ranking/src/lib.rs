@@ -3,6 +3,7 @@
 mod accumulator;
 pub mod bm25;
 pub mod bm25f;
+mod code;
 pub mod cosine_similarity;
 pub mod explanation;
 pub mod feedback;

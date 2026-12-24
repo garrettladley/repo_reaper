@@ -27,8 +27,8 @@ struct Args {
     /// n-grams
     #[clap(short, long, default_value = "1")]
     n_grams: usize,
-    /// Ranking algorithm
-    #[clap(short, long, default_value = "bm25-proximity")]
+    /// Ranker (code, bm25-proximity, bm25f, bm25, cosim, ql, ql-jm, tfidf)
+    #[clap(short, long, default_value = "code")]
     ranking_algorithm: RankingAlgo,
     /// Number of results to return
     #[clap(short, long, default_value = "10")]

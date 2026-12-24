@@ -17,6 +17,22 @@
 An information retrieval system that uses natural language queries to return relevant files from a repository.
 
 
+## Ranking
+
+The default `code` ranker combines filename, path, identifier, symbol, comment
+and content matches. An explicit path or a request for tests or documentation
+changes how it weights those files. In a multi-line issue the first nonempty
+line carries more weight. It keeps at most 128 matching terms by weighted
+inverse document frequency and uses a stable path tie-breaker. Quoted phrases
+in single-line searches get a bounded proximity bonus.
+
+`rr -r bm25-proximity` selects the earlier ranker. Use `--help` for the other
+algorithms. Files with unfamiliar extensions retain exact terms and identifier
+components without requiring a parser. Recognized prose is stemmed.
+
+See [the benchmark protocol](benchmarks/README.md) for reproducing issue
+localization, procedural workloads, latency and peak memory measurements.
+
 ## Correctness
 
 An index lookup must never drop a file the regex matches. That is checked at

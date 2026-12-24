@@ -6,4 +6,4 @@ pub mod quality;
 pub use document_registry::{
     DocumentCatalog, DocumentMetadata, DocumentMetadataUpdate, DocumentRegistry, FieldSpan,
 };
-pub use quality::StaticQualitySignals;
+pub use quality::{DocumentRole, StaticQualitySignals};

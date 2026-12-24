@@ -17,7 +17,7 @@ pub(crate) struct Fields {
 
 impl Fields {
     pub fn analyze(path: &Path, content: &str, file_type: FileType, config: &Config) -> Self {
-        let profile = AnalyzerProfile::for_file_type(file_type);
+        let profile = AnalyzerProfile::for_document(path, file_type);
         let mut features = extract_features(path, content, file_type);
         features.retain(|feature| !feature.text.trim().is_empty());
         let spans = features

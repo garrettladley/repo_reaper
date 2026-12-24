@@ -55,7 +55,7 @@ fn scale(c: &mut Criterion) {
             ("absent", "qzxnonexistent"),
         ] {
             let query = AnalyzedQuery::new_code_search(text, &config);
-            for algo in ["bm25-proximity", "bm25f"] {
+            for algo in ["bm25-proximity", "bm25f", "code"] {
                 let ranker = algo.parse::<RankingAlgo>().unwrap();
                 rank.bench_function(format!("{algo}/{kind}"), |b| {
                     b.iter(|| ranker.rank(black_box(&index), black_box(&query), 10))
