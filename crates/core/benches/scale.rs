@@ -74,12 +74,14 @@ fn scale(c: &mut Criterion) {
         });
         let selected = ["order", "status", "job"].into_iter().collect();
         let corpus = FileSystemIndexCorpus::new(&root, Some(&root));
-        for (label, mode) in [
-            ("ranked", IndexMode::Ranked),
-            ("projected", IndexMode::Projected(&selected)),
+        for (label, mode, terms) in [
+            ("ranked", IndexMode::Ranked, None),
+            ("projected", IndexMode::Ranked, Some(&selected)),
+            ("lexical", IndexMode::Lexical, None),
+            ("lexical_projected", IndexMode::Lexical, Some(&selected)),
         ] {
             build.bench_function(label, |b| {
-                b.iter(|| InvertedIndex::with_mode(&corpus, black_box(&config), mode))
+                b.iter(|| InvertedIndex::with_terms(&corpus, black_box(&config), mode, terms))
             });
         }
         build.finish();

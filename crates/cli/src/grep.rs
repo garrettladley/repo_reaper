@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::Result;
-use repo_reaper_index::{IndexMode, InvertedIndex};
+use repo_reaper_index::InvertedIndex;
 use repo_reaper_passages::{Passage, PassageQuery};
 use repo_reaper_rg_input::{Block, Matches, Scope};
 use repo_reaper_tokenizer::{Config, FieldAnalyzer};
@@ -41,10 +41,8 @@ pub(crate) fn augment(
     index.add_regions(
         matches,
         config,
-        selected.map_or(
-            IndexMode::for_ranking(args.ranking_algorithm.needs_fielded_index()),
-            IndexMode::Projected,
-        ),
+        args.ranking_algorithm.index_mode(),
+        selected,
     );
     Ok(())
 }

@@ -32,7 +32,7 @@ pub(crate) struct LiveSearchOptions {
 impl LiveSearchOptions {
     pub(crate) fn layout(&self, algo: &RankingAlgo) -> Layout {
         Layout {
-            fielded: algo.needs_fielded_index(),
+            mode: algo.index_mode(),
             respect_gitignore: self.respect_gitignore,
         }
     }

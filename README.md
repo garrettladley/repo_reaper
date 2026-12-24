@@ -67,8 +67,16 @@ to reproduction details in the body. Each stage keeps at most 128 matching terms
 inverse document frequency and uses a stable path tie-breaker. Quoted phrases
 in single-line searches get a bounded proximity bonus.
 
-`rr -r bm25-proximity` selects the earlier ranker. Use `--help` for the other
-algorithms. Files with unfamiliar extensions retain exact terms and identifier
+The default ranker uses lexical hints for declarations, imports, comments
+and strings across file types. Hints can miss unusual syntax or misclassify
+text. Every source token is still indexed independently of those hints.
+`rr -r bm25-proximity` and `rr -r bm25f` use syntax captures where a parser
+is available. Changing the analysis mode invalidates a cached snapshot.
+To build a smaller CLI without bundled parsers, use
+`cargo build --release -p repo-reaper-cli --bin rr --no-default-features`.
+The default code search still uses the same lexical hints. Parser-backed
+rankers then use the fallback extractor for every file.
+Files with unfamiliar extensions retain exact terms and identifier
 components without requiring a parser. Fielded ranking keeps literal code and
 prose terms. Unfielded ranking stems prose. Words can include Unicode identifier
 characters and hyphens. Matching uses lowercase spelling. Case and digit splits
@@ -167,7 +175,7 @@ For fielded searches with a known query and no feedback, the one-shot
 builder only creates postings for the analyzed terms and phrase components.
 It still processes every visible file and counts every token, preserving
 document lengths, field positions and frequency statistics used by the
-ranker. Evaluation shares a projection across its known queries. The public
-`IndexMode::Projected` produces a partial vocabulary and is unsuitable for
+ranker. Evaluation shares a projection across its known queries. Supplying
+a filter to `InvertedIndex::with_terms` produces a partial vocabulary unsuitable for
 corpus statistics, feedback, cosine norms or a persistent full index.
 An uncached batch accepts future queries and therefore keeps all terms.

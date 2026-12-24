@@ -1,7 +1,7 @@
 use std::{collections::HashSet, fs, path::Path};
 
 use repo_reaper_cache::{Layout, Status, prepare};
-use repo_reaper_index::{FileSystemIndexCorpus, InvertedIndex};
+use repo_reaper_index::{FileSystemIndexCorpus, IndexMode, InvertedIndex};
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::RankingAlgo;
 use repo_reaper_tokenizer::Config;
@@ -9,7 +9,7 @@ use repo_reaper_types::Term;
 use rust_stemmers::{Algorithm, Stemmer};
 
 const LAYOUT: Layout = Layout {
-    fielded: true,
+    mode: IndexMode::Ranked,
     respect_gitignore: true,
 };
 
@@ -193,9 +193,16 @@ fn corruption_layout_and_root_mismatch_rebuild_without_using_foreign_rows() {
     }
     fs::write(&file, b"partial").unwrap();
     assert_eq!(load(LAYOUT).status, Status::Built);
+    let lexical = Layout {
+        mode: IndexMode::Lexical,
+        ..LAYOUT
+    };
+    assert_eq!(load(lexical).status, Status::Built);
+    assert_eq!(load(lexical).status, Status::Reused);
+    assert_eq!(load(LAYOUT).status, Status::Built);
     assert_eq!(
         load(Layout {
-            fielded: false,
+            mode: IndexMode::Plain,
             ..LAYOUT
         })
         .status,

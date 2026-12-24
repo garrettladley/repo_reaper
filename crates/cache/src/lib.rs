@@ -37,7 +37,7 @@ pub enum CacheError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Layout {
-    pub fielded: bool,
+    pub mode: IndexMode,
     pub respect_gitignore: bool,
 }
 
@@ -119,16 +119,11 @@ impl Tracker {
                 changed: delta.changed.len(),
                 removed: delta.removed.len(),
             };
-            index.replace_batch(
-                &delta.removed,
-                delta.changed,
-                config,
-                IndexMode::for_ranking(self.key.layout.fielded),
-            );
+            index.replace_batch(&delta.removed, delta.changed, config, self.key.layout.mode);
             self.previous = delta.current;
             status
         } else {
-            (*index, self.previous) = build(&self.corpus, config, self.key.layout.fielded);
+            (*index, self.previous) = build(&self.corpus, config, self.key.layout.mode);
             Status::Built
         };
         self.persist(index)?;
@@ -251,13 +246,13 @@ impl Pending {
 fn build(
     corpus: &FileSystemIndexCorpus,
     config: &Config,
-    fielded: bool,
+    mode: IndexMode,
 ) -> (InvertedIndex, Fingerprints) {
     let recording = RecordingCorpus {
         source: corpus,
         fingerprints: RefCell::default(),
     };
-    let result = InvertedIndex::with_mode(&recording, config, IndexMode::for_ranking(fielded));
+    let result = InvertedIndex::with_mode(&recording, config, mode);
     (result.index, recording.fingerprints.into_inner())
 }
 
@@ -297,7 +292,8 @@ pub fn prepare(
         root,
         layout,
         tokenizer: config_hash(config),
-        syntax: repo_reaper_index::HAS_SYNTAX_PARSER,
+        syntax: matches!(layout.mode, IndexMode::Fielded | IndexMode::Ranked)
+            && repo_reaper_index::HAS_SYNTAX_PARSER,
     };
     if !reindex
         && let Some(dir) = &directory
@@ -319,12 +315,7 @@ pub fn prepare(
                     changed: delta.changed.len(),
                     removed: delta.removed.len(),
                 };
-                index.replace_batch(
-                    &delta.removed,
-                    delta.changed,
-                    config,
-                    IndexMode::for_ranking(layout.fielded),
-                );
+                index.replace_batch(&delta.removed, delta.changed, config, layout.mode);
                 tracker.persist(&index)?;
                 status
             };
@@ -338,7 +329,7 @@ pub fn prepare(
             });
         }
     }
-    let (index, previous) = build(&corpus, config, layout.fielded);
+    let (index, previous) = build(&corpus, config, layout.mode);
     let tracker = Tracker {
         corpus,
         previous,

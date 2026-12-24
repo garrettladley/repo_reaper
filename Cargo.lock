@@ -1073,6 +1073,8 @@ dependencies = [
 name = "repo-reaper-code-intelligence"
 version = "0.1.0"
 dependencies = [
+ "repo-reaper-search-kernel",
+ "repo-reaper-tokenizer",
  "repo-reaper-types",
  "serde",
  "thiserror",

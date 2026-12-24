@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use super::{CacheError, Fingerprints, Key};
 
 const NAME: &str = "ranked.rr";
-const MAGIC: &[u8; 8] = b"RRIDX003";
+const MAGIC: &[u8; 8] = b"RRIDX004";
 const FOOTER: u64 = 8 + 32;
 type Result<T> = std::result::Result<T, CacheError>;
 

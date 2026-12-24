@@ -5,7 +5,7 @@ edition = "2024"
 license = "MIT"
 
 [features]
-tracing = ["dep:tracing"]
+tracing = ["dep:tracing", "repo-reaper-tokenizer/tracing"]
 default = ["tree-sitter"]
 tree-sitter = [
     "dep:tree-sitter",
@@ -21,6 +21,8 @@ tree-sitter = [
 workspace = true
 
 [dependencies]
+repo-reaper-search-kernel.workspace = true
+repo-reaper-tokenizer.workspace = true
 tracing = { workspace = true, optional = true }
 repo-reaper-types.workspace = true
 serde.workspace = true

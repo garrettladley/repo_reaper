@@ -1,7 +1,7 @@
 use std::{path::PathBuf, str::FromStr};
 
 use repo_reaper_documents::DocumentMetadata;
-use repo_reaper_index::{PostingList, RankedIndexReader};
+use repo_reaper_index::{IndexMode, PostingList, RankedIndexReader};
 use repo_reaper_query::{AnalyzedQuery, QueryTerm};
 use repo_reaper_types::Term;
 
@@ -247,10 +247,15 @@ impl RankingAlgo {
     }
 
     pub fn needs_fielded_index(&self) -> bool {
-        matches!(
-            self,
-            Self::Code | Self::BM25F(_) | Self::BM25Proximity(_, _)
-        )
+        self.index_mode() != IndexMode::Plain
+    }
+
+    pub fn index_mode(&self) -> IndexMode {
+        match self {
+            Self::Code => IndexMode::Lexical,
+            Self::BM25F(_) | Self::BM25Proximity(_, _) => IndexMode::Ranked,
+            _ => IndexMode::Plain,
+        }
     }
 }
 

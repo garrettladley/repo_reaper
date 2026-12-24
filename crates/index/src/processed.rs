@@ -1,7 +1,7 @@
 //! Build immutable postings and metadata before assigning a document ID.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -56,8 +56,13 @@ impl ProcessedDocument {
         }
     }
 
-    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.index.document", level = "debug", skip_all, fields(bytes = document.content.len(), projected = mode.selected().is_some())))]
-    pub fn analyze(document: IndexCorpusDocument, config: &Config, mode: IndexMode<'_>) -> Self {
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.index.document", level = "debug", skip_all, fields(bytes = document.content.len(), projected = selected.is_some(), ?mode)))]
+    pub fn analyze(
+        document: IndexCorpusDocument,
+        config: &Config,
+        mode: IndexMode,
+        selected: Option<&HashSet<&str>>,
+    ) -> Self {
         if mode == IndexMode::Plain {
             return Self::plain(document, &|text| {
                 repo_reaper_tokenizer::n_gram_transform(text, config)
@@ -69,7 +74,8 @@ impl ProcessedDocument {
             &document.content,
             file_type,
             config,
-            mode.selected(),
+            mode,
+            selected,
         );
         let quality = StaticQualitySignals::analyze(
             &document.path,
@@ -83,7 +89,8 @@ impl ProcessedDocument {
         path: &Path,
         regions: &[impl AsRef<str>],
         config: &Config,
-        mode: IndexMode<'_>,
+        mode: IndexMode,
+        selected: Option<&HashSet<&str>>,
     ) -> Self {
         let bytes: usize = regions.iter().map(|region| region.as_ref().len()).sum();
         let quality = StaticQualitySignals::analyze(path, "", bytes as u64);
@@ -98,7 +105,7 @@ impl ProcessedDocument {
             }
             return Self::frequencies(path.to_owned(), quality, counts);
         }
-        let fields = Fields::fragments(path, regions, bytes, config, mode.selected());
+        let fields = Fields::fragments(path, regions, bytes, config, selected);
         Self::from_fields(
             path.to_owned(),
             quality,
@@ -113,7 +120,7 @@ impl ProcessedDocument {
         quality_signals: StaticQualitySignals,
         fields: Fields,
         file_type: FileType,
-        mode: IndexMode<'_>,
+        mode: IndexMode,
     ) -> Self {
         let features = if mode == IndexMode::Fielded {
             fields.features

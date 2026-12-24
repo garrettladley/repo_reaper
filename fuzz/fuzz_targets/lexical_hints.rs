@@ -1,0 +1,34 @@
+#![no_main]
+
+use libfuzzer_sys::fuzz_target;
+use repo_reaper_code_intelligence::Hints;
+use repo_reaper_search_kernel::closing_quote;
+use repo_reaper_types::DocumentField;
+
+fuzz_target!(|input: &[u8]| {
+    if input.len() > 8192 {
+        return;
+    }
+    let source = String::from_utf8_lossy(input);
+    let hints = Hints::scan(&source);
+    for field in DocumentField::ALL {
+        let mut previous = 0;
+        for &fragment in hints.fragments(field) {
+            let start = fragment.as_ptr().addr() - source.as_ptr().addr();
+            assert!(start >= previous);
+            previous = start + fragment.len();
+            assert_eq!(source.get(start..previous), Some(fragment));
+        }
+    }
+    for delimiter in [b'"', b'\'', b'`'] {
+        for width in [1, 3] {
+            let mut escaped = false;
+            let want = input.iter().enumerate().find_map(|(i, &byte)| {
+                let hit = !escaped && input[i..].starts_with(&[delimiter; 3][..width]);
+                escaped = !escaped && byte == b'\\';
+                hit.then_some(i)
+            });
+            assert_eq!(closing_quote(input, 0, delimiter, width == 3), want);
+        }
+    }
+});

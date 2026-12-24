@@ -13,7 +13,7 @@ use repo_reaper_evaluation::{
     features::{JsonlFeatureSink, export_evaluation_features_to_sink},
     metrics::{GroundednessResult, TestQuery, TokenEfficiencyEvaluation},
 };
-use repo_reaper_index::{FileSystemIndexCorpus, IndexMode, InvertedIndex};
+use repo_reaper_index::{FileSystemIndexCorpus, InvertedIndex};
 use repo_reaper_passages::PassageQuery;
 use repo_reaper_query::QueryExpansionConfig;
 use repo_reaper_ranking::RankingAlgo;
@@ -151,13 +151,15 @@ pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Re
             .iter()
             .map(|example| &example.query),
     );
-    let mode = terms.as_ref().map_or(
-        IndexMode::for_ranking(args.ranking_algorithm.needs_fielded_index()),
-        IndexMode::Projected,
-    );
     let corpus = FileSystemIndexCorpus::new(&index_root, Some(&index_root))
         .with_respect_gitignore(args.respect_gitignore);
-    let inverted_index = InvertedIndex::with_mode(&corpus, config, mode).index;
+    let inverted_index = InvertedIndex::with_terms(
+        &corpus,
+        config,
+        args.ranking_algorithm.index_mode(),
+        terms.as_ref(),
+    )
+    .index;
 
     let queries = evaluation_data
         .examples

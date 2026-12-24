@@ -123,6 +123,8 @@ mutant zero-gap-rejected push 'position < self.last' 'position <= self.last'
 mutant wrong-position-gap push 'position - self.last' 'position - self.first'
 mutant pack-field-overlap inline_field 'last * 16 + field' 'last * 15 + field' packed
 mutant narrow-region-gap next_region 'Some(used + REGION_GAP as usize)' 'Some(used + REGION_GAP as usize - 1)' packed
+mutant escape-consumes-one closing_quote 'i += 2;' 'i += 1;' quote
+mutant triple-closed-by-two closing_quote 's[i + 2] == quote' 's[i + 1] == quote' quote
 mutant strip-one-field-word field_words 'Some(4 + gaps as usize)' 'Some(3 + gaps as usize)' packed
 mutant allow-zero-field-gap valid_positions 'gap == 0 || gap > last - current' 'gap > last - current' packed
 mutant decoder-drops-final-gap positions 'while i < self.gaps.len()' 'while i + 1 < self.gaps.len()' window

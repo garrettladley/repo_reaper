@@ -17,32 +17,17 @@ use crate::{
     processed::ProcessedDocument,
 };
 
-/// Choose which intermediate information lives beyond tokenization.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IndexMode<'a> {
+/// How to analyze documents independently of the requested vocabulary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum IndexMode {
     /// Unfielded frequencies from the configured n-gram analyzer.
     Plain,
-    /// Field statistics and positions, without copies of syntax captures.
+    /// Language-independent hints and lexical fields, without parsing.
+    Lexical,
+    /// Parsed fields and positions, without copies of syntax captures.
     Ranked,
-    /// Keep complete field lengths and positions, but only build postings
-    /// for the supplied terms. For a fixed query without feedback or norms.
-    /// Never persist a projection as a full corpus.
-    Projected(&'a HashSet<&'a str>),
     /// Also keep the captured text and source spans for programmatic inspection.
     Fielded,
-}
-
-impl<'a> IndexMode<'a> {
-    pub(crate) fn selected(self) -> Option<&'a HashSet<&'a str>> {
-        match self {
-            Self::Projected(keys) => Some(keys),
-            _ => None,
-        }
-    }
-
-    pub fn for_ranking(fielded: bool) -> Self {
-        if fielded { Self::Ranked } else { Self::Plain }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -191,9 +176,24 @@ impl InvertedIndex<DocumentRegistry> {
     pub fn with_mode(
         corpus: &impl IndexCorpus,
         config: &Config,
-        mode: IndexMode<'_>,
+        mode: IndexMode,
     ) -> IndexBuildResult {
-        Self::build_with(corpus, |doc| ProcessedDocument::analyze(doc, config, mode))
+        Self::with_terms(corpus, config, mode, None)
+    }
+
+    /// For a known fielded vocabulary, omit unrequested postings while
+    /// preserving field lengths and absolute positions. Never use a projection
+    /// for a full snapshot, corpus statistics, feedback or cosine norms.
+    /// Plain mode always constructs the complete n-gram index.
+    pub fn with_terms(
+        corpus: &impl IndexCorpus,
+        config: &Config,
+        mode: IndexMode,
+        selected: Option<&HashSet<&str>>,
+    ) -> IndexBuildResult {
+        Self::build_with(corpus, |doc| {
+            ProcessedDocument::analyze(doc, config, mode, selected)
+        })
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.index.build", level = "info", skip_all, fields(workers = rayon::current_num_threads())))]
@@ -408,6 +408,7 @@ where
                     },
                     config,
                     IndexMode::Fielded,
+                    None,
                 );
                 Self::insert_processed_document(&mut self.documents, &mut self.postings, document);
             }
@@ -424,7 +425,7 @@ where
         removed: &[PathBuf],
         mut changed: Vec<IndexCorpusDocument>,
         config: &Config,
-        mode: IndexMode<'_>,
+        mode: IndexMode,
     ) {
         if removed.is_empty() && changed.is_empty() {
             return;
@@ -462,7 +463,7 @@ where
         }
         crate::corpus::ordered_map(
             changed.into_iter(),
-            |doc| ProcessedDocument::analyze(doc, config, mode),
+            |doc| ProcessedDocument::analyze(doc, config, mode, None),
             |processed| {
                 Self::insert_processed_document(&mut self.documents, &mut self.postings, processed)
             },
@@ -476,7 +477,8 @@ where
         &mut self,
         sources: &BTreeMap<PathBuf, Vec<impl AsRef<str> + Sync>>,
         config: &Config,
-        mode: IndexMode<'_>,
+        mode: IndexMode,
+        selected: Option<&HashSet<&str>>,
     ) {
         let missing: Vec<_> = sources
             .iter()
@@ -488,7 +490,7 @@ where
         self.document_norms.take();
         crate::corpus::ordered_map(
             missing.into_iter(),
-            |(path, regions)| ProcessedDocument::fragments(path, regions, config, mode),
+            |(path, regions)| ProcessedDocument::fragments(path, regions, config, mode, selected),
             |doc| Self::insert_processed_document(&mut self.documents, &mut self.postings, doc),
         );
     }

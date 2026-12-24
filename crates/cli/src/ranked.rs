@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::Result;
 use repo_reaper_cache::{Loaded, prepare};
-use repo_reaper_index::{FileSystemIndexCorpus, IndexMode, InvertedIndex};
+use repo_reaper_index::{FileSystemIndexCorpus, InvertedIndex};
 use repo_reaper_passages::{Passage, PassageQuery};
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::{
@@ -349,10 +349,7 @@ fn prepare_ranked_search(
     let corpus = FileSystemIndexCorpus::new(directory, Some(scope.prefix()))
         .with_respect_gitignore(layout.respect_gitignore);
     let selected = field_terms(algo, options.feedback_expansion, projection);
-    let mode = selected
-        .as_ref()
-        .map_or(IndexMode::for_ranking(layout.fielded), IndexMode::Projected);
     Ok(Loaded::uncached(
-        InvertedIndex::with_mode(&corpus, config, mode).index,
+        InvertedIndex::with_terms(&corpus, config, layout.mode, selected.as_ref()).index,
     ))
 }

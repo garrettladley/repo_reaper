@@ -1,6 +1,9 @@
-//! Tree-sitter extraction of symbols, imports, comments, and literals.
+//! Borrow lexical ranking hints or parse symbols, imports, comments and literals.
 
 use repo_reaper_types::DocumentFeature;
+
+mod lexical;
+pub use lexical::Hints;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CodeIntelligence {

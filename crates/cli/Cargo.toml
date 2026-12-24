@@ -6,6 +6,8 @@ license = "MIT"
 default-run = "repo-reaper-cli"
 
 [features]
+default = ["tree-sitter"]
+tree-sitter = ["repo-reaper-index/tree-sitter"]
 tracing = [
     "dep:tracing",
     "dep:tracing-subscriber",
@@ -30,7 +32,7 @@ tracing = { workspace = true, optional = true }
 repo-reaper-cache.workspace = true
 repo-reaper-engine.workspace = true
 repo-reaper-evaluation.workspace = true
-repo-reaper-index = { workspace = true, features = ["tree-sitter"] }
+repo-reaper-index.workspace = true
 repo-reaper-passages.workspace = true
 repo-reaper-query.workspace = true
 repo-reaper-ranking.workspace = true
