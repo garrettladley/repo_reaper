@@ -13,10 +13,7 @@ use repo_reaper_ranking::{
     RankingAlgo, Score, ScoreExplanation, feedback::expand_query_with_feedback,
 };
 use repo_reaper_rg_input::Scope;
-use repo_reaper_tokenizer::{
-    AnalyzerProfile, Config as ReaperConfig, FieldAnalyzer, n_gram_transform,
-};
-use repo_reaper_types::AnalyzerField;
+use repo_reaper_tokenizer::{Config as ReaperConfig, FieldAnalyzer, n_gram_transform};
 
 use crate::{
     Args,
@@ -34,9 +31,9 @@ struct Hit<'a> {
     scores: Option<&'a ScoreExplanation>,
 }
 
-pub(crate) fn analyzer(path: &Path, algo: &RankingAlgo) -> FieldAnalyzer {
+pub(crate) fn analyzer(algo: &RankingAlgo) -> FieldAnalyzer {
     if algo.needs_fielded_index() {
-        AnalyzerProfile::for_path(path).analyzer_for(AnalyzerField::Content)
+        FieldAnalyzer::Code
     } else {
         FieldAnalyzer::Prose
     }
@@ -96,7 +93,7 @@ pub(crate) fn run(args: &Args, config: &ReaperConfig, text: &str) -> Result<bool
         let path = &score.doc_path;
         let source;
         let excerpt = if let Some(query) = &plan {
-            let field = analyzer(path, algo);
+            let field = analyzer(algo);
             let evidence = supplied
                 .as_ref()
                 .and_then(|matches| matches.get(path))

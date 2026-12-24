@@ -410,3 +410,17 @@ theorem rebase (base len start stop : ℕ) (valid : start ≤ stop ∧ stop ≤ 
       (base + stop) - (base + start) = stop - start := by omega
 
 end Retrieval.Passage
+
+namespace Retrieval
+
+/-- If a query's normalized tokens occur contiguously in the field stream,
+    their original order and offsets survive the prefix. This assumes the
+    same normalization in both streams and whole-lexeme boundaries. -/
+theorem field_phrase {Term : Type} (before query after : List Term)
+    (i : ℕ) (bound : i < query.length) :
+    (before ++ query ++ after)[before.length + i]? = query[i]? := by
+  rw [List.getElem?_append_left (by simp [bound])]
+  rw [List.getElem?_append_right (by omega)]
+  simp
+
+end Retrieval

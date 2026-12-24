@@ -3,13 +3,6 @@ use repo_reaper_query::{AnalyzedQuery, QueryPhrase};
 use repo_reaper_search_kernel::{Cursor, minimum_span};
 use repo_reaper_types::{DocId, DocumentField};
 
-const POSITIONAL_FIELDS: [DocumentField; 4] = [
-    DocumentField::Content,
-    DocumentField::Identifier,
-    DocumentField::Comment,
-    DocumentField::StringLiteral,
-];
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProximityConfig {
     pub window: u32,
@@ -83,16 +76,15 @@ impl<P: PostingList> Prepared<P> {
         if self.terms.is_empty() || !scratch.find(&self.terms, doc_id) {
             return phrases;
         }
-        let mut proximity = 0.0;
-        for field in POSITIONAL_FIELDS {
-            if scratch.field(field)
-                && let Some(span) = minimum_span(&mut scratch.cursors)
-                && span <= config.window
-            {
-                proximity += config.proximity_boost * (f64::from(config.window - span) + 1.0)
-                    / f64::from(config.window);
-            }
-        }
+        let proximity = if scratch.content()
+            && let Some(span) = minimum_span(&mut scratch.cursors)
+            && span <= config.window
+        {
+            config.proximity_boost * (f64::from(config.window - span) + 1.0)
+                / f64::from(config.window)
+        } else {
+            0.0
+        };
         phrases + proximity
     }
 }
@@ -109,10 +101,12 @@ impl<'a> Scratch<'a> {
         true
     }
 
-    fn field(&mut self, field: DocumentField) -> bool {
+    // Only the complete token stream preserves document adjacency. Fragments
+    // can duplicate a source occurrence or join terms from distant lines.
+    fn content(&mut self) -> bool {
         self.cursors.clear();
         for &doc in &self.documents {
-            let Some(positions) = doc.field_positions(field) else {
+            let Some(positions) = doc.field_positions(DocumentField::Content) else {
                 return false;
             };
             self.cursors.push(Cursor::new(positions));
@@ -124,13 +118,11 @@ impl<'a> Scratch<'a> {
         if lists.len() < 2 || !self.find(lists, doc_id) {
             return 0;
         }
-        let mut matches = 0;
-        for field in POSITIONAL_FIELDS {
-            if self.field(field) {
-                matches += count_aligned(&mut self.cursors);
-            }
+        if self.content() {
+            count_aligned(&mut self.cursors)
+        } else {
+            0
         }
-        matches
     }
 }
 

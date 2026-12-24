@@ -130,3 +130,26 @@ fn rejects_mismatched_modes() {
         assert_eq!(run(tmp.path(), args, "").status.code(), Some(2));
     }
 }
+
+#[test]
+fn prose_and_code_keep_the_same_exact_terms_and_phrase_positions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let text = "header\nneedle in haystacks\nlast line\n";
+    let mut events = String::new();
+    for path in ["a.txt", "b.markdown", "c.src"] {
+        fs::write(root.join(path), text).unwrap();
+        events.push_str(&event("match", path, 2, "needle in haystacks\n"));
+    }
+    for query in ["needle", "\"needle in haystacks\""] {
+        for (mode, input) in [("--no-cache", ""), ("--stdin", events.as_str())] {
+            let results = hits(run(root, &[mode, "--json", "--lines", "1", query], input));
+            assert_eq!(results.len(), 3, "{mode} {query}");
+            for row in results {
+                assert_eq!(row["content"], "needle in haystacks\n");
+                assert_eq!(row["start"], 2);
+                assert_eq!(row["end"], 2);
+            }
+        }
+    }
+}

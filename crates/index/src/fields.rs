@@ -3,7 +3,7 @@
 use std::{collections::HashMap, path::Path};
 
 use repo_reaper_documents::FieldSpan;
-use repo_reaper_tokenizer::{AnalyzerProfile, Config, FieldAnalyzer};
+use repo_reaper_tokenizer::{Config, FieldAnalyzer};
 use repo_reaper_types::{DocumentFeature, DocumentField, FileType, Term};
 
 use crate::posting::TermBuilder;
@@ -17,7 +17,6 @@ pub(crate) struct Fields {
 
 impl Fields {
     pub fn analyze(path: &Path, content: &str, file_type: FileType, config: &Config) -> Self {
-        let profile = AnalyzerProfile::for_document(path, file_type);
         let mut features = extract_features(path, content, file_type);
         features.retain(|feature| !feature.text.trim().is_empty());
         let spans = features
@@ -32,6 +31,9 @@ impl Fields {
             .collect();
         let mut terms = HashMap::<Term, TermBuilder>::new();
         let mut lengths = [0; DocumentField::ALL.len()];
+        // Fielded queries use literal code tokens everywhere. Stemming even
+        // one field can hide an exact occurrence or shift phrase positions.
+        let analyzer = FieldAnalyzer::Code;
         for field in DocumentField::ALL {
             let length = &mut lengths[field as usize];
             let mut emit = |term: &str| {
@@ -44,7 +46,6 @@ impl Fields {
                 *length += 1;
             };
 
-            let analyzer = profile.analyzer_for(field.analyzer_field());
             match field {
                 DocumentField::FileName => {
                     if let Some(name) = path.file_name().and_then(|s| s.to_str()) {

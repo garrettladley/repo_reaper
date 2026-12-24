@@ -263,7 +263,7 @@ pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Re
                         .iter()
                         .map(|path| {
                             let source = scope.read(path)?;
-                            let analyzer = crate::ranked::analyzer(path, &args.ranking_algorithm);
+                            let analyzer = crate::ranked::analyzer(&args.ranking_algorithm);
                             Ok(plan
                                 .select(&source, analyzer, args.lines)
                                 .map(|p| PredictedRange {

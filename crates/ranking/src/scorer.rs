@@ -749,6 +749,26 @@ mod tests {
     }
 
     #[test]
+    fn phrase_count_uses_each_source_occurrence_once_and_skips_fragment_joins() {
+        let dir = tempfile::tempdir().unwrap();
+        write_temp_file(dir.path(), "joins.rs", "// alpha\nfn x() {}\n// beta");
+        write_temp_file(
+            dir.path(),
+            "pairs.rs",
+            "// alpha beta\nconst S: &str = \"alpha beta\";",
+        );
+        let config = test_config();
+        let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
+        let query = AnalyzedQuery::new_code_search("\"alpha beta\"", &config);
+        let count = |path: &str| {
+            let id = index.doc_id(Path::new(path)).unwrap();
+            crate::proximity::phrase_match_count(&index, id, &query.phrases()[0])
+        };
+        assert_eq!(count("joins.rs"), 0);
+        assert_eq!(count("pairs.rs"), 2);
+    }
+
+    #[test]
     fn phrase_matching_does_not_cross_documents() {
         let dir = tempfile::tempdir().unwrap();
         write_temp_file(dir.path(), "alpha.rs", "// alpha");
