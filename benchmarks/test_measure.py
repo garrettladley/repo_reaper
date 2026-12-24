@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import sys
 import tempfile
 import unittest
@@ -6,6 +7,39 @@ from unittest.mock import patch
 
 import latency
 import measure
+import measure_cache
+
+
+class CacheTest(unittest.TestCase):
+    def test_warm_snapshot_is_unchanged_and_outputs_are_identical(self):
+        def response(command):
+            if '--reindex' in command:
+                snapshot = Path(command[command.index('--index-dir') + 1]) / 'ranked.rr'
+                snapshot.parent.mkdir(exist_ok=True)
+                snapshot.write_bytes(b'content')
+            return b'[]'
+
+        with tempfile.TemporaryDirectory() as temp, \
+                patch('measure_cache.subprocess.check_output', side_effect=response), \
+                patch('measure_cache.interleave', return_value=[{}, {}]) as interleaved:
+            args = (['a', 'b'], 'root', '-x', 3, Path(temp))
+            rows = list(measure_cache.measure(*args))
+            self.assertEqual([(r['binary'], r['mode'], r['disk_bytes']) for r in rows],
+                             [('a', 'rebuild', 7), ('b', 'rebuild', 7), ('a', 'warm', 7), ('b', 'warm', 7)])
+            warm = interleaved.call_args.args[0]
+            self.assertNotEqual(warm[0][2], warm[1][2])
+            self.assertEqual(warm[0][-2:], ['--', '-x'])
+
+            def corrupt(commands, runs):
+                if '--reindex' not in commands[0]:
+                    (Path(temp) / '1' / 'ranked.rr').write_bytes(b'changed size')
+                return [{}, {}]
+            interleaved.side_effect = corrupt
+            with self.assertRaisesRegex(ValueError, 'rewrote'):
+                list(measure_cache.measure(*args))
+        with patch('measure_cache.subprocess.check_output', side_effect=[b'[]', b'[1]']):
+            with self.assertRaisesRegex(ValueError, 'ranked output'):
+                list(measure_cache.measure(['a'], 'root', 'x', 1, Path('unused')))
 
 
 class LatencyTest(unittest.TestCase):

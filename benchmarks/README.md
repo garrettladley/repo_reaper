@@ -107,6 +107,15 @@ complete reads and reads for the three terms in `order status job`.
 Both reads validate the current source files and assert snapshot reuse.
 The timed operations include teardown and exclude ranking.
 
+To compare two cache formats end to end, give each binary its own temporary
+directory. The harness requires a successful search. It compares the complete
+JSON from each warm-up against the baseline's fresh answer and rejects snapshot
+rewrites during warm lookups. It records the index size in bytes.
+
+```sh
+python3 benchmarks/measure_cache.py --runs 9 --baseline target/before/rr target/release/rr target/example/tree 'order status job'
+```
+
 For the first cached search after editing files, use a private generated
 tree. The harness sets the edited files back to their previous timestamps
 and changes the bytes without changing the length. Before timing, both
