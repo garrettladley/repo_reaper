@@ -42,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [plan_soundness, plan_structured, posting_edits, position_windows, indexed_matches, packed_fields, field_vocabulary, unicode_tokens, lexical_hints, compressed_postings, verified_rows, passage_windows, stream_matches, ranked_files]
+        target: [plan_soundness, plan_structured, posting_edits, position_windows, indexed_matches, packed_fields, field_vocabulary, unicode_tokens, lexical_hints, compressed_postings, verified_rows, passage_windows, stream_matches, ranked_files, generated_search]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly

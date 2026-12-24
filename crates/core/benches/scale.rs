@@ -16,7 +16,7 @@ use repo_reaper_core::{
     regex_search::{RegexSearchEngine, signature_admits},
     tokenizer::{FieldAnalyzer, identifier::lexemes, n_gram_transform},
 };
-use repo_reaper_workload::{SCALES, SEED, generate};
+use repo_reaper_workload::{SCALES, SEED, generate, synthetic};
 use rust_stemmers::{Algorithm, Stemmer};
 
 /// Isolate analysis and index construction from traversal, opens and
@@ -205,6 +205,29 @@ fn source(c: &mut Criterion) {
         assert_eq!(whole(), chunks());
         group.bench_function(format!("{name}/whole"), |b| b.iter(whole));
         group.bench_function(format!("{name}/chunks"), |b| b.iter(chunks));
+    }
+    group.finish();
+}
+
+fn generation(c: &mut Criterion) {
+    let seed = env::var("RR_SEED").map_or(SEED, |s| s.parse().expect("RR_SEED must be a u64"));
+    let mut group = c.benchmark_group("generation");
+    for bytes in [512, 4096, 131072] {
+        group.throughput(Throughput::Bytes(bytes as u64));
+        group.bench_function(format!("ir/{bytes}"), |b| {
+            let mut id = 0;
+            b.iter(|| {
+                id += 1;
+                synthetic::generate(seed, id, bytes)
+            });
+        });
+        group.bench_function(format!("agent/{bytes}"), |b| {
+            let mut id = 0;
+            b.iter(|| {
+                id += 1;
+                synthetic::agent_task(seed, id, bytes)
+            });
+        });
     }
     group.finish();
 }
@@ -579,6 +602,6 @@ criterion_group! {
     name = benches;
     config = Criterion::default().sample_size(15).warm_up_time(Duration::from_secs(1))
         .measurement_time(Duration::from_secs(3));
-    targets = scale, syntax, quality
+    targets = scale, syntax, quality, generation
 }
 criterion_main!(benches);

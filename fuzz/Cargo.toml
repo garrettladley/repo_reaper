@@ -28,6 +28,7 @@ repo-reaper-regex-plan = { path = "../crates/regex-plan", version = "0.1.0" }
 repo-reaper-search-kernel = { path = "../crates/search-kernel" }
 repo-reaper-rg-input = { path = "../crates/rg-input", features = ["test-support"] }
 repo-reaper-tokenizer = { path = "../crates/tokenizer" }
+repo-reaper-workload = { path = "../crates/workload" }
 rust-stemmers = "^1.2"
 
 [profile.release]
@@ -127,6 +128,13 @@ bench = false
 [[bin]]
 name = "field_vocabulary"
 path = "fuzz_targets/field_vocabulary.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "generated_search"
+path = "fuzz_targets/generated_search.rs"
 test = false
 doc = false
 bench = false

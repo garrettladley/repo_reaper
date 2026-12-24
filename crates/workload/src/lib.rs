@@ -4,6 +4,8 @@ use std::{fmt::Write, fs, io, path::Path};
 
 use serde_json::{Value, json};
 
+pub mod synthetic;
+
 pub const SEED: u64 = 0x5eed_cafe;
 pub const SCALES: [(&str, usize); 5] = [
     ("micro", 16),

@@ -136,11 +136,13 @@ verify-mutants:
 
 # Fuzz a kernel with nightly and cargo-fuzz
 [group("verify")]
-fuzz target="plan_soundness" seconds="60":
+fuzz target="plan_soundness" seconds="60" seed="0":
     #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p fuzz/corpus/{{target}} fuzz/seeds/{{target}}
     args=(-max_total_time={{seconds}})
+    if [[ "{{seed}}" != 0 ]]; then args+=(-seed={{seed}}); fi
+    if [[ "{{target}}" == generated_search ]]; then args+=(-max_len=17); fi
     if [[ "{{target}}" == plan_* ]]; then args+=(-dict=fuzz/regex.dict); fi
     cargo +nightly fuzz run {{target}} fuzz/corpus/{{target}} fuzz/seeds/{{target}} -- "${args[@]}"
 
