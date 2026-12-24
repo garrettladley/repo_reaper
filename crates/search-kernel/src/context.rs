@@ -1,102 +1,173 @@
-//! Split one context budget across ranked hits without a weight vector.
+//! Redistribute unused lines without reading ahead or retaining excerpts.
 
 #[cfg(verus_only)]
 use vstd::{arithmetic::div_mod::*, prelude::*};
 
-#[cfg(verus_only)]
-verus! {
-    pub open spec fn remaining(extra: int, hits: int, after: int) -> int {
-        (extra * (hits - after)) / (hits * (after + 1))
-    }
-
-    proof fn ordered(extra: int, hits: int, a: int, b: int)
-        requires 0 <= extra, 0 < hits, 0 <= a <= b <= hits,
-        ensures remaining(extra, hits, b) <= remaining(extra, hits, a),
-    {
-        assert(0 <= extra * (hits - b) <= extra * (hits - a)) by(nonlinear_arith)
-            requires 0 <= extra, 0 <= a <= b <= hits;
-        assert(0 < hits * (a + 1) <= hits * (b + 1)) by(nonlinear_arith)
-            requires 0 < hits, 0 <= a <= b;
-        lemma_div_is_ordered(extra * (hits-b), extra * (hits-a), hits * (a+1));
-        lemma_div_is_ordered_by_denominator(extra * (hits-b), hits * (a+1), hits * (b+1));
-    }
-}
-
-#[inline]
-#[cfg_attr(verus_only, verus_spec(left =>
-    requires hits > 0, after <= hits,
-    ensures left == remaining(extra as int, hits as int, after as int), left <= extra,
-))]
-fn left_over(extra: usize, hits: usize, after: usize) -> usize {
-    proof! {
-        assert(usize::MAX <= u64::MAX);
-        assert(extra * (hits - after) <= u128::MAX) by(nonlinear_arith)
-            requires extra <= u64::MAX, after <= hits <= u64::MAX;
-        assert(0 < hits * (after + 1) <= u128::MAX) by(nonlinear_arith)
-            requires 0 < hits <= u64::MAX, after <= u64::MAX;
-        ordered(extra as int, hits as int, 0, after as int);
-        lemma_div_by_multiple(extra as int, hits as int);
-        assert(remaining(extra as int, hits as int, 0) == extra);
-    }
-    let numerator = extra as u128 * (hits - after) as u128;
-    let denominator = hits as u128 * (after as u128 + 1);
-    (numerator / denominator) as usize
-}
-
-/// Allocate at least one line per hit when possible, then distribute the
-/// rest in proportion to 1/(r(r+1)) for one-based rank r. Differencing
-/// successive remainders keeps rounding from consuming extra lines.
-/// The input rank is zero-based. Out-of-range ranks get no excerpt.
+/// Reserve one line per hit where possible. Of the extra lines, give this
+/// hit three fifths plus its equal share of the other two fifths. Round
+/// in favor of the current hit. The last hit can use the entire balance.
 #[inline]
 #[cfg_attr(verus_only, verus_spec(lines =>
     ensures
         lines <= budget,
-        rank >= hits ==> lines == 0,
-        rank < hits && budget < hits ==> lines == (if rank < budget { 1usize } else { 0usize }),
-        rank < hits && hits <= budget ==> lines >= 1 &&
-            lines == 1 + remaining(budget - hits, hits as int, rank as int)
-                       - remaining(budget - hits, hits as int, rank + 1),
+        hits == 0 ==> lines == 0,
+        0 < hits && budget < hits ==> lines == (if budget == 0 { 0usize } else { 1usize }),
+        0 < hits <= budget ==> 1 <= lines <= 1 + budget - hits &&
+            lines == 1 + budget - hits - (2 * (budget - hits) * (hits - 1)) / (5 * hits),
+        hits == 1 ==> lines == budget,
 ))]
-pub fn context_share(budget: usize, hits: usize, rank: usize) -> usize {
-    if rank >= hits {
+fn shared_limit(budget: usize, hits: usize) -> usize {
+    if hits == 0 || budget == 0 {
         return 0;
     }
+    if hits == 1 {
+        return budget;
+    }
     if budget < hits {
-        return if rank < budget { 1 } else { 0 };
+        return 1;
     }
     let extra = budget - hits;
-    let before = left_over(extra, hits, rank);
-    let after = left_over(extra, hits, rank + 1);
-    proof! { ordered(extra as int, hits as int, rank as int, rank + 1); }
-    1 + (before - after)
+    proof! {
+        assert(usize::MAX <= u64::MAX);
+        assert(0 <= 2 * extra * (hits - 1) <= u128::MAX) by(nonlinear_arith)
+            requires 0 < hits, 0 <= extra, hits + extra <= u64::MAX;
+        assert(2 * extra * (hits - 1) <= extra * (5 * hits)) by(nonlinear_arith)
+            requires 0 < hits, 0 <= extra;
+        lemma_div_is_ordered(2 * extra * (hits - 1), extra * (5 * hits), 5 * hits);
+        lemma_div_by_multiple(extra as int, 5 * hits);
+    }
+    let deferred = 2 * extra as u128 * (hits - 1) as u128 / (5 * hits as u128);
+    1 + extra - deferred as usize
+}
+
+/// Track a fixed per-hit limit or a shared budget across a ranked answer.
+/// Call `consume` once per hit, including hits without an excerpt.
+#[derive(Debug)]
+pub struct LineBudget {
+    lines: usize,
+    hits: usize,
+    shared: bool,
+}
+
+#[cfg(verus_only)]
+verus! {
+    impl LineBudget {
+        pub closed spec fn hits(&self) -> int { self.hits as int }
+        pub closed spec fn lines(&self) -> int { self.lines as int }
+        pub closed spec fn shared(&self) -> bool { self.shared }
+    }
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+impl LineBudget {
+    #[cfg_attr(verus_only, verus_spec(out =>
+        ensures out.hits() == hits, out.shared() == total.is_some(),
+            total.is_some() ==> out.lines() == total.unwrap(),
+            total.is_none() ==> out.lines() == per_hit,
+    ))]
+    pub fn new(per_hit: usize, total: Option<usize>, hits: usize) -> Self {
+        Self {
+            lines: total.unwrap_or(per_hit),
+            hits,
+            shared: total.is_some(),
+        }
+    }
+
+    #[cfg_attr(verus_only, verus_spec(out =>
+        ensures out <= self.lines(), self.hits() == 0 ==> out == 0,
+            self.hits() > 0 && !self.shared() ==> out == self.lines(),
+            self.hits() > 0 && self.lines() > 0 ==> out > 0,
+            self.shared() && 0 < self.hits() <= self.lines() ==> out <= 1 + self.lines() - self.hits(),
+            self.shared() && self.hits() > self.lines() && self.lines() > 0 ==> out == 1,
+            self.hits() == 1 ==> out == self.lines(),
+    ))]
+    pub fn limit(&self) -> usize {
+        if self.shared {
+            shared_limit(self.lines, self.hits)
+        } else if self.hits == 0 {
+            0
+        } else {
+            self.lines
+        }
+    }
+
+    #[cfg_attr(verus_only, verus_spec(
+        ensures final(self).shared() == old(self).shared(),
+            final(self).hits() == if old(self).hits() > 0 { old(self).hits() - 1 } else { 0int },
+            !old(self).shared() ==> final(self).lines() == old(self).lines(),
+            old(self).shared() && used <= old(self).lines() ==>
+                final(self).lines() + used == old(self).lines(),
+            old(self).shared() && used > old(self).lines() ==> final(self).lines() == 0,
+    ))]
+    pub fn consume(&mut self, used: usize) {
+        self.hits = self.hits.saturating_sub(1);
+        if self.shared {
+            self.lines = self.lines.saturating_sub(used);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::context_share;
+    use super::{LineBudget, shared_limit};
+
+    #[test]
+    fn unused_lines_reach_later_hits() {
+        let mut budget = LineBudget::new(21, Some(34), 3);
+        assert_eq!(budget.limit(), 24);
+        budget.consume(1);
+        assert_eq!(budget.limit(), 26);
+        budget.consume(0);
+        assert_eq!(budget.limit(), 33);
+        budget.consume(33);
+        assert_eq!(budget.limit(), 0);
+        let mut fixed = LineBudget::new(21, None, 2);
+        fixed.consume(1);
+        assert_eq!(fixed.limit(), 21);
+        fixed.consume(0);
+        assert_eq!(fixed.limit(), 0);
+    }
 
     #[test]
     fn at_machine_boundaries() {
         let max = usize::MAX;
-        assert_eq!(context_share(max, 0, 0), 0);
-        assert_eq!(context_share(max, 1, 0), max);
-        assert_eq!(context_share(max, max, max - 1), 1);
-        assert_eq!(context_share(max, max - 1, max - 2), 1);
-        assert_eq!(context_share(max - 1, max, max - 1), 0);
-        assert_eq!(context_share(max, max, max), 0);
+        assert_eq!(shared_limit(max, 0), 0);
+        assert_eq!(shared_limit(max, 1), max);
+        assert_eq!(shared_limit(max, max), 1);
+        assert_eq!(shared_limit(max, max - 1), 2);
+        assert_eq!(shared_limit(max - 1, max), 1);
+        assert!(shared_limit(max, max / 2) <= max / 2 + 2);
     }
 
     quickcheck::quickcheck! {
-        fn exact_partition(budget: usize, count: u8) -> bool {
+        fn exact_partition(total: usize, count: u8) -> bool {
             let hits = usize::from(count);
+            let mut budget = LineBudget::new(0, Some(total), hits);
             let mut sum = 0u128;
             for rank in 0..hits {
-                let lines = context_share(budget, hits, rank);
-                if (lines > 0) != (rank < budget) { return false; }
+                let lines = budget.limit();
+                if (lines > 0) != (rank < total) { return false; }
                 sum += lines as u128;
+                budget.consume(lines);
             }
-            sum == (if hits == 0 { 0 } else { budget as u128 })
-                && context_share(budget, hits, hits) == 0
+            sum == (if hits == 0 { 0 } else { total as u128 }) && budget.limit() == 0
+        }
+
+        fn account_for_clipping(total: usize, available: Vec<usize>) -> bool {
+            let mut budget = LineBudget::new(0, Some(total), available.len());
+            let mut spent = 0u128;
+            for (i, &capacity) in available.iter().enumerate() {
+                let left = total as u128 - spent;
+                let hits = (available.len() - i) as u128;
+                let extra = left.saturating_sub(hits);
+                let grant = 1 + (extra * (3 * hits + 2)).div_ceil(5 * hits);
+                let lines = budget.limit();
+                if lines as u128 != grant.min(left) { return false; }
+                let used = capacity.min(lines);
+                spent += used as u128;
+                budget.consume(used);
+            }
+            budget.limit() == 0 && spent <= total as u128
         }
     }
 }

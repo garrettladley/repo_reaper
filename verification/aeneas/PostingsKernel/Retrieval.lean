@@ -1267,46 +1267,79 @@ end Retrieval.TermBuffer
 
 namespace Retrieval.Context
 
-/-- Remainder of the extra lines after allocating to the first i hits. -/
-def remaining (extra hits i : ℕ) : ℕ := extra * (hits - i) / (hits * (i + 1))
+/-- A hit gets its guaranteed line and all extras except the share
+    reserved for the other hits. Model only nonempty rankings. -/
+def grant (budget later : ℕ) : ℕ :=
+  if budget = 0 then 0
+  else
+    let extra := budget - (later + 1)
+    1 + (extra - 2 * extra * later / (5 * (later + 1)))
 
-theorem decreasing (extra hits i : ℕ) (pos : 0 < hits) :
-    remaining extra hits (i + 1) ≤ remaining extra hits i := by
-  unfold remaining
-  exact le_trans (Nat.div_le_div_right (Nat.mul_le_mul_left extra (by omega)))
-    (Nat.div_le_div_left (Nat.mul_le_mul_left hits (by omega)) (Nat.mul_pos pos (by omega)))
+theorem bounds (budget later : ℕ) :
+    grant budget later ≤ budget ∧
+    (0 < budget → 0 < grant budget later) ∧
+    (later < budget → grant budget later + later ≤ budget) := by
+  unfold grant
+  split
+  · omega
+  · dsimp
+    generalize 2 * (budget - (later + 1)) * later / (5 * (later + 1)) = reserve
+    omega
 
-/-- The per-rank policy, including queries with more hits than available lines. -/
-def share (budget hits i : ℕ) : ℕ :=
-  if hits ≤ i then 0
-  else if budget < hits then if i < budget then 1 else 0
-  else 1 + (remaining (budget - hits) hits i - remaining (budget - hits) hits (i + 1))
+/-- The cast to natural subtraction in the formula never truncates. -/
+theorem deferred_le (extra later : ℕ) :
+    2 * extra * later / (5 * (later + 1)) ≤ extra := by
+  apply Nat.le_of_lt_succ
+  rw [Nat.div_lt_iff_lt_mul (by omega : 0 < 5 * (later + 1))]
+  nlinarith
 
-/-- Lines consumed by any prefix plus the unallocated remainder recover the budget. -/
-theorem prefix_budget (budget hits n : ℕ) (pos : 0 < hits) (bound : n ≤ hits) :
-    (∑ i ∈ Finset.range n, share budget hits i) +
-      (if budget < hits then budget - n else hits - n + remaining (budget - hits) hits n)
-      = budget := by
-  induction n with
-  | zero =>
-    simp only [Finset.range_zero, Finset.sum_empty, zero_add, Nat.sub_zero]
-    split
-    · rfl
-    · simp [remaining, Nat.mul_div_cancel _ pos, Nat.add_sub_of_le (by omega : hits ≤ budget)]
+theorem last (budget : ℕ) : grant budget 0 = budget := by
+  simp [grant]
+  split <;> omega
+
+/-- Each entry is a capacity after source and byte clipping. The next
+    request uses the actual remainder, regardless of the last grant. -/
+def allocate : ℕ → List ℕ → List ℕ
+  | _, [] => []
+  | budget, cap :: rest =>
+    let used := min cap (grant budget rest.length)
+    used :: allocate (budget - used) rest
+
+theorem within (budget : ℕ) (caps : List ℕ) :
+    (allocate budget caps).sum ≤ budget := by
+  induction caps generalizing budget with
+  | nil => simp [allocate]
+  | cons cap rest ih =>
+    have bound := (bounds budget rest.length).1
+    specialize ih (budget - min cap (grant budget rest.length))
+    rw [allocate, List.sum_cons]
+    omega
+
+/-- If there are enough lines and each hit has at least one line of
+    source, no hit is starved. -/
+theorem covered (budget : ℕ) (caps : List ℕ) (enough : caps.length ≤ budget)
+    (available : ∀ x ∈ caps, 0 < x) :
+    ∀ x ∈ allocate budget caps, 0 < x := by
+  induction caps generalizing budget with
+  | nil => simp [allocate]
+  | cons cap rest ih =>
+    simp only [List.length_cons] at enough
+    have h := bounds budget rest.length
+    have pos := available cap (by simp)
+    rw [allocate]
+    simp only [List.forall_mem_cons]
+    exact ⟨by omega, ih _ (by omega) (fun x hx => available x (by simp [hx]))⟩
+
+/-- A nonempty answer with no clipping consumes the exact budget. -/
+theorem full (budget cap n : ℕ) (room : budget ≤ cap) :
+    (allocate budget (List.replicate (n + 1) cap)).sum = budget := by
+  induction n generalizing budget with
+  | zero => simp [allocate, last, min_eq_right room]
   | succ n ih =>
-    specialize ih (by omega)
-    rw [Finset.sum_range_succ, share, ite_eq_right (by omega : ¬hits ≤ n)]
-    have dec := decreasing (budget - hits) hits n pos
-    split_ifs at * <;> omega
-
-/-- With at least one hit the quotas always sum exactly to the limit.
-    Short files, empty files and byte clipping can leave lines unused. -/
-theorem total (budget hits : ℕ) (pos : 0 < hits) :
-    ∑ i ∈ Finset.range hits, share budget hits i = budget := by
-  have h := prefix_budget budget hits hits pos le_rfl
-  have last : remaining (budget - hits) hits hits = 0 := by simp [remaining]
-  rw [last] at h
-  split at h <;> omega
+    rw [List.replicate_succ, allocate, List.sum_cons, List.length_replicate]
+    rw [ih _ (by omega)]
+    have h := (bounds budget (n + 1)).1
+    omega
 
 end Retrieval.Context
 

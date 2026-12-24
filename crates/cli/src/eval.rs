@@ -276,24 +276,24 @@ pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Re
                     let query =
                         crate::ranked::effective_query(args, &inverted_index, &example.query);
                     let plan = crate::ranked::passage_plan(args, &inverted_index, &query, config);
+                    let mut budget = args.line_budget(result.retrieved_docs.len());
                     result
                         .retrieved_docs
                         .iter()
-                        .enumerate()
-                        .map(|(rank, path)| {
-                            let lines = args.lines_for(rank, result.retrieved_docs.len());
+                        .map(|path| {
+                            let lines = budget.limit();
                             if lines == 0 {
                                 return Ok(None);
                             }
                             let source = scope.read(path)?;
                             let analyzer = crate::ranked::analyzer(&args.ranking_algorithm);
-                            Ok(plan.select_in(path, 1, &source, analyzer, lines).map(|p| {
-                                PredictedRange {
-                                    start: p.start,
-                                    end: p.end,
-                                    start_byte: p.start_byte,
-                                    end_byte: p.end_byte,
-                                }
+                            let excerpt = plan.select_in(path, 1, &source, analyzer, lines);
+                            budget.consume(excerpt.as_ref().map_or(0, |p| p.lines()));
+                            Ok(excerpt.map(|p| PredictedRange {
+                                start: p.start,
+                                end: p.end,
+                                start_byte: p.start_byte,
+                                end_byte: p.end_byte,
                             }))
                         })
                         .collect::<Result<Vec<_>>>()

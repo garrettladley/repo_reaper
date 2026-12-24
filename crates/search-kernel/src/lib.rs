@@ -12,7 +12,7 @@ macro_rules! proof {
 mod batch;
 pub use batch::batch_width;
 mod context;
-pub use context::context_share;
+pub use context::LineBudget;
 mod coverage;
 pub use coverage::{best_prefix, coverage_event, display_start, new_coverage_start};
 mod delimiters;

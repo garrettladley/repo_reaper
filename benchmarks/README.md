@@ -364,8 +364,11 @@ python3 benchmarks/report.py target/shared-dev.jsonl --baseline target/fixed-dev
 ```
 
 The comparison requires identical file rankings, queries and edit labels.
-The evaluator calculates each rank's allowance from cumulative weights
-independently of the CLI and applies it to the header and literal controls.
+The evaluator tracks the remaining budget for each method independently.
+For `n` hits left, it first reserves one line per hit in rank order. The
+current hit can also spend up to `ceil(extra * (3n + 2) / (5n))` extra lines.
+The CLI rounds the deferred amount down instead. Both debit only actual
+lines. The header and literal controls can reuse their own unspent lines.
 The reported `lines_used` and `bytes` are means of the actual excerpt sums
 per query. `short_rankings` counts cases with fewer than ten hits. A fixed
 per-file cap cannot spend unused slots on those cases. The shared budget

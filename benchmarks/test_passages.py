@@ -1,18 +1,31 @@
 import unittest
 
-from passages import MAX_BYTES, edits, fixed_window, limits, score_spans, validate
+from passages import MAX_BYTES, Budget, edits, fixed_window, limits, score_spans, validate
 
 
 class PassageTest(unittest.TestCase):
+    def test_carry_unused_lines_to_later_hits(self):
+        budget = Budget(3, None, 34)
+        self.assertEqual(budget.limit(), 24)
+        budget.consume(dict(start=55, end=55))
+        self.assertEqual(budget.limit(), 26)
+        budget.consume(None)
+        self.assertEqual(budget.limit(), 33)
+        with self.assertRaises(ValueError):
+            budget.consume(dict(start=2, end=35))
+        budget.consume(dict(start=2, end=34))
+        self.assertEqual(budget.limit(), 0)
+
     def test_context_budget_rounding_and_exhaustion(self):
         self.assertEqual(limits(3, 4), [4, 4, 4])
-        self.assertEqual(limits(10, None, 210), [111, 38, 19, 12, 9, 6, 5, 4, 3, 3])
+        self.assertEqual(limits(10, None, 210), [129, 48, 18, 7, 3, 1, 1, 1, 1, 1])
         self.assertEqual(limits(3, None, 2), [1, 1, 0])
         self.assertEqual(limits(0, None, 10), [])
         for n in [1, 2, 7, 10, 21]:
             for total in [1, 2, 7, 21, 105, 210, 2**64 - 1]:
                 shares = limits(n, None, total)
                 self.assertEqual(sum(shares), total)
+                self.assertEqual(sorted(shares, reverse=True), shares)
                 self.assertEqual(sum(value > 0 for value in shares), min(n, total))
         for bad in [(0, None), (None, None), (3, 4), (None, -1)]:
             with self.assertRaises(ValueError):

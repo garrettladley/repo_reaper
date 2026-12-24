@@ -179,10 +179,8 @@ fn positive(text: &str) -> Result<usize, String> {
 }
 
 impl Args {
-    fn lines_for(&self, rank: usize, count: usize) -> usize {
-        self.context_lines.map_or(self.lines, |budget| {
-            repo_reaper_passages::context_share(budget, count, rank)
-        })
+    fn line_budget(&self, hits: usize) -> repo_reaper_passages::LineBudget {
+        repo_reaper_passages::LineBudget::new(self.lines, self.context_lines, hits)
     }
 
     fn root(&self) -> &Path {

@@ -135,9 +135,10 @@ mutant off-center-focus display_start 'let leading = (lines / 4)' 'let leading =
 mutant clip-end-focus display_start 'let last = count.saturating_sub(lines);' 'let last = count.saturating_sub(lines + 1);' coverage
 mutant latest-tie best_prefix 'if sum > peak {' 'if sum >= peak {' coverage
 mutant repeated-credit new_coverage_start 'if previous > left' 'if previous < left' coverage
-mutant over-budget context_share '1 + (before - after)' '2 + (before - after)' context
-mutant starve-tail context_share 'if rank < budget' 'if rank + 1 < budget' context
-mutant wrong-weights left_over '(hits - after) as u128' 'hits as u128' context
+mutant over-budget shared_limit '1 + extra - deferred' '2 + extra - deferred' context
+mutant starve-tail shared_limit 'return 1;' 'return 0;' context
+mutant wrong-weights shared_limit '(5 * hits as u128)' '(6 * hits as u128)' context
+mutant drop-remainder consume 'self.lines.saturating_sub(used)' '0' context
 mutant classify-single-keyword code_weights 'words, 2 | 3' 'words, 1 | 2 | 3' profile
 mutant allow-structured-list code_weights 'multiline || structured' 'multiline && structured' profile
 mutant overweight-declaration code_weights '{ 140 }' '{ 150 }' profile

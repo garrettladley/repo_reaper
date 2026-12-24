@@ -12,24 +12,43 @@ def budget_args(lines, context_lines):
     return ['--lines', str(lines)]
 
 
+class Budget:
+    """Independent oracle. Round the granted fraction up and charge only visible lines."""
+
+    def __init__(self, hits, lines, context_lines=None):
+        if (lines is None) == (context_lines is None) or (lines or context_lines or 0) < 1:
+            raise ValueError('expected exactly one positive passage budget')
+        self.hits = hits
+        self.lines = lines
+        self.remaining = context_lines
+
+    def limit(self):
+        if not self.hits:
+            return 0
+        if self.lines is not None:
+            return self.lines
+        extra = max(0, self.remaining - self.hits)
+        share = (extra * (3 * self.hits + 2) + 5 * self.hits - 1) // (5 * self.hits)
+        return min(self.remaining, 1 + share)
+
+    def consume(self, span):
+        used = span['end'] - span['start'] + 1 if span is not None else 0
+        if not self.hits or not 0 <= used <= self.limit():
+            raise ValueError('excerpt exceeds available lines')
+        if self.remaining is not None:
+            self.remaining -= used
+        self.hits -= 1
+
+
 def limits(hits, lines, context_lines=None):
-    """Compute independent cumulative allocations from the normalized weight sum."""
-    if (lines is None) == (context_lines is None) or (lines or context_lines or 0) < 1:
-        raise ValueError('expected exactly one positive passage budget')
-    if lines is not None:
-        return [lines] * hits
-    if not hits:
-        return []
-    if context_lines < hits:
-        return [1] * context_lines + [0] * (hits - context_lines)
-
-    def used(r):
-        # The first r positions carry r/(r+1) of the infinite series.
-        numerator = (context_lines - hits) * r * (hits + 1)
-        denominator = hits * (r + 1)
-        return r + (numerator + denominator - 1) // denominator
-
-    return [used(i + 1) - used(i) for i in range(hits)]
+    """Quotas for a ranking whose excerpts each use all available lines."""
+    budget = Budget(hits, lines, context_lines)
+    quotas = []
+    for _ in range(hits):
+        width = budget.limit()
+        quotas.append(width)
+        budget.consume(dict(start=1, end=width) if width else None)
+    return quotas
 
 
 def edits(patch):
@@ -147,19 +166,25 @@ def attach(rows, ranked, root, data, task, lines, context_lines=None):
         paths = ranked[query]
         if len(spans) != len(paths):
             raise ValueError('passage count differs from file count')
-        head, first = [], []
-        for path, span, width in zip(paths, spans, limits(len(paths), lines, context_lines)):
+        ranked_budget = Budget(len(paths), lines, context_lines)
+        controls = {name: Budget(len(paths), lines, context_lines) for name in ('head', 'first')}
+        selection = {'rr': spans, 'head': [], 'first': []}
+        for path, span in zip(paths, spans):
             if path not in by_file:
                 source = (root / path).resolve()
                 if root.resolve() not in source.parents:
                     raise ValueError('predicted path outside corpus')
                 by_file[path] = source.read_bytes()
             text = by_file[path]
-            validate(text, span, width)
-            if (path, width) not in by_width:
-                by_width[path, width] = fixed_window(text, width), fixed_window(text, width, data['literals'])
-            a, b = by_width[path, width]
-            head.append(a)
-            first.append(b)
-        selections[query] = {'rr': spans, 'head': head, 'first': first}
+            validate(text, span, ranked_budget.limit())
+            ranked_budget.consume(span)
+            for name, budget in controls.items():
+                width = budget.limit()
+                key = path, name, width
+                if key not in by_width:
+                    literals = data['literals'] if name == 'first' else ()
+                    by_width[key] = fixed_window(text, width, literals)
+                selection[name].append(by_width[key])
+                budget.consume(by_width[key])
+        selections[query] = selection
     data.update(lines=lines, context_lines=context_lines, edits=blocks, windows=selections)

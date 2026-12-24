@@ -27,6 +27,25 @@ fn hits(output: Output) -> Vec<Value> {
 }
 
 #[test]
+fn short_first_excerpt_releases_lines_to_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("contextMarker.rs"),
+        "fn contextMarker() {}\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("other.rs"), "contextMarker\n".repeat(100)).unwrap();
+    for flags in [&["--json"][..], &["--json", "--explain"]] {
+        let mut args = vec!["contextMarker", "--context-lines", "34"];
+        args.extend_from_slice(flags);
+        let found = hits(search(dir.path(), &args));
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0]["path"], "contextMarker.rs");
+        assert_eq!(found[1]["content"], "contextMarker\n".repeat(33));
+    }
+}
+
+#[test]
 fn share_context_across_actual_hits_and_keep_paths_after_exhaustion() {
     let dir = tempfile::tempdir().unwrap();
     for name in ["one", "two", "three"] {
@@ -41,7 +60,7 @@ fn share_context_across_actual_hits_and_keep_paths_after_exhaustion() {
     };
     let full = search_hits("34", false);
     assert_eq!(full.len(), 3);
-    for (hit, lines) in full.iter().zip([22, 8, 4]) {
+    for (hit, lines) in full.iter().zip([24, 8, 2]) {
         assert_eq!(hit["content"], "contextMarker\r\n".repeat(lines));
         assert_eq!(hit["start"], 1);
         assert_eq!(hit["end"], lines);

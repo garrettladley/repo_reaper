@@ -13,7 +13,7 @@ use locations::Location;
 use repo_reaper_index::RankedIndexReader;
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::{MAX_PASSAGE_TERMS, passage_terms};
-pub use repo_reaper_search_kernel::context_share;
+pub use repo_reaper_search_kernel::LineBudget;
 use repo_reaper_search_kernel::{QueryTerms, advance_line, display_start};
 use repo_reaper_tokenizer::{Config, FieldAnalyzer};
 use windows::Windows;
@@ -32,6 +32,12 @@ pub struct Passage<'s> {
     pub content: &'s str,
     /// Distinct term and source-location evidence before byte clipping.
     pub coverage: i32,
+}
+
+impl Passage<'_> {
+    pub fn lines(&self) -> usize {
+        self.end - self.start + 1
+    }
 }
 
 pub struct PassageQuery<'a> {

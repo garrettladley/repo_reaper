@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import time
 
-from passages import budget_args, edits, fixed_window, limits, validate
+from passages import Budget, budget_args, edits, fixed_window, validate
 
 CONTEXT = 3
 RG = ['rg', '--no-config', '--encoding', 'none', '--threads=2', '--no-ignore',
@@ -115,20 +115,29 @@ def evaluate(cache, root, task, data, binary, algo, timeout, lines, transport='l
     if len(paths) > 10 or len(paths) != len(set(paths)) or not set(paths).issubset(candidates):
         raise ValueError('reranking introduced duplicate, extra or unknown candidates')
     spans = []
-    for hit, width in zip(hits, limits(len(hits), lines, context_lines)):
+    budget = Budget(len(hits), lines, context_lines)
+    for hit in hits:
+        width = budget.limit()
         text = (root / hit['path']).read_bytes()
         if not width:
             if set(hit) - {'path', 'score'}:
                 raise ValueError('unexpected excerpt with no line budget')
+            budget.consume(None)
             spans.append(None)
             continue
         validate(text, hit, width)
+        budget.consume(hit)
         if text[hit['start_byte']:hit['end_byte']].decode() != hit['content']:
             raise ValueError('reranker returned incorrect content')
         spans.append({k: hit[k] for k in ('start', 'end', 'start_byte', 'end_byte')})
     # A raw fixed string search starts with a single match plus its context.
-    first = [fixed_window((root / p).read_bytes(), min(width, 2 * CONTEXT + 1), literals)
-             for p, width in zip(candidates[:10], limits(min(10, len(candidates)), lines, context_lines))]
+    first = []
+    budget = Budget(min(10, len(candidates)), lines, context_lines)
+    for p in candidates[:10]:
+        width = min(budget.limit(), 2 * CONTEXT + 1)
+        span = fixed_window((root / p).read_bytes(), width, literals)
+        budget.consume(span)
+        first.append(span)
     data.update(ranked={'agent': paths, 'count': candidates[:10]},
                 candidates=len(candidates), candidate_hits=len(set(candidates) & data['relevant'].keys()),
                 lines=lines, context_lines=context_lines, edits=edits(task['patch']),

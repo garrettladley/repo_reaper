@@ -42,11 +42,12 @@ The source slice preserves line endings. Empty files have no excerpt.
 hits, 1 for no results and 2 for errors.
 
 Use `rr --context-lines 210 --json "query" PATH` to share up to 210 lines
-across the entire answer. This option replaces `--lines`. It grants one
-line per hit in rank order, then splits the rest with weights
-`1/(r*(r+1))` for ranks starting at one. Ten hits receive limits of
-111, 38, 19, 12, 9, 6, 5, 4, 3 and 3 lines. The scoring window is capped
-at seven lines. Short files and the 4096-byte limit can leave lines unused.
+across the entire answer. This option replaces `--lines`. It reserves one
+line per hit in rank order. Each hit gets three fifths of the extra lines
+plus its equal share of the other two fifths, rounded up. Only lines in the
+returned excerpt count. Short files and the 4096-byte cap can free lines
+for later hits. If every excerpt fills its allowance, ten hits receive
+129, 48, 18, 7, 3, 1, 1, 1, 1 and 1 lines. The scoring window is capped at seven.
 Hits with no remaining line budget still return their paths and scores.
 
 Regex output is ordered by path and byte offset. In text mode the CLI flushes
