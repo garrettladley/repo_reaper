@@ -106,7 +106,8 @@ def validate(rows):
         raise ValueError('no tasks in the requested subset')
     first = next(iter(rows.values()))
     for ident, row in rows.items():
-        if (any(row.get(key) != first.get(key) for key in ('binary', 'algo', 'split', 'mode', 'corpus_policy'))
+        if (any(row.get(key) != first.get(key)
+                for key in ('binary', 'algo', 'split', 'mode', 'corpus_policy', 'probes'))
                 or ('windows' in first) != ('windows' in row)):
             raise ValueError(f'mixed run settings for {ident}')
         if row['ranked'].keys() != first['ranked'].keys():
@@ -122,6 +123,10 @@ def validate(rows):
                     or any(len(paths) > count for paths in row['ranked'].values())
                     or not 0 <= row['candidate_hits'] <= min(count, len(row['relevant']))):
                 raise ValueError(f'inconsistent probe counts for {ident}')
+        if 'first_probe' in row['ranked']:
+            if (row.get('probe_count') not in range(4)
+                    or (not row['probe_count'] and (row['candidates'] or any(row['ranked'].values())))):
+                raise ValueError(f'inconsistent direct probe session for {ident}')
 
 
 def summarize(rows, baseline=None, k=10, *, compare_probes=False, compare_allocation=False):
@@ -169,10 +174,21 @@ def summarize(rows, baseline=None, k=10, *, compare_probes=False, compare_alloca
     if 'windows' in next(iter(rows.values())):
         compare_spans = baseline is not None and 'windows' in next(iter(baseline.values()))
         summary['passages'] = passages(rows, k, baseline if compare_spans else None, compare_allocation)
-    for query in next(iter(rows.values()))['ranked']:
+    queries = next(iter(rows.values()))['ranked']
+    if 'agent' in queries or 'first_probe' in queries:
+        summary['probes'] = next(iter(rows.values())).get('probes', 'fixed')
+        active = {ident for ident, row in rows.items()
+                  if row.get('candidate_counts') or row.get('probe_count')}
+        summary['tasks_with_probes'] = len(active)
+        summary['suggest_seconds'] = sum(v.get('suggest_seconds', 0.0) for v in rows.values())
+        if 0 < len(active) < len(rows):
+            summary['given_probes'] = {}
+    for query in queries:
         def values(row):
             return metrics(row['ranked'][query], row['relevant'], k)
         current = {ident: values(row) for ident, row in rows.items()}
+        if 'given_probes' in summary:
+            summary['given_probes'][query] = means([score for ident, score in current.items() if ident in active])
         aggregate = means(list(current.values()))
         by_repo = defaultdict(list)
         for ident, score in current.items():
@@ -193,28 +209,17 @@ def summarize(rows, baseline=None, k=10, *, compare_probes=False, compare_alloca
         if all('input_bytes' in v for v in rows.values()):
             for key in ('json_bytes', 'input_bytes', 'count_rg_seconds'):
                 summary[key] = sum(v[key] for v in rows.values())
-        sources = {row.get('probes', 'fixed') for row in rows.values()}
-        if len(sources) != 1:
-            raise ValueError('mixed probe sources')
-        summary['probes'] = sources.pop()
         def compare(query):
             return {ident: metrics(row['ranked'][query], row['relevant'], k)
                     for ident, row in rows.items()}
         summary['reranking'] = paired_files(rows, compare('agent'), compare('count'))
         summary['rg_seconds'] = sum(v['rg_seconds'] for v in rows.values())
         summary['rerank_seconds'] = sum(v['rerank_seconds'] for v in rows.values())
-        summary['suggest_seconds'] = sum(v.get('suggest_seconds', 0.0) for v in rows.values())
         def candidates(row, i):
             steps = row['candidate_counts']
             return steps[min(i, len(steps) - 1)] if steps else 0
         summary['candidate_funnel'] = [statistics.mean(candidates(v, i) for v in rows.values())
                                        for i in range(3)]
-        active = {ident: v for ident, v in rows.items() if v['candidate_counts']}
-        summary['tasks_with_probes'] = len(active)
-        if active and len(active) < len(rows):
-            summary['given_probes'] = {
-                query: means([values for ident, values in compare(query).items() if ident in active])
-                for query in ('agent', 'count')}
     return summary
 
 

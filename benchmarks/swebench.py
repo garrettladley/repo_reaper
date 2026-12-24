@@ -209,24 +209,39 @@ def isolated_environment(dest):
     return {**os.environ, 'HOME': str(boundary), 'XDG_CONFIG_HOME': str(boundary)}
 
 
+def direct_probes(root, selection):
+    """Run the candidate-count baseline once for the shared set of arguments."""
+    words, fingerprint, elapsed = selection
+    paths = ripgrep(root, words) if words else []
+    return dict(queries=dict(first_probe=words[0] if words else '', literals=' '.join(words)),
+                query_hash=fingerprint, suggest_seconds=elapsed, literals=words,
+                probe_count=len(words), rg=paths[:10], candidates=len(paths), pool=set(paths))
+
+
 def evaluate(cache, task, binary, algo, timeout, lines=None, pipeline=False, strategy='fixed',
-             transport='lines', context_lines=None, dest=None):
+             transport='lines', context_lines=None, dest=None, selection=None):
     dest = dest or task_dir(cache, task)
     data = json.loads((dest / f"{task['id']}.json").read_text())
-    if pipeline:
+    if pipeline or strategy != 'fixed':
         if data['queries']['issue'] != task['issue']:
             raise ValueError('prepared issue differs from pinned input')
         data['issue_hash'] = digest(task['issue'])
-        data['literals'], data['query_hash'], elapsed = session(cache, task, strategy, binary, timeout)
         data['probes'] = strategy
+    if pipeline:
+        words, fingerprint, elapsed = session(cache, task, strategy, binary, timeout)
+        data.update(literals=words, query_hash=fingerprint, suggest_seconds=elapsed)
         agent.evaluate(cache, dest / 'tree', task, data, binary, algo, timeout, lines, transport,
                        context_lines)
-        data['suggest_seconds'] = elapsed
         data['seconds'] += elapsed
         data.pop('queries')
         data.pop('literals')
         data.pop('rg')
         return {**{k: task[k] for k in ('id', 'repo', 'base', 'dataset')}, **data}
+    if strategy != 'fixed':
+        # Search the whole repository with just the arguments. The issue
+        # is used only for probe selection, never supplied to the scorer.
+        data.update(selection)
+        data['candidate_hits'] = len(data.pop('pool') & data['relevant'].keys())
     # Do not expose the patch, changed paths or hunk lines to the ranker.
     request = {
         'local_root': str((dest / 'tree').resolve()),
@@ -263,7 +278,11 @@ def evaluate(cache, task, binary, algo, timeout, lines=None, pipeline=False, str
             raise ValueError('duplicate paths or cutoff exceeded')
     if lines or context_lines:
         attach(report['passages'], ranked, dest / 'tree', data, task, lines, context_lines)
-    data['query_hash'] = digest(json.dumps(data.pop('queries'), sort_keys=True))
+    queries = data.pop('queries')
+    if strategy == 'fixed':
+        data['query_hash'] = digest(json.dumps(queries, sort_keys=True))
+    elif not data['probe_count'] and any(ranked.values()):
+        raise ValueError('a session with no probes must be a miss')
     data.pop('literals')
     return {**{k: task[k] for k in ('id', 'repo', 'base', 'dataset')}, **data,
             'seconds': elapsed, 'ranked': ranked}
@@ -315,20 +334,27 @@ def run(args, selected):
         runs = [open_run(job, selected, streams) for job in jobs]
         for turn, task in enumerate(selected):
             pending = []
+            # A paired direct run shares one selector, even if the reference
+            # predates suggestion support or has different heuristics.
+            selection = None
+            if args.action == 'run' and args.probes != 'fixed':
+                selection = session(args.cache, task, args.probes, args.binary, args.timeout)
             for job, tag, previous, output in runs:
                 old = previous.get(task['id'])
                 if old is None:
                     pending.append((job, tag, output))
                     continue
-                _, fingerprint, _ = session(job.cache, task, job.probes, job.binary, job.timeout)
+                _, fingerprint, _ = selection or session(job.cache, task, job.probes, job.binary, job.timeout)
                 if old['base'] != task['base'] or old['query_hash'] != fingerprint:
                     raise ValueError('cannot resume a different benchmark')
             if not pending:
                 continue
             with evaluation_tree(args.cache, task, args.transient) as dest:
+                probes = direct_probes(dest / 'tree', selection) if selection else None
                 for job, tag, output in pending[::1 if turn % 2 == 0 else -1]:
                     row = evaluate(job.cache, task, job.binary, job.algo, job.timeout, job.lines,
-                                   job.action == 'agent', job.probes, job.transport, job.context_lines, dest)
+                                   job.action == 'agent', job.probes, job.transport, job.context_lines, dest,
+                                   probes)
                     row.update(binary=tag, algo=job.algo, split=job.split, mode=job.action)
                     if job.action == 'run':
                         row['corpus_policy'] = CORPUS_POLICY
@@ -367,10 +393,10 @@ def main():
         parser.error('--reference requires run')
     if args.transport != 'lines' and args.action != 'agent':
         parser.error('--transport paths requires agent')
-    if args.probes != 'fixed' and args.action not in ('fetch', 'agent'):
-        parser.error('--probes is only valid with fetch and agent')
-    if args.probes == 'suggested' and args.action != 'agent':
-        parser.error('--probes suggested requires agent')
+    if args.probes != 'fixed' and args.action not in ('fetch', 'run', 'agent'):
+        parser.error('--probes is only valid with fetch, run and agent')
+    if args.probes == 'suggested' and args.action == 'fetch':
+        parser.error('--probes suggested requires run or agent')
     if args.action == 'agent' and args.lines is None and args.context_lines is None:
         args.lines = 21
     if args.lines is not None and args.lines < 1:

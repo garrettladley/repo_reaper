@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from report import summarize
 from swebench import PER_REPO, cohort, evaluate, evaluation_tree, isolated_environment, run, session, task_dir
 
 
@@ -88,7 +89,8 @@ class ExtendedRetrievalTest(unittest.TestCase):
             dest.mkdir()
             (dest / 'id').write_text(task['id'])
 
-        def evaluate(cache, task, binary, algo, timeout, lines, pipeline, strategy, transport, total, dest):
+        def evaluate(cache, task, binary, algo, timeout, lines, pipeline, strategy, transport, total, dest, selection):
+            self.assertIsNone(selection)
             self.assertEqual((dest / 'id').read_text(), task['id'])
             self.assertEqual((algo, lines, total), ('code', None, 210) if binary.name == 'new'
                              else (None, None, None))
@@ -123,6 +125,46 @@ class ExtendedRetrievalTest(unittest.TestCase):
             self.args.binary.write_bytes(b'different')
             with self.assertRaises(ValueError):
                 run(self.args, self.tasks)
+
+    def test_direct_queries_hide_issue_and_fix_and_share_one_selector(self):
+        self.args.probes = 'suggested'
+        self.args.context_lines = None
+        self.args.transient = False
+        tasks = [dict(task, repo='owner/name', dataset='verified') for task in self.tasks]
+        for task in tasks:
+            dest = task_dir(self.root, task)
+            (dest / 'tree').mkdir(parents=True)
+            data = dict(queries={'issue': task['issue']}, literals=['original'], relevant={'gold.py': []},
+                        files=1, bytes=18, missing=[])
+            (dest / (task['id'] + '.json')).write_text(json.dumps(data))
+        calls = []
+
+        def search(argv, **kwargs):
+            data = json.loads(Path(argv[argv.index('--eval-data') + 1]).read_text())
+            examples = data['examples']
+            queries = [e['query'] for e in examples]
+            self.assertTrue(all(e['results'] == [] and not e['narrative'] for e in examples))
+            self.assertNotIn('gold.py', json.dumps(data))
+            calls.append(queries)
+            result = [dict(query=q, retrieved_docs=['gold.py'] if q else []) for q in queries]
+            return json.dumps(dict(file_retrieval=dict(queries=result)))
+
+        with patch('swebench.ripgrep', return_value=['gold.py']) as grep, \
+                patch('swebench.agent.suggest', side_effect=[['class User', 'register'], []]) as select, \
+                patch('swebench.subprocess.check_output', side_effect=search), redirect_stderr(io.StringIO()):
+            run(self.args, tasks)
+        self.assertEqual(select.call_count, 2)
+        self.assertTrue(all(call.args[0] == self.args.binary for call in select.call_args_list))
+        grep.assert_called_once()
+        self.assertEqual(calls, [['class User', 'class User register']] * 2 + [['', '']] * 2)
+        rows = {row['id']: row for row in map(json.loads, self.args.output.read_text().splitlines())}
+        stats = summarize(rows)
+        self.assertEqual(stats['tasks_with_probes'], 1)
+        self.assertEqual(stats['first_probe']['recall'], 0.5)
+        self.assertEqual(stats['given_probes']['literals']['recall'], 1.0)
+        rows['issue-1']['ranked']['literals'].append('gold.py')
+        with self.assertRaisesRegex(ValueError, 'inconsistent direct'):
+            summarize(rows)
 
     def test_invalid_outputs_fail_before_writing(self):
         args = self.args

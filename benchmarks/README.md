@@ -366,6 +366,30 @@ uses the actual hit count, keeps the focus at most seven lines wide and
 can return a null range after the line budget runs out. The same flags
 work for `agent`, where line-only input may further restrict the excerpts.
 
+## Direct search with probe arguments
+
+Test the ranker when an agent supplies terse keywords. Pass `--probes recorded`
+or `--probes suggested` to **run**. The ranker receives just the first search
+argument and, as a separate query, all accepted arguments joined by spaces.
+Both search the entire pre-fix tree. The `rg` comparison uses the union of
+all fixed strings ordered by match count. Neither search is constrained to
+the files returned by ripgrep.
+
+```sh
+python3 benchmarks/swebench.py fetch --split dev --probes recorded
+python3 benchmarks/swebench.py run --split dev --probes recorded \
+  --binary target/release/rr --output target/keywords.jsonl \
+  --reference target/before-rr target/keywords-before.jsonl
+python3 benchmarks/report.py target/keywords.jsonl --baseline target/keywords-before.jsonl
+```
+
+For a paired run, both versions use one set of arguments from the candidate's
+selector or from the same archive record. The runner checks that the two empty
+queries in sessions without probes return no files. These sessions are misses.
+`given_probes` reports the conditional means when only part of the sample has
+usable searches. Selection and ripgrep time are outside the direct search timer.
+Pass `--sample remaining --transient` for the disjoint remainder.
+
 ## Synthetic agent sessions
 
 ```sh
