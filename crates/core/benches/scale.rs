@@ -7,7 +7,7 @@ use repo_reaper_core::{
     passages::{DEFAULT_LINES, PassageQuery},
     query::AnalyzedQuery,
     ranking::RankingAlgo,
-    regex_search::RegexSearchEngine,
+    regex_search::{RegexSearchEngine, signature_admits},
     tokenizer::{FieldAnalyzer, n_gram_transform},
 };
 use repo_reaper_workload::{SCALES, SEED, generate};
@@ -47,6 +47,24 @@ fn scale(c: &mut Criterion) {
         });
     }
     lexical.finish();
+    let mut filters = c.benchmark_group("regex-filter");
+    for (label, text) in [
+        (
+            "source",
+            "let value = process_records(Some(request_id));\n".repeat(4096),
+        ),
+        ("repetitive", "a".repeat(256 * 1024)),
+        (
+            "multibyte",
+            "def 価格(品番, Δείγμα): return 価格表[品番]\n".repeat(2048),
+        ),
+    ] {
+        filters.throughput(Throughput::Bytes(text.len() as u64));
+        filters.bench_function(label, |b| {
+            b.iter(|| signature_admits(black_box("update_record"), black_box(&text)))
+        });
+    }
+    filters.finish();
     let selected = env::var("RR_SCALE").unwrap_or_else(|_| "micro,small".into());
     let seed = env::var("RR_SEED").map_or(SEED, |s| s.parse().expect("RR_SEED must be a u64"));
     for size in selected.split(',') {
@@ -150,7 +168,39 @@ fn scale(c: &mut Criterion) {
         regex.bench_function("scan", |b| {
             b.iter(|| engine.search(black_box(r"status 42\b")).unwrap())
         });
+        regex.bench_function("first", |b| {
+            b.iter(|| {
+                engine
+                    .clone()
+                    .into_batch()
+                    .visit_borrowed(black_box(r"status 42\b"), |_| Ok(()))
+                    .unwrap()
+            })
+        });
         regex.finish();
+        let literal = rare.split_whitespace().nth(2).unwrap();
+        let mut repeated = c.benchmark_group(format!("regex-warm/{size}"));
+        let mut batch = engine.into_batch();
+        let mut built = false;
+        for (name, pattern) in [
+            ("literal", literal),
+            ("variable", "serialize_[a-z]+_report_12"),
+            ("missing", "absent_search_135790"),
+            ("short", r"\b42\b"),
+        ] {
+            repeated.bench_function(name, |b| {
+                if !built {
+                    batch.visit_borrowed("warmup", |_| Ok(())).unwrap();
+                    built = true;
+                }
+                b.iter(|| {
+                    batch
+                        .visit_borrowed(black_box(pattern), |_| Ok(()))
+                        .unwrap()
+                })
+            });
+        }
+        repeated.finish();
     }
 }
 

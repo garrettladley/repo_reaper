@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -305,6 +305,24 @@ fn experimental_regex_masks_reduce_plain_literal_pattern_false_positives() {
     assert_eq!(plain_candidates.len(), 2);
     assert_eq!(masked_candidates.len(), 1);
     assert!(masked_candidates.contains(&index.doc_id(&matching).unwrap()));
+}
+
+#[test]
+fn mandatory_fragment_uses_positions_inside_a_general_pattern() {
+    let index = TrigramIndex::with_corpus(TestCorpus::new(&[
+        ("hit", "id123abcdef"),
+        ("miss", "id123abc bcd cde def"),
+        ("unrelated", "no match"),
+    ]));
+    let pattern = r"id[0-9]+abcdef";
+    let plain = index.candidates_for_regex(pattern);
+    let masked = index.experimental_masked_candidates_for_regex(pattern);
+    assert!(plain.len() > masked.len());
+    assert_eq!(
+        masked,
+        BTreeSet::from([index.doc_id(Path::new("hit")).unwrap()])
+    );
+    assert_eq!(index.search_regex(pattern).unwrap().candidate_count, 1);
 }
 
 #[test]

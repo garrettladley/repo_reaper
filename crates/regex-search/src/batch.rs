@@ -8,12 +8,12 @@ use std::{
 
 use regex::Regex;
 use repo_reaper_fs_walk::{PathOrder, with_files};
-use repo_reaper_search_kernel::{may_have_key, record_triples, triple_key};
+use repo_reaper_regex_plan::plan_with_literal;
+use repo_reaper_search_kernel::{may_have_key, record_windows, six_key, triple_key};
 
 use crate::{
     RegexCandidatePlan as Plan, RegexMatchRef, RegexSearchError, Trigram,
     engine::{Source, visit_paths},
-    plan_pattern,
 };
 
 /// An ordered regular expression session. The caller must restart the
@@ -60,7 +60,7 @@ impl RegexBatch {
     ) -> Result<usize, RegexSearchError> {
         let regex = Regex::new(pattern).map_err(RegexSearchError::InvalidPattern)?;
         if let Some(files) = &self.files {
-            let plan = Filter::from(plan_pattern(pattern));
+            let plan = Filter::compile(pattern);
             let retained = files
                 .iter()
                 .filter(|doc| doc.filter.get().is_none_or(|s| plan.matches(s)))
@@ -112,7 +112,7 @@ impl Signature {
     fn new(text: &str) -> Self {
         let words = (text.len() / 4).clamp(8, 4096).next_power_of_two();
         let mut bits = vec![0; words];
-        record_triples(&mut bits, text.as_bytes());
+        record_windows(&mut bits, text.as_bytes());
         Self(bits.into_boxed_slice())
     }
 }
@@ -126,6 +126,10 @@ fn key(Trigram(chars): Trigram) -> u16 {
         offset += ch.encode_utf8(&mut bytes[offset..]).len();
     }
     triple_key(bytes[0], bytes[1], bytes[2])
+}
+
+fn wide(&[a, b, c, d, e, f]: &[u8; 6]) -> u16 {
+    six_key(triple_key(a, b, c), triple_key(d, e, f))
 }
 
 enum Filter {
@@ -147,6 +151,20 @@ impl From<Plan> for Filter {
 }
 
 impl Filter {
+    fn compile(pattern: &str) -> Self {
+        let (plan, run) = plan_with_literal(pattern);
+        if run.len() < 6 {
+            return Self::from(plan);
+        }
+        let keys = run
+            .as_bytes()
+            .array_windows::<6>()
+            .rev()
+            .map(wide)
+            .collect();
+        Self::Every(vec![Self::Keys(keys), Self::from(plan)])
+    }
+
     fn matches(&self, sig: &Signature) -> bool {
         match self {
             Self::All => true,
@@ -160,7 +178,7 @@ impl Filter {
 /// Check the batch prefilter for a single source. Useful for diagnostics.
 /// A positive answer always needs exact verification.
 pub fn signature_admits(pattern: &str, content: &str) -> bool {
-    Filter::from(plan_pattern(pattern)).matches(&Signature::new(content))
+    Filter::compile(pattern).matches(&Signature::new(content))
 }
 
 #[cfg(test)]

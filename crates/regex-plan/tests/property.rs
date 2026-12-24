@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use quickcheck::{Arbitrary, Gen, QuickCheck, TestResult, Testable};
 use regex::Regex;
 use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};
-use repo_reaper_regex_plan::{Plan, Shape, Trigram, plan, plan_admits, plan_pattern};
+use repo_reaper_regex_plan::{
+    Plan, Shape, Trigram, plan, plan_admits, plan_pattern, plan_with_literal,
+};
 
 fn check<T: Testable>(default_tests: u64, property: T) {
     let tests = std::env::var("QUICKCHECK_TESTS")
@@ -691,12 +693,12 @@ fn soundness(pattern: &str, texts: &[String], coverage: &Coverage) -> TestResult
     let Ok(regex) = Regex::new(pattern) else {
         return TestResult::discard();
     };
-    let plan = plan_pattern(pattern);
+    let (plan, required) = plan_with_literal(pattern);
     let mut matched = false;
     for text in texts {
         if regex.is_match(text) {
             matched = true;
-            if !plan_admits(&plan, text) {
+            if !plan_admits(&plan, text) || !text.contains(&required) {
                 return TestResult::error(format!("{pattern:?} dropped {text:?}: {plan:?}"));
             }
         }

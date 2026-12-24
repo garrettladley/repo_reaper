@@ -4,7 +4,7 @@ use std::cell::Cell;
 
 use hegel::{Generator, Hegel, PrintableGenerator, Settings, TestCase, generators as gs};
 use regex::Regex;
-use repo_reaper_regex_plan::{plan_admits, plan_pattern};
+use repo_reaper_regex_plan::{plan_admits, plan_with_literal};
 
 /// Returns the percentage of cases for which the test returned true.
 fn run(name: &str, default_cases: u64, test: impl Fn(&TestCase) -> bool) -> u64 {
@@ -34,10 +34,14 @@ fn assert_sound(pattern: &str, text: &str) -> bool {
     let Ok(regex) = Regex::new(pattern) else {
         return false;
     };
-    let plan = plan_pattern(pattern);
+    let (plan, required) = plan_with_literal(pattern);
     if !regex.is_match(text) {
         return false;
     }
+    assert!(
+        text.contains(&required),
+        "{pattern:?} did not require {required:?}"
+    );
     assert!(
         plan_admits(&plan, text),
         "{pattern:?} matches {text:?}, which its plan rejects: {plan:?}"

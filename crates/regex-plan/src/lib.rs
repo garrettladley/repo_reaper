@@ -22,6 +22,17 @@ pub fn plan_pattern(pattern: &str) -> Plan {
     }
 }
 
+/// Parse once for both the standard plan and one required contiguous
+/// fragment. The fragment can be empty, including for alternation.
+pub fn plan_with_literal(pattern: &str) -> (Plan, String) {
+    let Ok(hir) = regex_syntax::parse(pattern) else {
+        return (Plan::All, String::new());
+    };
+    let shape = shape(&hir);
+    let run = repo_reaper_plan_kernel::required_literal(&shape);
+    (plan(&shape), run.iter().collect())
+}
+
 /// Returns the text of a pattern that matches one fixed string and nothing else.
 pub fn literal_pattern(pattern: &str) -> Option<String> {
     let hir = regex_syntax::parse(pattern).ok()?;
@@ -188,5 +199,21 @@ mod tests {
         assert_eq!(literal_pattern(r"a\.b").as_deref(), Some("a.b"));
         assert_eq!(literal_pattern("foo$"), None);
         assert_eq!(literal_pattern("fo+"), None);
+    }
+
+    #[test]
+    fn mandatory_fragments_never_require_an_optional_or_alternative_word() {
+        for (pattern, word) in [
+            ("prefix[a-z]+_report_12", "_report_12"),
+            ("foo(?:optional)?bar", "bar"),
+            ("(?:(?:field_name)+|else)", ""),
+            ("(?:prefix_value)+x", "prefix_value"),
+            ("(?:abc|xyz)λ文", "λ文"),
+            ("(", ""),
+        ] {
+            let (plan, fragment) = super::plan_with_literal(pattern);
+            assert_eq!(plan, plan_pattern(pattern));
+            assert_eq!(fragment, word, "{pattern}");
+        }
     }
 }

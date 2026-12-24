@@ -134,6 +134,12 @@ Drop `--regex` for ranked queries. Pass `--baseline PATH` to compare compatible
 binaries. A ranked `--index-dir` measures a prewarmed cache. Keep it outside
 the corpus and measure distinct binaries separately.
 
+Criterion's `regex/SIZE/first` includes filter construction. The
+`regex-warm/SIZE/{literal,variable,missing,short}` cases reuse a prepared
+session, compile each expression and visit matches without printing them.
+The variable pattern targets a declaration on the default seed. Use the
+same seed for both binaries.
+
 For regex memory pressure, run the following from the workspace root.
 
 ```sh

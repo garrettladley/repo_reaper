@@ -16,6 +16,14 @@ verus! {
         gram(bytes[i],bytes[i+1],bytes[i+2])
     }
 
+    pub open spec fn join(left:u16, right:u16) -> u16 {
+        ((((left as u32) << 5u32) | ((left as u32) >> 11u32)) as u16) ^ right
+    }
+
+    pub open spec fn six_at(bytes: Seq<u8>,i:int) -> u16 {
+        join(key_at(bytes,i),key_at(bytes,i+3))
+    }
+
     spec fn row(n: int, key: u16) -> int {
         (((key >> 4u16) as usize) & ((n-1) as usize)) as int
     }
@@ -81,24 +89,41 @@ pub fn triple_key(a: u8, b: u8, c: u8) -> u16 {
     (pack.wrapping_mul(0x9e37_79b1) >> 16) as u16
 }
 
+/// Fold two consecutive triples into one additional membership test.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(out => ensures out == join(left,right),))]
+pub fn six_key(left: u16, right: u16) -> u16 {
+    let wide = left as u32;
+    (((wide << 5) | (wide >> 11)) as u16) ^ right
+}
+
+/// Cover every three- and six-byte window in one pass. Keep the previous
+/// three keys in registers to avoid a second hash or a second scan.
 #[cfg_attr(verus_only, verus_spec(
     ensures
         final(words).len() == old(words).len(),
         forall|i: int| 0 <= i && i + 2 < bytes.len() ==>
             possible(final(words)@, #[trigger] key_at(bytes@,i)),
+        forall|i: int| 0 <= i && i + 5 < bytes.len() ==>
+            possible(final(words)@, #[trigger] six_at(bytes@,i)),
         forall|q:u16| possible(old(words)@,q) ==> #[trigger] possible(final(words)@,q),
 ))]
-pub fn record_triples(words: &mut [u16], bytes: &[u8]) {
+pub fn record_windows(words: &mut [u16], bytes: &[u8]) {
     if bytes.len() < 3 {
         return;
     }
+    let (mut oldest, mut middle, mut latest) = (0u16, 0u16, 0u16);
     let mut i = 0;
     #[cfg_attr(verus_only, verus_spec(
         invariant
             bytes.len() >= 3,
             i <= bytes.len() - 2,
             words.len() == old(words).len(),
+            i >= 3 ==> oldest == key_at(bytes@,i-3),
+            i >= 2 ==> middle == key_at(bytes@,i-2),
+            i >= 1 ==> latest == key_at(bytes@,i-1),
             forall|j:int| 0 <= j < i ==> possible(words@,#[trigger] key_at(bytes@,j)),
+            forall|j:int| 0 <= j && j+3 < i ==> possible(words@,#[trigger] six_at(bytes@,j)),
             forall|q:u16| possible(old(words)@,q) ==> #[trigger] possible(words@,q),
         decreases bytes.len() - i,
     ))]
@@ -113,8 +138,24 @@ pub fn record_triples(words: &mut [u16], bytes: &[u8]) {
                 }
             }
         }
+        if i >= 3 {
+            let joined = six_key(oldest, key);
+            mark_key(words, joined);
+            proof! {
+                assert(joined == six_at(bytes@,i-3));
+                assert forall|j:int| 0 <= j && j+3 <= i implies possible(words@,#[trigger] six_at(bytes@,j)) by {
+                    if j+3 == i {
+                        assert(joined == six_at(bytes@,j));
+                    }
+                }
+            }
+        }
+        oldest = middle;
+        middle = latest;
+        latest = key;
         i += 1;
     }
+    proof! { assert(i == bytes.len() - 2); }
 }
 
 #[cfg(test)]

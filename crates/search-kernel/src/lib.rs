@@ -30,7 +30,7 @@ pub use packed::{REGION_GAP, field_words, inline_field, next_region, valid_posit
 pub use quote::closing_quote;
 mod segment;
 mod signature;
-pub use signature::{mark_key, may_have_key, record_triples, triple_key};
+pub use signature::{may_have_key, record_windows, six_key, triple_key};
 mod vocabulary;
 pub use vocabulary::TermMask;
 mod window;

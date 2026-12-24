@@ -21,6 +21,9 @@ macro_rules! proof {
     ($($step:tt)*) => {};
 }
 
+mod literal;
+pub use literal::required_literal;
+
 /// Most strings tracked exactly, or as match edges, before giving up precision.
 const MAX_STRINGS: usize = 16;
 /// Longest string built by joining exact sets.

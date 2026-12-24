@@ -66,8 +66,9 @@ printf '%s\n' '"fn rank"' '"struct (Query|Term)"' | target/release/rr regex --ba
 ```
 
 Use `regex --batch` for regular expressions. The first scan records a
-compact filter of three-byte sequences for each readable file. Later
-requests skip impossible files and verify candidates with the regex engine.
+compact filter of three- and six-byte sequences for each readable file.
+Later requests use the trigram plan and, where possible, a required literal
+to skip impossible files. The regex engine verifies every candidate.
 The output matches single-pattern JSON searches. Each filter uses 16 bytes
 to 8 KiB plus path and bookkeeping. Collisions and unrestricted patterns
 can cause extra reads. The source tree must remain unchanged.

@@ -5,7 +5,7 @@ use std::{
 };
 
 use repo_reaper_documents::{DocumentCatalog, DocumentMetadata, DocumentRegistry};
-use repo_reaper_regex_plan::literal_pattern;
+use repo_reaper_regex_plan::plan_with_literal;
 use repo_reaper_types::DocId;
 
 use super::{
@@ -40,7 +40,7 @@ impl TrigramIndex<FileSystemCorpus> {
         mut emit: impl FnMut(RegexMatchRef<'_>) -> std::io::Result<()>,
     ) -> Result<usize, RegexSearchError> {
         let regex = regex::Regex::new(pattern).map_err(RegexSearchError::InvalidPattern)?;
-        let paths = self.ordered_paths(self.verification_set(pattern));
+        let paths = self.ordered_paths(self.experimental_masked_candidates_for_regex(pattern));
         super::engine::visit_paths(paths.into_iter(), &regex, &mut emit).map_err(Into::into)
     }
 }
@@ -163,11 +163,9 @@ where
     }
 
     pub fn experimental_masked_candidates_for_regex(&self, pattern: &str) -> BTreeSet<DocId> {
-        let plain_candidates = self.candidates_for_regex(pattern);
-        match literal_pattern(pattern) {
-            Some(literal) => candidate_mask::filter(&self.postings, &literal, plain_candidates),
-            None => plain_candidates,
-        }
+        let (plan, literal) = plan_with_literal(pattern);
+        let candidates = self.candidates_for_regex_plan(&plan);
+        candidate_mask::filter(&self.postings, &literal, candidates)
     }
 
     pub fn experimental_masked_candidates_for_literal(&self, literal: &str) -> BTreeSet<DocId> {
@@ -241,24 +239,18 @@ where
         })
     }
 
-    /// Use the conservative plan for general patterns and positional hints for
-    /// exact literals. Every retained document still goes through the matcher.
+    /// Filter candidates using the plan and positional hints for a mandatory
+    /// literal. Every retained document still goes through the matcher.
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.regex.indexed", level = "info", skip_all, fields(bytes = pattern.len(), documents = self.num_docs())))]
     pub fn search_regex(&self, pattern: &str) -> Result<RegexSearchResult, RegexSearchError> {
         let regex = regex::Regex::new(pattern).map_err(RegexSearchError::InvalidPattern)?;
-        Ok(
-            self.verify(self.verification_set(pattern), |path, content, out| {
+        Ok(self.verify(
+            self.experimental_masked_candidates_for_regex(pattern),
+            |path, content, out| {
                 let ranges = regex.find_iter(content).map(|m| m.range());
                 out.extend(matches_from_ranges(path, content, ranges).map(|m| m.into_owned()));
-            }),
-        )
-    }
-
-    fn verification_set(&self, pattern: &str) -> BTreeSet<DocId> {
-        match literal_pattern(pattern) {
-            Some(literal) => self.experimental_masked_candidates_for_literal(&literal),
-            None => self.candidates_for_regex(pattern),
-        }
+            },
+        ))
     }
 
     fn ordered_paths(&self, candidates: BTreeSet<DocId>) -> Vec<&Path> {

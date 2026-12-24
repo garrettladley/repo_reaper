@@ -4,7 +4,7 @@ pub mod pattern;
 
 use regex::{Regex, RegexBuilder};
 use regex_syntax::hir::{Class, Hir, HirKind};
-use repo_reaper_regex_plan::{Plan, plan_admits, plan_pattern};
+use repo_reaper_regex_plan::{Plan, plan_admits, plan_with_literal};
 
 const MAX_PATTERN_LEN: usize = 2048;
 const MAX_WITNESS_LEN: usize = 4096;
@@ -14,7 +14,7 @@ pub fn check(pattern: &str, text: &str, choices: &[u8]) {
     if pattern.len() > MAX_PATTERN_LEN {
         return;
     }
-    let plan = plan_pattern(pattern);
+    let (plan, required) = plan_with_literal(pattern);
     let Ok(regex) = RegexBuilder::new(pattern)
         .size_limit(1 << 20)
         .dfa_size_limit(1 << 20)
@@ -23,16 +23,16 @@ pub fn check(pattern: &str, text: &str, choices: &[u8]) {
         return;
     };
 
-    check_text(pattern, &regex, &plan, text);
-    check_text(pattern, &regex, &plan, pattern);
+    check_text(pattern, &regex, &plan, &required, text);
+    check_text(pattern, &regex, &plan, &required, pattern);
 
     let letters = pattern
         .chars()
         .filter(|char_| char_.is_alphanumeric())
         .collect::<String>();
-    check_text(pattern, &regex, &plan, &letters.to_uppercase());
-    check_text(pattern, &regex, &plan, &letters.to_lowercase());
-    check_text(pattern, &regex, &plan, &letters);
+    check_text(pattern, &regex, &plan, &required, &letters.to_uppercase());
+    check_text(pattern, &regex, &plan, &required, &letters.to_lowercase());
+    check_text(pattern, &regex, &plan, &required, &letters);
 
     let Ok(hir) = regex_syntax::parse(pattern) else {
         return;
@@ -44,14 +44,24 @@ pub fn check(pattern: &str, text: &str, choices: &[u8]) {
         };
         let mut witness = String::new();
         if derive(&hir, &mut choices, &mut witness).is_some() {
-            check_text(pattern, &regex, &plan, &witness);
-            check_text(pattern, &regex, &plan, &format!("{text}{witness}{text}"));
+            check_text(pattern, &regex, &plan, &required, &witness);
+            check_text(
+                pattern,
+                &regex,
+                &plan,
+                &required,
+                &format!("{text}{witness}{text}"),
+            );
         }
     }
 }
 
-fn check_text(pattern: &str, regex: &Regex, plan: &Plan, text: &str) {
+fn check_text(pattern: &str, regex: &Regex, plan: &Plan, required: &str, text: &str) {
     if regex.is_match(text) {
+        assert!(
+            text.contains(required),
+            "{pattern:?} did not require {required:?}"
+        );
         assert!(
             plan_admits(plan, text),
             "{pattern:?} matches {text:?}, which its plan rejects: {plan:?}"

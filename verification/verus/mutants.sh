@@ -99,6 +99,11 @@ mutant trigram-window-overruns string_plan \
     'while i < string.len() - 2 {' \
     'while i < string.len() - 1 {'
 
+mutant first-branch-is-required required_literal \
+    'Shape::Opaque | Shape::Alternate(_) => empty,' \
+    'Shape::Opaque => empty,
+        Shape::Alternate(arms) => if arms.is_empty() { empty } else { required_literal(&arms[0]) },' literal
+
 kernel=$here/../../crates/search-kernel/src
 mutant equal-key-skipped lower_bound 'rows[mid].0 < key' 'rows[mid].0 <= key' ordered
 mutant update-wrong-key upsert 'rows[at] = (key, value)' 'rows[at] = (0, value)' ordered
@@ -141,7 +146,9 @@ mutant strip-one-field-word field_words 'Some(4 + gaps as usize)' 'Some(3 + gaps
 mutant allow-zero-field-gap valid_positions 'gap == 0 || gap > last - current' 'gap > last - current' packed
 mutant decoder-drops-final-gap positions 'while i < self.gaps.len()' 'while i + 1 < self.gaps.len()' window
 mutant clear-neighbor-bit mark_key "record_bit(prior, key" "record_bit(0, key" signature
-mutant ignore-last-triple record_triples "i < bytes.len() - 2" "i < bytes.len() - 3" signature
+mutant ignore-last-triple record_windows "i < bytes.len() - 2" "i < bytes.len() - 3" signature
+mutant wrong-wide-history record_windows 'oldest = middle;' 'oldest = latest;' signature
+mutant wrong-wide-shift six_key 'wide << 5' 'wide << 4' signature
 mutant wrong-triple-byte triple_key "(c as u32)" "(b as u32)" signature
 
 if [[ $failures -gt 0 ]]; then

@@ -1,6 +1,6 @@
 //! Independent byte-window model for variable-size document filters.
 use hegel::{Hegel, Settings, TestCase, generators as gs};
-use repo_reaper_search_kernel::{may_have_key, record_triples, triple_key};
+use repo_reaper_search_kernel::{may_have_key, record_windows, triple_key};
 
 #[test]
 fn every_byte_triple_survives_collisions_and_folding() {
@@ -17,7 +17,7 @@ fn every_byte_triple_survives_collisions_and_folding() {
         let width = usize::from(tc.draw(gs::integers::<u8>().max_value(31)));
         let mut words = vec![0; width];
         let mut model = vec![0; width];
-        record_triples(&mut words, &bytes);
+        record_windows(&mut words, &bytes);
         for window in bytes.windows(3) {
             let packed = u32::from_le_bytes([window[0], window[1], window[2], 0]);
             let key = ((u64::from(packed) * 2654435761) >> 16) as u16;
@@ -26,6 +26,18 @@ fn every_byte_triple_survives_collisions_and_folding() {
                 model[(usize::from(key) / 16) & (width - 1)] |= 1u16 << (key % 16);
             }
             assert!(may_have_key(&words, key));
+        }
+        for bytes in bytes.windows(6) {
+            let pack = |index| {
+                let bytes: &[u8] = &bytes[index..];
+                let packed = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], 0]);
+                ((u64::from(packed) * 2654435761) >> 16) as u16
+            };
+            let joined = pack(0).rotate_left(5) ^ pack(3);
+            if width != 0 {
+                model[(usize::from(joined) / 16) & (width - 1)] |= 1u16 << (joined % 16);
+            }
+            assert!(may_have_key(&words, joined));
         }
         assert_eq!(model, words);
     })

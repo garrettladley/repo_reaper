@@ -84,3 +84,22 @@ theorem triple_prefix {C B : Type} (encode : C → List B)
   · rw [List.flatMap_append, List.flatMap_append, ← List.append_assoc _ (gram.drop 3),
       List.append_assoc _ (gram.take 3) (gram.drop 3), List.take_append_drop]
 end Retrieval.Regex
+
+namespace Retrieval.Regex
+
+/-- Any byte window taken from a required run, at any offset and width,
+    occurs in the encoded source. The premise factors encoding over the
+    character concatenation. -/
+theorem run_windows {C B : Type} (encode : C → List B)
+    (before run after : List C) (start width : ℕ) :
+    ∃ left right : List B,
+      (before ++ run ++ after).flatMap encode =
+        left ++ ((run.flatMap encode).drop start).take width ++ right := by
+  let bytes := run.flatMap encode
+  refine ⟨before.flatMap encode ++ bytes.take start,
+          (bytes.drop start).drop width ++ after.flatMap encode, ?_⟩
+  rw [List.flatMap_append, List.flatMap_append, ← List.append_assoc _ ((bytes.drop start).drop width),
+      List.append_assoc _ _ ((bytes.drop start).drop width), List.take_append_drop,
+      List.append_assoc _ (bytes.take start), List.take_append_drop]
+
+end Retrieval.Regex
