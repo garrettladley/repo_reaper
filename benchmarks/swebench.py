@@ -13,6 +13,7 @@ import tempfile
 import time
 
 from issues import ripgrep, searches, targets
+from passages import attach
 
 DATASETS = {
     'verified': ('princeton-nlp/SWE-bench_Verified',
@@ -150,7 +151,7 @@ def prepare(cache, task):
     print(task['id'], data['files'], data['bytes'], 'excluded targets:', data['missing'], flush=True)
 
 
-def evaluate(cache, task, binary, algo, timeout):
+def evaluate(cache, task, binary, algo, timeout, lines=None):
     dest = task_dir(cache, task)
     data = json.loads((dest / f"{task['id']}.json").read_text())
     # Do not expose the patch, changed paths or hunk lines to the ranker.
@@ -163,12 +164,15 @@ def evaluate(cache, task, binary, algo, timeout):
         json.dump(request, payload)
         payload.flush()
         args = [binary, '--evaluate', '--eval-data', payload.name, '--eval-format', 'json', '--top-n', '10']
+        if lines:
+            args += ['--eval-passages', '--lines', str(lines)]
         if algo:
             args += ['--ranking-algorithm', algo]
         start = time.perf_counter()
         output = subprocess.check_output(args, timeout=timeout)
         elapsed = time.perf_counter() - start
-    results = json.loads(output)['file_retrieval']['queries']
+    report = json.loads(output)
+    results = report['file_retrieval']['queries']
     if [r['query'] for r in results] != list(data['queries'].values()):
         raise ValueError('query count or order changed')
     ranked = {key: r['retrieved_docs'] for key, r in zip(data['queries'], results)}
@@ -176,6 +180,8 @@ def evaluate(cache, task, binary, algo, timeout):
     for paths in ranked.values():
         if len(set(paths)) != len(paths) or len(paths) > 10:
             raise ValueError('duplicate paths or cutoff exceeded')
+    if lines:
+        attach(report['passages'], ranked, dest / 'tree', data, task, lines)
     data['query_hash'] = digest(json.dumps(data.pop('queries'), sort_keys=True))
     data.pop('literals')
     return {**{k: task[k] for k in ('id', 'repo', 'base', 'dataset')}, **data,
@@ -192,6 +198,8 @@ def run(args, selected):
             row = json.loads(line)
             if (row['binary'], row['algo'], row['split']) != (tag, args.algo, args.split):
                 raise ValueError('resume requires the same binary, algorithm and split')
+            if row.get('lines') != args.lines:
+                raise ValueError('different passage budget')
             previous[row['id']] = row
         if not previous.keys() <= {task['id'] for task in selected}:
             raise ValueError('incompatible task list')
@@ -203,7 +211,7 @@ def run(args, selected):
                 if old['base'] != task['base'] or old['query_hash'] != digest(json.dumps(queries, sort_keys=True)):
                     raise ValueError('cannot resume a different benchmark')
                 continue
-            row = evaluate(args.cache, task, args.binary, args.algo, args.timeout)
+            row = evaluate(args.cache, task, args.binary, args.algo, args.timeout, args.lines)
             row.update(binary=tag, algo=args.algo, split=args.split)
             print(json.dumps(row), file=output, flush=True)
             print(task['id'], f"{row['seconds']:.3f}s", file=sys.stderr, flush=True)
@@ -220,7 +228,10 @@ def main():
     parser.add_argument('--output', type=Path)
     parser.add_argument('--resume', action='store_true')
     parser.add_argument('--timeout', type=int, default=240)
+    parser.add_argument('--lines', type=int, help='also measure predicted ranges at this line budget')
     args = parser.parse_args()
+    if args.lines is not None and args.lines < 1:
+        parser.error('expected positive --lines')
     args.cache.mkdir(exist_ok=True, parents=True)
     selected = [case for case in cases(args.cache, args.action == 'fetch')
                 if split(case['repo']) == args.split and (not args.repo or case['repo'] in args.repo)]

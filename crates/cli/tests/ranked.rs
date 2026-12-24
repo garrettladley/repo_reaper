@@ -152,3 +152,45 @@ fn statuses_distinguish_misses_from_invalid_arguments() {
     let out = search(root, &["regex", "needle", "x"]);
     assert!(out.status.success(), "{out:?}");
 }
+
+#[test]
+fn eval_passages_agree_with_search_and_omit_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(
+        root.join("src/a.py"),
+        "\n# private_code\nvalue = targetName()\n",
+    )
+    .unwrap();
+    let payload = serde_json::json!({
+        "local_root": root.join("src"),
+        "examples": [
+            {"query":"targetName","query_shape":"conceptual","narrative":"","results":[]},
+            {"query":"nothinghere","query_shape":"conceptual","narrative":"","results":[]}
+        ]
+    });
+    fs::write(root.join("eval.json"), payload.to_string()).unwrap();
+    let out = search(
+        root,
+        &[
+            "--evaluate",
+            "--eval-data",
+            "eval.json",
+            "--eval-passages",
+            "--eval-format",
+            "json",
+        ],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("private_code"));
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let hit = hits(search(root, &["targetName", "src", "--json"]))
+        .pop()
+        .unwrap();
+    let predicted = &report["passages"][0][0];
+    for key in ["start", "end", "start_byte", "end_byte"] {
+        assert_eq!(predicted[key], hit[key]);
+    }
+    assert_eq!(report["passages"][1], serde_json::json!([]));
+}

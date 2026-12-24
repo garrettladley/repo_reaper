@@ -95,3 +95,25 @@ wall time and CPU milliseconds plus peak RSS per child in MiB via wait4 on
 macOS or Linux. The file cache is warm. Unless a cache directory is provided
 each process builds an index from scratch. Keep cache directories separate
 when comparing binaries with different snapshot schemas.
+
+## Localizing a change within a file
+
+Add `--lines 21` to the Python runner to collect source coordinates and
+measure localization. The CLI's `--evaluate --eval-format json --eval-passages`
+exports one predicted range per returned path, in query and rank order.
+It omits the source text. The runner checks byte and line offsets against
+the pre-fix files. Report timings separately from a plain file-only run.
+
+The comparisons hold the ranked paths fixed. Each method has the same
+line and 4096-byte limits per file. `head` starts at the first line. `first`
+centers the first case-sensitive occurrence of any of the three issue-derived
+literals and falls back to the header. Actual bytes vary by line length.
+`hit` measures whether any returned span intersects a change, `file_recall`
+counts gold files with a localized change, and `edit_recall` is the fraction
+of changed blocks covered, averaged per issue. A block consists of consecutive
+deletions or replacements. Pure insertions use the preceding line or line 1
+at the start of a file. Context lines between changes never earn credit.
+Overlap uses inclusive line ranges, including a partially shown long line.
+These labels miss useful unmodified callers and may reward edits unrelated
+to the primary bug. The existing whole-file evidence metrics have a different
+denominator and should be interpreted separately.

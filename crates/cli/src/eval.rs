@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
-use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
+use rayon::iter::{IndexedParallelIterator, IntoParallelRefIterator, ParallelIterator};
 use repo_reaper_evaluation::{
     Evaluation, EvaluationCorpus, EvaluationData, EvaluationReport, RawEvaluationData, TestSet,
     dataset::Relevance,
@@ -14,6 +14,7 @@ use repo_reaper_evaluation::{
     metrics::{GroundednessResult, TestQuery, TokenEfficiencyEvaluation},
 };
 use repo_reaper_index::InvertedIndex;
+use repo_reaper_passages::PassageQuery;
 use repo_reaper_query::QueryExpansionConfig;
 use repo_reaper_ranking::RankingAlgo;
 use repo_reaper_tokenizer::{Config as ReaperConfig, n_gram_transform};
@@ -90,6 +91,9 @@ struct TokenEfficiencyComparison {
 }
 
 pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Result<()> {
+    if args.eval_passages && !matches!(args.eval_format, EvalOutputFormat::Json) {
+        bail!("--eval-passages requires --eval-format json");
+    }
     let file_content = fs::read_to_string(&args.eval_data).with_context(|| {
         format!(
             "failed to read evaluation data from {}",
@@ -244,6 +248,42 @@ pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Re
 
     match args.eval_format {
         EvalOutputFormat::Pretty => print_pretty_evaluation(&evaluation_report),
+        EvalOutputFormat::Json if args.eval_passages => {
+            let scope = crate::scope::Scope::new(&index_root)?;
+            let passages = evaluation_data
+                .examples
+                .par_iter()
+                .zip(&evaluation_report.file_retrieval.queries)
+                .map(|(example, result)| {
+                    let query =
+                        crate::ranked::effective_query(args, &inverted_index, &example.query);
+                    let plan = PassageQuery::new(&inverted_index, &query, config);
+                    result
+                        .retrieved_docs
+                        .iter()
+                        .map(|path| {
+                            let source = scope.read(path)?;
+                            let analyzer = crate::ranked::analyzer(path, &args.ranking_algorithm);
+                            Ok(plan
+                                .select(&source, analyzer, args.lines)
+                                .map(|p| PredictedRange {
+                                    start: p.start,
+                                    end: p.end,
+                                    start_byte: p.start_byte,
+                                    end_byte: p.end_byte,
+                                }))
+                        })
+                        .collect::<Result<Vec<_>>>()
+                })
+                .collect::<Result<Vec<_>>>()?;
+            serde_json::to_writer(
+                std::io::stdout().lock(),
+                &PassageReport {
+                    report: &evaluation_report,
+                    passages,
+                },
+            )?;
+        }
         EvalOutputFormat::Json => {
             let json = serde_json::to_string_pretty(&evaluation_report)
                 .context("failed to serialize evaluation report")?;
@@ -252,6 +292,21 @@ pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Re
     }
 
     Ok(())
+}
+
+#[derive(serde::Serialize)]
+struct PredictedRange {
+    start: usize,
+    end: usize,
+    start_byte: usize,
+    end_byte: usize,
+}
+
+#[derive(serde::Serialize)]
+struct PassageReport<'a> {
+    #[serde(flatten)]
+    report: &'a EvaluationReport,
+    passages: Vec<Vec<Option<PredictedRange>>>,
 }
 
 fn print_pretty_evaluation(evaluation: &repo_reaper_evaluation::metrics::EvaluationReport) {

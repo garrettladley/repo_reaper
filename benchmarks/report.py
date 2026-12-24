@@ -8,6 +8,7 @@ import random
 import statistics
 
 from issues import metrics
+from passages import score_spans
 
 
 def load(path):
@@ -33,6 +34,40 @@ def interval(deltas):
     return [estimates[50], estimates[1949]]
 
 
+def means(values):
+    return {key: statistics.mean(v[key] for v in values) for key in values[0]}
+
+
+def paired(rows, current, previous, key):
+    deltas = defaultdict(list)
+    wins = losses = 0
+    for (ident, row), score in zip(rows.items(), current):
+        delta = score[key] - previous[ident][key]
+        deltas[row['repo']].append(delta)
+        wins += int(delta > 0)
+        losses += int(delta < 0)
+    return {key + '_delta': statistics.mean(d for v in deltas.values() for d in v),
+            key + '_delta_ci95': interval(deltas), 'wins': wins, 'losses': losses}
+
+
+def passages(rows, k):
+    sample = next(iter(rows.values()))
+    if not all(row['lines'] == sample['lines'] for row in rows.values()):
+        raise ValueError('different passage budgets')
+    summary = {'lines': sample['lines'],
+               'edits': sum(len(edits) for row in rows.values() for edits in row['edits'].values())}
+    for query, sources in sample['windows'].items():
+        def scores(row, source):
+            return score_spans(row['ranked'][query], row['windows'][query][source], row['edits'], k)
+        variants = {source: {ident: scores(row, source) for ident, row in rows.items()}
+                    for source in sources}
+        result = {key: means(list(values.values())) for key, values in variants.items()}
+        for source in variants.keys() - {'rr'}:
+            result['rr_vs_' + source] = paired(rows, variants['rr'].values(), variants[source], 'edit_recall')
+        summary[query] = result
+    return summary
+
+
 def summarize(rows, baseline=None, k=10):
     if baseline is not None:
         if rows.keys() != baseline.keys():
@@ -50,21 +85,16 @@ def summarize(rows, baseline=None, k=10):
         'seconds': sum(row['seconds'] for row in rows.values()),
         'k': k,
     }
+    if 'windows' in next(iter(rows.values())):
+        summary['passages'] = passages(rows, k)
     for query in next(iter(rows.values()))['ranked']:
         def values(row):
             return metrics(row['ranked'][query], row['relevant'], k)
         current = [values(row) for row in rows.values()]
-        aggregate = {key: statistics.mean(result[key] for result in current) for key in current[0]}
-        if baseline is not None:
-            deltas = defaultdict(list)
-            wins = losses = 0
-            for (ident, row), score in zip(rows.items(), current):
-                delta = score['recall'] - values(baseline[ident])['recall']
-                deltas[row['repo']].append(delta)
-                wins += int(delta > 0)
-                losses += int(delta < 0)
-            aggregate.update(recall_delta=statistics.mean(d for v in deltas.values() for d in v),
-                             recall_delta_ci95=interval(deltas), wins=wins, losses=losses)
+        aggregate = means(current)
+        if baseline is not None and all(query in row['ranked'] for row in baseline.values()):
+            previous = {ident: values(row) for ident, row in baseline.items()}
+            aggregate.update(paired(rows, current, previous, 'recall'))
         summary[query] = aggregate
     return summary
 

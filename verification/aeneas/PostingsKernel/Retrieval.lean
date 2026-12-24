@@ -362,3 +362,16 @@ theorem preserve_index (data moved : ℕ → Option ℕ) (hole last victim tail 
   simp [hl, hs]
 
 end Retrieval.Rows
+
+namespace Retrieval.Passage
+
+/-- The inclusive overlap test used for pre-edit and returned line spans. -/
+theorem intersects (lo hi start stop : ℕ) (a : lo ≤ hi) (b : start ≤ stop) :
+    lo ≤ stop ∧ start ≤ hi ↔ ∃ line, lo ≤ line ∧ line ≤ hi ∧ start ≤ line ∧ line ≤ stop := by
+  constructor
+  · rintro ⟨left, right⟩
+    exact ⟨max lo start, by omega⟩
+  · rintro ⟨line, bounds⟩
+    omega
+
+end Retrieval.Passage

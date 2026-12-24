@@ -58,6 +58,9 @@ struct Args {
     /// Evaluation output format
     #[clap(long, value_enum, default_value = "pretty")]
     eval_format: EvalOutputFormat,
+    /// Add predicted source ranges in query and rank order to JSON evaluation
+    #[arg(long, requires = "evaluate", conflicts_with = "eval_compare")]
+    eval_passages: bool,
     /// Compare the current evaluation report against a saved JSON baseline
     #[clap(long)]
     eval_compare: Option<PathBuf>,

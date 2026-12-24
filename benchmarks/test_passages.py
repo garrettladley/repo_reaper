@@ -1,0 +1,49 @@
+import unittest
+
+from passages import MAX_BYTES, edits, fixed_window, score_spans, validate
+
+
+class PassageTest(unittest.TestCase):
+    def test_unmodified_context_is_not_an_edit(self):
+        patch = """diff --git a/model.py b/model.py
+--- a/model.py
++++ b/model.py
+@@ -12,5 +12,4 @@
+ line 12
+-old
++new
+ middle
+-old
+ end
+@@ -29,0 +29,1 @@
++more"""
+        blocks = edits(patch)
+        self.assertEqual(blocks, {'model.py': [(13, 13), (15, 15), (29, 29)]})
+        middle = dict(start=14, end=14, start_byte=7, end_byte=16)
+        self.assertEqual(score_spans(['model.py'], [middle], blocks, 10)['hit'], 0)
+        span = dict(start=13, end=15, start_byte=0, end_byte=21)
+        scores = score_spans(['x', 'model.py'], [middle, span], blocks, 10)
+        self.assertEqual(scores, dict(hit=1.0, mrr=0.5, file_recall=1, edit_recall=2 / 3, bytes=30))
+        self.assertEqual(score_spans(['x', 'model.py'], [middle, span], blocks, 1)['hit'], 0)
+
+    def test_byte_caps_clamping_and_crlf(self):
+        for text in [b'', b'\r\n', b'a\r\nb\r\nneedle', b'needle\nsecond\n',
+                     ('🌎' * 3000 + 'needle' + 'α' * 3000).encode()]:
+            for width in [1, 3, 21]:
+                span = fixed_window(text, width, ['needle'])
+                validate(text, span, width)
+                if b'needle' in text:
+                    self.assertIn(b'needle', text[span['start_byte']:span['end_byte']])
+                    self.assertLessEqual(span['end_byte'] - span['start_byte'], MAX_BYTES)
+
+    def test_bad_predictions_rejected(self):
+        text = 'α\nnext'.encode()
+        for a, b in [(0, 1), (0, 0), (-1, 2), (0, 8), (0, 7), (3, 6)]:
+            with self.assertRaises(ValueError):
+                validate(text, dict(start=1, end=1, start_byte=a, end_byte=b), 2)
+        with self.assertRaises(ValueError):
+            score_spans(['x', 'x'], [None, None], {'x': [(1, 1)]}, 2)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     io::{self, BufWriter, IsTerminal, Write},
     path::Path,
 };
@@ -41,11 +42,25 @@ pub(crate) fn analyzer(path: &Path, algo: &RankingAlgo) -> FieldAnalyzer {
     }
 }
 
+pub(crate) fn effective_query<'a>(
+    args: &Args,
+    index: &InvertedIndex,
+    query: &'a AnalyzedQuery,
+) -> Cow<'a, AnalyzedQuery> {
+    if args.feedback_expansion
+        && let Some(seed) = args.ranking_algorithm.rank(index, query, args.top_n.min(3))
+    {
+        Cow::Owned(expand_query_with_feedback(index, query, &seed.0, 6))
+    } else {
+        Cow::Borrowed(query)
+    }
+}
+
 pub(crate) fn run(args: &Args, config: &ReaperConfig, text: &str) -> Result<bool> {
     let scope = Scope::new(args.root())?;
     let options = live_search_options(args);
     let algo = &args.ranking_algorithm;
-    let mut query = analyze_query(
+    let query = analyze_query(
         config,
         algo,
         text,
@@ -53,11 +68,7 @@ pub(crate) fn run(args: &Args, config: &ReaperConfig, text: &str) -> Result<bool
         options.feedback_expansion,
     );
     let index = prepare_ranked_search(scope.root(), config, algo, &options, &query)?;
-    if args.feedback_expansion
-        && let Some(seed) = algo.rank(&index, &query, args.top_n.min(3))
-    {
-        query = expand_query_with_feedback(&index, &query, &seed.0, 6);
-    }
+    let query = effective_query(args, &index, &query);
     let plan = (!args.files).then(|| PassageQuery::new(&index, &query, config));
     let stdout = io::stdout();
     let terminal = stdout.is_terminal();
