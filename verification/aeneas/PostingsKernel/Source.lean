@@ -132,3 +132,39 @@ theorem checked_retry {Raw Path Result : Type} [DecidableEq Path]
     cases h : build s <;> simp [h]
 
 end Retrieval.Paths
+
+namespace Retrieval.Source
+
+/-- Combining pieces verified against the same source yields exactly
+    their union, whether the new piece is nested, touches or extends it. -/
+theorem append_uncovered (source : Bytes) (covered start width : ℕ)
+    (touch : start ≤ covered) :
+    source.take covered ++ ((source.drop start).take width).drop (min (covered-start) width) =
+      source.take (max covered (start+width)) := by
+  by_cases inside : width ≤ covered - start
+  · rw [min_eq_right inside, max_eq_left (by omega), List.drop_take]
+    simp
+  · rw [min_eq_left (by omega), max_eq_right (by omega), List.drop_take, List.drop_drop]
+    have split := List.take_append_drop covered (source.take (start + width))
+    rw [List.take_take, min_eq_left (by omega), List.drop_take] at split
+    rw [show start + (covered-start) = covered by omega,
+        show width - (covered-start) = start + width - covered by omega]
+    exact split
+
+/-- Consuming whole windows before a requested line preserves the
+    global line number, including windows with no newline at all. -/
+theorem skip_window (before window rest : Bytes) (line : ℕ)
+    (remaining : window.count 10 ≤ line) :
+    (before ++ window ++ rest).count 10 = before.count 10 + line ↔
+    rest.count 10 = line - window.count 10 := by
+  simp only [List.count_append]
+  omega
+
+/-- A byte hint immediately following a line feed is the unique start
+    with this line number. A later such hint crosses another line feed. -/
+theorem unique_start (prior gap : Bytes) :
+    prior.count 10 < (prior ++ gap ++ [10]).count 10 := by
+  simp only [List.count_append, List.count_singleton_self]
+  omega
+
+end Retrieval.Source

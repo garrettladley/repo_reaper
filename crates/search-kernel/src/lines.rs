@@ -95,6 +95,27 @@ pub fn adjacent_lines(
     }
 }
 
+/// Number of bytes of the next piece already present at the current end.
+/// The two starts are source offsets. A gap starts a fresh group.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures
+        out.is_some() <==> first <= next <= first + length,
+        out matches Some(n) ==> (
+            n <= incoming && next + n <= first + length
+            && (n == incoming || next + n == first + length)
+            && first + length + incoming - n ==
+                if first + length >= next + incoming { first + length } else { next + incoming }
+        ),
+))]
+pub fn covered_bytes(first: usize, length: usize, next: usize, incoming: usize) -> Option<usize> {
+    if next < first || next - first > length {
+        return None;
+    }
+    let shared = length - (next - first);
+    Some(if shared < incoming { shared } else { incoming })
+}
+
 /// Rebase a one-based source line without forming a potentially overflowing
 /// exclusive block end. A zero start and an empty block are always invalid.
 #[inline]
@@ -143,6 +164,14 @@ mod tests {
         assert_eq!(checked_line_range(1, 0, 1), None);
     }
     quickcheck::quickcheck! {
+        fn overlap_agrees_with_wide_endpoints(a:usize, n:usize, b:usize, m:usize) -> bool {
+            let right = a as u128 + n as u128;
+            let expected = if a <= b && b as u128 <= right {
+                Some((right - b as u128).min(m as u128) as usize)
+            } else { None };
+            super::covered_bytes(a,n,b,m)==expected
+        }
+
         fn any_partition_has_the_same_lines(raw: Vec<u8>, split: usize) -> bool {
             let bytes = raw.into_iter().map(|x| x % 16).collect::<Vec<_>>();
             let boundary = split % (bytes.len() + 1);

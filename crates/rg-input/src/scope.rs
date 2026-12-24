@@ -1,6 +1,9 @@
 //! Scope one search to a file or to the regular files beneath a directory.
 
-use std::path::{Component, Path, PathBuf};
+use std::{
+    fs::File,
+    path::{Component, Path, PathBuf},
+};
 
 use anyhow::{Context, Result, ensure};
 
@@ -53,19 +56,25 @@ impl Scope {
     }
 
     pub fn read(&self, relative: &Path) -> Result<String> {
+        let file = self.open(relative)?;
+        repo_reaper_fs_walk::read_regular_source(file)
+            .with_context(|| format!("cannot read {}", relative.display()))
+    }
+
+    pub(super) fn open(&self, relative: &Path) -> Result<File> {
         let path = self.prefix().join(relative);
-        self.read_path(&path, relative)
+        self.open_path(&path, relative)
             .with_context(|| format!("cannot read {}", relative.display()))
     }
 
     #[cfg(target_os = "macos")]
-    fn read_path(&self, path: &Path, relative: &Path) -> Result<String> {
+    fn open_path(&self, path: &Path, relative: &Path) -> Result<File> {
         use std::{
             fs::OpenOptions,
             os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
         };
 
-        // Inputs have already been canonicalized. Reject a replaced ancestor
+        // A direct spelling must be canonical. Reject symlinked ancestors
         // at open, then compare the descriptor path before reading any bytes.
         ensure!(
             self.checked_relative(path)? == relative,
@@ -80,11 +89,11 @@ impl Scope {
             Path::new(std::ffi::OsStr::from_bytes(actual.as_bytes())) == path,
             "source path changed during search"
         );
-        Ok(repo_reaper_fs_walk::read_regular_source(file)?)
+        Ok(file)
     }
 
     #[cfg(not(target_os = "macos"))]
-    fn read_path(&self, path: &Path, relative: &Path) -> Result<String> {
+    fn open_path(&self, path: &Path, relative: &Path) -> Result<File> {
         let canonical = path
             .canonicalize()
             .with_context(|| format!("cannot resolve {}", relative.display()))?;
@@ -92,6 +101,6 @@ impl Scope {
             self.checked_relative(&canonical)? == relative && canonical.is_file(),
             "source path changed during search"
         );
-        Ok(repo_reaper_fs_walk::read_source(&canonical)?)
+        Ok(File::open(&canonical)?)
     }
 }

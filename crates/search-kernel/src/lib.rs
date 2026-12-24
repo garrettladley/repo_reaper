@@ -17,7 +17,7 @@ mod hits;
 pub use hits::{HitWidth, hit_width, pop_hit, prepend_hit};
 mod lines;
 mod record;
-pub use lines::{adjacent_lines, advance_line, checked_line_range, line_in_block};
+pub use lines::{adjacent_lines, advance_line, checked_line_range, covered_bytes, line_in_block};
 pub use record::path_size;
 mod marker;
 pub use marker::{dotted_version, header_marker};

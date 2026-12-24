@@ -4,7 +4,7 @@
 mod decode;
 mod paths;
 mod scope;
-
+mod verify;
 use std::{
     collections::BTreeMap,
     io::BufRead,
@@ -15,8 +15,9 @@ use anyhow::{Context, Result, ensure};
 use decode::decode;
 pub use paths::{read_paths, try_load_paths};
 use rayon::prelude::*;
-use repo_reaper_search_kernel::{adjacent_lines, checked_line_range};
+use repo_reaper_search_kernel::adjacent_lines;
 pub use scope::Scope;
+use verify::read_verified;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Block {
@@ -32,6 +33,21 @@ impl AsRef<str> for Block {
 }
 
 pub type Matches = BTreeMap<PathBuf, Vec<Block>>;
+
+/// Exercise the production row merger and streaming reader in memory.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn verify_rows<'a, const CHUNK: usize>(
+    source: &[u8],
+    rows: impl IntoIterator<Item = (usize, Option<usize>, &'a str, bool)>,
+) -> Result<Vec<Block>> {
+    ensure!(CHUNK > 0, "empty read window");
+    let mut pending = Pending::default();
+    for (line, byte, value, matched) in rows {
+        pending.push(line, byte, value, matched)?;
+    }
+    verify::verified::<CHUNK>(source, source.len() as u64, &pending)
+}
 
 struct Row {
     first: usize,
@@ -98,62 +114,6 @@ impl Pending {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Span {
-    lo: usize,
-    hi: usize,
-    matched: bool,
-}
-
-/// Merge only overlapping or touching intervals. A free-standing context
-/// region cannot turn into a candidate by itself.
-fn coalesce(spans: &mut [Span]) -> impl Iterator<Item = Span> + '_ {
-    spans.sort_unstable_by_key(|s| s.lo);
-    let mut rows = spans.iter().copied().peekable();
-    std::iter::from_fn(move || {
-        let mut current = rows.next()?;
-        while let Some(next) = rows.next_if(|s| s.lo <= current.hi) {
-            current.hi = current.hi.max(next.hi);
-            current.matched |= next.matched;
-        }
-        Some(current)
-    })
-    .filter(|s| s.matched)
-}
-
-fn verified(source: &str, Pending { text, rows }: &Pending) -> Result<Vec<Block>> {
-    let mut bounds = vec![0];
-    bounds.extend(memchr::memchr_iter(b'\n', source.as_bytes()).map(|n| n + 1));
-    if bounds.last() != Some(&source.len()) {
-        bounds.push(source.len());
-    }
-    let mut spans = Vec::with_capacity(rows.len());
-    let mut start_byte = 0;
-    for row in rows {
-        let value = &text[start_byte..row.end];
-        start_byte = row.end;
-        let (lo, hi) = checked_line_range(row.first, row.lines, bounds.len() - 1)
-            .context("ripgrep line range is outside the current source")?;
-        let start = bounds[lo];
-        ensure!(
-            row.offset.is_none_or(|offset| offset == start) && &source[start..bounds[hi]] == value,
-            "ripgrep coordinates or text do not match current source"
-        );
-        spans.push(Span {
-            lo,
-            hi,
-            matched: row.matched,
-        });
-    }
-    Ok(coalesce(&mut spans)
-        .map(|s| Block {
-            first_line: s.lo + 1,
-            start_byte: bounds[s.lo],
-            content: source[bounds[s.lo]..bounds[s.hi]].to_owned(),
-        })
-        .collect())
-}
-
 /// Read any number of concatenated ripgrep streams. Resolve paths relative
 /// to the process working directory just as ripgrep does. Verify complete files
 /// in parallel, retaining only the supplied regions for ranking.
@@ -206,8 +166,7 @@ fn direct_matches(pending: &BTreeMap<String, Pending>, scope: &Scope) -> Option<
         .par_iter()
         .map(|(raw, rows)| {
             let path = paths::direct(raw, &cwd, scope)?;
-            let source = scope.read(&path).ok()?;
-            let blocks = verified(&source, rows).ok()?;
+            let blocks = read_verified(scope, &path, rows).ok()?;
             Some((path, blocks))
         })
         .collect::<Option<Vec<_>>>()?;
@@ -242,7 +201,7 @@ fn resolve(pending: BTreeMap<String, Pending>, scope: &Scope) -> Result<Matches>
         merge(&mut files, key, rows);
     }
     let validated = map_paths(files, |(path, rows)| {
-        let blocks = verified(&scope.read(&path)?, &rows)?;
+        let blocks = read_verified(scope, &path, &rows)?;
         Ok((path, blocks))
     })?;
     let mut matches = Matches::new();

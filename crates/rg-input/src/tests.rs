@@ -1,8 +1,13 @@
 use std::{fs, path::Path};
 
+use anyhow::{Context, Result, ensure};
+use repo_reaper_search_kernel::checked_line_range;
 use serde_json::json;
 
-use super::{Block, Scope, Span, coalesce, read};
+use super::{
+    Block, Pending, Scope, read,
+    verify::{Regions, verified},
+};
 
 fn event(kind: &str, file: &Path, first: usize, text: &str) -> String {
     format!(
@@ -170,7 +175,7 @@ quickcheck::quickcheck! {
         for (a,b,matched) in events {
             let lo = usize::from(a % 32);
             let hi = (lo + 1 + usize::from(b % 8)).min(32);
-            input.push(Span { lo,hi,matched });
+            input.push((lo,hi,matched));
             for seen in &mut reference[lo..hi] { *seen |= 1 + matched as u8; }
         }
         let mut expected = [false;32];
@@ -182,10 +187,17 @@ quickcheck::quickcheck! {
         }
         let mut result = [false;32];
         let mut previous = None;
-        for span in coalesce(&mut input) {
-            if previous.is_some_and(|p| p>=span.lo) || !span.matched {return false;}
-            result[span.lo..span.hi].fill(true);
-            previous = Some(span.hi);
+        input.sort_unstable_by_key(|row| row.0);
+        let mut regions = Regions::default();
+        for (lo, hi, matched) in input {
+            regions.push(lo+1, lo, &"x".repeat(hi - lo), matched);
+        }
+        for block in regions.finish() {
+            let lo=block.start_byte;
+            let hi=lo+block.content.len();
+            if previous.is_some_and(|p| p>=lo) || block.first_line!=lo+1 {return false;}
+            result[lo..hi].fill(true);
+            previous = Some(hi);
         }
         expected == result
     }
@@ -291,7 +303,7 @@ quickcheck::quickcheck! {
     fn merging_runs_preserves_separate_row_checks(
         events: Vec<(u8, bool, bool)>, corrupt: Option<(u8, u8)>
     ) -> bool {
-        use super::{Pending, Row, verified};
+        use super::Row;
 
         let mut source = String::new();
         let mut merged = Pending::default();
@@ -319,6 +331,115 @@ quickcheck::quickcheck! {
                 first, offset, lines: value.lines().count(), end: separate.text.len(), matched,
             });
         }
-        verified(&source, &merged).ok() == verified(&source, &separate).ok()
+        let actual = verified::<3>(source.as_bytes(), 0, &merged).ok();
+        actual == reference(&source, &merged).ok() && actual == reference(&source, &separate).ok()
+    }
+}
+
+// Independent whole-file oracle. Resolve complete lines first, then merge
+// their intervals without using the source cursor or incremental blocks.
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    lo: usize,
+    hi: usize,
+    matched: bool,
+}
+
+/// Merge only overlapping or touching intervals. A free-standing context
+/// region cannot turn into a candidate by itself.
+fn coalesce(spans: &mut [Span]) -> impl Iterator<Item = Span> + '_ {
+    spans.sort_unstable_by_key(|s| s.lo);
+    let mut rows = spans.iter().copied().peekable();
+    std::iter::from_fn(move || {
+        let mut current = rows.next()?;
+        while let Some(next) = rows.next_if(|s| s.lo <= current.hi) {
+            current.hi = current.hi.max(next.hi);
+            current.matched |= next.matched;
+        }
+        Some(current)
+    })
+    .filter(|s| s.matched)
+}
+
+fn reference(source: &str, Pending { text, rows }: &Pending) -> Result<Vec<Block>> {
+    let mut bounds = vec![0];
+    bounds.extend(memchr::memchr_iter(b'\n', source.as_bytes()).map(|n| n + 1));
+    if bounds.last() != Some(&source.len()) {
+        bounds.push(source.len());
+    }
+    let mut spans = Vec::with_capacity(rows.len());
+    let mut start_byte = 0;
+    for row in rows {
+        let value = &text[start_byte..row.end];
+        start_byte = row.end;
+        let (lo, hi) = checked_line_range(row.first, row.lines, bounds.len() - 1)
+            .context("ripgrep line range is outside the current source")?;
+        let start = bounds[lo];
+        ensure!(
+            row.offset.is_none_or(|offset| offset == start) && &source[start..bounds[hi]] == value,
+            "ripgrep coordinates or text do not match current source"
+        );
+        spans.push(Span {
+            lo,
+            hi,
+            matched: row.matched,
+        });
+    }
+    Ok(coalesce(&mut spans)
+        .map(|s| Block {
+            first_line: s.lo + 1,
+            start_byte: bounds[s.lo],
+            content: source[bounds[s.lo]..bounds[s.hi]].to_owned(),
+        })
+        .collect())
+}
+
+quickcheck::quickcheck! {
+    fn sparse_validation_matches_full_line_table(
+        sample: Vec<u8>, events: Vec<(u8,u8,bool,bool)>, fault: Option<(u8,u8)>
+    ) -> bool {
+        let mut source=String::new();
+        let mut bounds=vec![0];
+        for i in sample {
+            source.push_str(["αβγ\n","\r\n","hello\n","\n","音楽🎶\n","q\rλ\n"][usize::from(i)%6]);
+            bounds.push(source.len());
+        }
+        source.push_str("last🦀");
+        bounds.push(source.len());
+        let mut pending=Pending::default();
+        for (i,(start,n,explicit,matched)) in events.into_iter().enumerate() {
+            let lo=usize::from(start)%(bounds.len()-1);
+            let hi=(lo+1+usize::from(n)%8).min(bounds.len()-1);
+            let mut value=&source[bounds[lo]..bounds[hi]];
+            let mut first=lo+1;
+            let mut at=explicit.then_some(bounds[lo]);
+            if let Some((index,mode))=fault && usize::from(index%10)==i {
+                match mode%8 {
+                    0=>first=0,1=>first=usize::MAX,2=>at=Some(usize::MAX),
+                    3=>at=Some(bounds[lo]+1),4=>first+=1,
+                    5=>value="wrong\n",6=>value="last",
+                    _=>value="αβγ",
+                }
+            }
+            pending.push(first, at, value,matched).unwrap();
+        }
+        let expected = reference(&source,&pending).ok();
+        let data = source.as_bytes();
+        verified::<1>(data,0,&pending).ok()==expected &&
+        verified::<3>(data,u64::MAX,&pending).ok()==expected &&
+        verified::<17>(data,data.len() as u64,&pending).ok()==expected &&
+        verified::<65536>(data,13,&pending).ok()==expected
+    }
+}
+
+#[test]
+fn only_whole_valid_text_is_accepted_even_after_the_last_match() {
+    let mut pending = Pending::default();
+    pending.push(1, Some(0), "ok\n", true).unwrap();
+    for suffix in [b"abc\0".as_slice(), b"\xf0\x9f", b"\xff", b"ab\xc0\x80"] {
+        let mut bytes = b"ok\n".to_vec();
+        bytes.extend_from_slice(suffix);
+        assert!(verified::<1>(bytes.as_slice(), 0, &pending).is_err());
+        assert!(verified::<4>(bytes.as_slice(), 10, &pending).is_err());
     }
 }

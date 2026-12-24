@@ -351,6 +351,33 @@ python3 benchmarks/measure.py --input target/dense/events --baseline target/befo
     target/release/rr --stdin --json 'order status job' target/dense/tree
 ```
 
+To isolate sparse validation, put one hit after 4,194,304 short lines in
+each of twelve files. The old line table's space usage scales with line
+count. This stress case measures that effect separately from typical files.
+Repeat with `del row['absolute_offset']` to exercise implicit offsets.
+
+```sh
+export RAYON_NUM_THREADS=3
+python3 - <<'PY'
+import json
+from pathlib import Path
+root = Path('target/sparse/tree')
+root.mkdir(parents=True, exist_ok=True)
+with (root.parent / 'events').open('w') as out:
+    for i in range(12):
+        path = root / f'file{i}.txt'
+        with path.open('wb') as f:
+            for _ in range(8):
+                f.write(b'q\n' * (1 << 19))
+            f.write(b'parse_network_packet\ntrailer\n')
+        row = dict(path={'text': str(path)}, line_number=(1 << 22) + 1,
+                   absolute_offset=1 << 23, lines={'text': 'parse_network_packet\n'})
+        print(json.dumps(dict(type='match', data=row)), file=out)
+PY
+python3 benchmarks/measure.py --input target/sparse/events --baseline target/before-rr \
+    target/release/rr --stdin --json parse_network_packet target/sparse/tree
+```
+
 ## Recorded search arguments
 
 An optional replay uses the [published Verified run](https://github.com/SWE-bench/experiments/tree/main/evaluation/verified/20250726_mini-v1.0.0_gpt-4.1-2025-04-14)

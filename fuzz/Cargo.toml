@@ -22,11 +22,19 @@ regex-syntax = "^0.8"
 repo-reaper-regex-search = { path = "../crates/regex-search" }
 repo-reaper-regex-plan = { path = "../crates/regex-plan", version = "0.1.0" }
 repo-reaper-search-kernel = { path = "../crates/search-kernel" }
+repo-reaper-rg-input = { path = "../crates/rg-input", features = ["test-support"] }
 repo-reaper-tokenizer = { path = "../crates/tokenizer" }
 rust-stemmers = "^1.2"
 
 [profile.release]
 debug = 1
+
+[[bin]]
+name = "verified_rows"
+path = "fuzz_targets/verified_rows.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "lexical_hints"

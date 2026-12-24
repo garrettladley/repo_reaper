@@ -143,6 +143,8 @@ mutant narrow-region-gap next_region 'Some(used + REGION_GAP as usize)' 'Some(us
 mutant escape-consumes-one closing_quote 'i += 2;' 'i += 1;' quote
 mutant offset-without-anchor adjacent_lines '(None, Some(_)) => false' '(None, Some(_)) => true' lines
 mutant join-skipped-lines adjacent_lines 'next - first != lines' 'next - first < lines' lines
+mutant split-touching-pieces covered_bytes 'next - first > length' 'next - first >= length' lines
+mutant unbounded-piece-prefix covered_bytes 'shared < incoming' 'shared > incoming' lines
 mutant triple-closed-by-two closing_quote 's[i + 2] == quote' 's[i + 1] == quote' quote
 mutant miscount-slots hit_width '3 => Some(HitWidth(8))' '3 => Some(HitWidth(13))' hits
 mutant overwrite-field prepend_hit '(u64::from(last) << 4)' '(u64::from(last) << 3)' hits
