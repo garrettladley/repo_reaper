@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""Local issue-to-code retrieval. No builds, installs or tests in the target repositories."""
+import argparse
+import hashlib
+import itertools
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+from issues import ripgrep, searches, targets
+
+DATASETS = {
+    'verified': ('princeton-nlp/SWE-bench_Verified',
+                 'c104f840cc67f8b6eec6f759ebc8b2693d585d4a',
+                 'a45b1fe4e2f0c8390b2b2938ac83e92ed5979000856808f3679c07812e9e6dcd'),
+    'multi': ('SWE-bench/SWE-bench_Multilingual',
+              '846e647b9f33c0b51b739d005d13d85493c9af09',
+              '92abca7cb527b41a9f66d03a26ce441ff7319e3a49f985998fd56be4bb9b08b2'),
+}
+PER_REPO = 6
+MAX_BYTES = 1024 * 1024
+
+
+def digest(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def split(repo):
+    return 'dev' if int(digest(repo), 16) % 3 == 0 else 'test'
+
+
+def cases(cache, fetch=False):
+    import duckdb
+
+    with duckdb.connect(config={'threads': 1}) as db:
+        for name, (dataset, revision, checksum) in DATASETS.items():
+            parquet = cache / (name + '.parquet')
+            if fetch and not parquet.exists():
+                url = f'https://huggingface.co/datasets/{dataset}/resolve/{revision}/data/test-00000-of-00001.parquet'
+                subprocess.run(['curl', '-fsSL', '--retry', '3', url, '-o', parquet], check=True)
+            if hashlib.sha256(parquet.read_bytes()).hexdigest() != checksum:
+                raise ValueError(f'unexpected dataset hash for {parquet}')
+            rows = db.execute('SELECT repo, instance_id, base_commit, problem_statement, patch '
+                              'FROM read_parquet(?) ORDER BY repo, instance_id', [str(parquet)]).fetchall()
+            for repo, group in itertools.groupby(rows, key=lambda row: row[0]):
+                for _, ident, base, issue, patch in sorted(group, key=lambda row: digest(row[1]))[:PER_REPO]:
+                    if not re.fullmatch(r'[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+', repo) or not re.fullmatch('[0-9a-f]{40}', base):
+                        raise ValueError('invalid repository or base revision')
+                    yield dict(dataset=name, repo=repo, id=ident, base=base, issue=issue, patch=patch)
+
+
+def git_dir(cache, repo):
+    return cache / 'sources' / (repo.replace('/', '__') + '.git')
+
+
+def fetch_bases(cache, repo, tasks):
+    dest = git_dir(cache, repo)
+    if not dest.exists():
+        subprocess.run(['git', 'init', '--bare', '-q', dest], check=True)
+    git = ['git', '-C', dest]
+    known = subprocess.check_output([*git, 'for-each-ref', '--format=%(objectname)', 'refs/tasks/'],
+                                    text=True).splitlines()
+    missing = sorted({task['base'] for task in tasks}.difference(known))
+    if not missing:
+        return
+    print(f'{repo}: fetching {len(missing)} base revisions', file=sys.stderr, flush=True)
+    subprocess.run([*git, '-c', 'fetch.fsckObjects=true', '-c', 'pack.threads=2', 'fetch',
+                    '-q', '--depth=1', '--no-tags', '--no-recurse-submodules',
+                    f'https://github.com/{repo}.git',
+                    *(f'{sha}:refs/tasks/{sha}' for sha in missing)],
+                   check=True, env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'})
+
+
+def materialize(repo, base, root):
+    """Write regular UTF-8 source blobs without checkout filters, links or executable bits."""
+    git = ['git', '-C', repo]
+    tree = subprocess.check_output([*git, 'ls-tree', '-rlz', base])
+    count = size = 0
+    with subprocess.Popen([*git, 'cat-file', '--batch'], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as reader:
+        for entry in tree.split(b'\0'):
+            if not entry:
+                continue
+            meta, path = entry.split(b'\t', 1)
+            mode, kind, sha, length = meta.split()
+            if kind != b'blob' or mode not in (b'100644', b'100755') or int(length) > MAX_BYTES:
+                continue
+            try:
+                relative = path.decode('utf8')
+            except UnicodeDecodeError:
+                continue
+            if any(part.lower() in ('', '.', '..', '.git') for part in relative.split('/')):
+                raise ValueError('invalid tree entry')
+            reader.stdin.write(sha + b'\n')
+            reader.stdin.flush()
+            if reader.stdout.readline().split() != [sha, kind, length]:
+                raise ValueError('unexpected blob header')
+            data = reader.stdout.read(int(length))
+            if len(data) != int(length) or reader.stdout.read(1) != b'\n':
+                raise ValueError('incomplete blob')
+            if b'\0' in data:
+                continue
+            try:
+                data.decode('utf8')
+            except UnicodeDecodeError:
+                continue
+            if Path(relative).name in {'.gitignore', '.ignore', '.rgignore'}:
+                continue
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open('xb') as file:
+                file.write(data)
+            count += 1
+            size += len(data)
+        reader.stdin.close()
+        if reader.wait() != 0:
+            raise RuntimeError('git cat-file failed')
+    return count, size
+
+
+def task_dir(cache, task):
+    return cache / f'trees-{MAX_BYTES}' / task['base']
+
+
+def prepare(cache, task):
+    dest = task_dir(cache, task)
+    root = dest / 'tree'
+    if not dest.exists():
+        dest.parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=dest.parent) as work:
+            staging = Path(work)
+            (staging / 'tree').mkdir()
+            count, size = materialize(git_dir(cache, task['repo']), task['base'], staging / 'tree')
+            (staging / 'size.json').write_text(json.dumps({'files': count, 'bytes': size}))
+            staging.rename(dest)
+    queries, literals = searches(task['issue'])
+    candidates = ripgrep(root, literals)
+    labels = targets(task['patch'])
+    data = dict(queries=queries, literals=literals, relevant=labels, rg=candidates[:10],
+                candidates=len(candidates), candidate_hits=len(set(candidates) & labels.keys()),
+                missing=sorted(path for path in labels if not (root / path).is_file()),
+                **json.loads((dest / 'size.json').read_text()))
+    if not labels:
+        raise ValueError(f"no pre-existing patch targets for {task['id']}")
+    (dest / f"{task['id']}.json").write_text(json.dumps(data))
+    print(task['id'], data['files'], data['bytes'], 'excluded targets:', data['missing'], flush=True)
+
+
+def evaluate(cache, task, binary, algo, timeout):
+    dest = task_dir(cache, task)
+    data = json.loads((dest / f"{task['id']}.json").read_text())
+    # Do not expose the patch, changed paths or hunk lines to the ranker.
+    request = {
+        'local_root': str((dest / 'tree').resolve()),
+        'examples': [{'query': query, 'query_shape': 'conceptual', 'narrative': '', 'results': []}
+                     for query in data['queries'].values()],
+    }
+    with tempfile.NamedTemporaryFile(mode='w', dir=cache) as payload:
+        json.dump(request, payload)
+        payload.flush()
+        args = [binary, '--evaluate', '--eval-data', payload.name, '--eval-format', 'json', '--top-n', '10']
+        if algo:
+            args += ['--ranking-algorithm', algo]
+        start = time.perf_counter()
+        output = subprocess.check_output(args, timeout=timeout)
+        elapsed = time.perf_counter() - start
+    results = json.loads(output)['file_retrieval']['queries']
+    if [r['query'] for r in results] != list(data['queries'].values()):
+        raise ValueError('query count or order changed')
+    ranked = {key: r['retrieved_docs'] for key, r in zip(data['queries'], results)}
+    ranked['rg'] = data.pop('rg')
+    for paths in ranked.values():
+        if len(set(paths)) != len(paths) or len(paths) > 10:
+            raise ValueError('duplicate paths or cutoff exceeded')
+    data['query_hash'] = digest(json.dumps(data.pop('queries'), sort_keys=True))
+    data.pop('literals')
+    return {**{k: task[k] for k in ('id', 'repo', 'base', 'dataset')}, **data,
+            'seconds': elapsed, 'ranked': ranked}
+
+
+def run(args, selected):
+    if not args.output:
+        raise ValueError('--output is required for run')
+    tag = hashlib.sha256(args.binary.read_bytes()).hexdigest()
+    previous = {}
+    if args.resume and args.output.exists():
+        for line in args.output.read_text().splitlines():
+            row = json.loads(line)
+            if (row['binary'], row['algo'], row['split']) != (tag, args.algo, args.split):
+                raise ValueError('resume requires the same binary, algorithm and split')
+            previous[row['id']] = row
+        if not previous.keys() <= {task['id'] for task in selected}:
+            raise ValueError('incompatible task list')
+    with args.output.open('a' if args.resume else 'x') as output:
+        for task in selected:
+            if task['id'] in previous:
+                old = previous[task['id']]
+                queries, _ = searches(task['issue'])
+                if old['base'] != task['base'] or old['query_hash'] != digest(json.dumps(queries, sort_keys=True)):
+                    raise ValueError('cannot resume a different benchmark')
+                continue
+            row = evaluate(args.cache, task, args.binary, args.algo, args.timeout)
+            row.update(binary=tag, algo=args.algo, split=args.split)
+            print(json.dumps(row), file=output, flush=True)
+            print(task['id'], f"{row['seconds']:.3f}s", file=sys.stderr, flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=['fetch', 'list', 'prepare', 'run'])
+    parser.add_argument('--cache', type=Path, default=Path('target/swe'))
+    parser.add_argument('--split', choices=['dev', 'test'], required=True)
+    parser.add_argument('--repo', action='append', default=[])
+    parser.add_argument('--binary', type=Path, default=Path('target/release/rr'))
+    parser.add_argument('--algo')
+    parser.add_argument('--output', type=Path)
+    parser.add_argument('--resume', action='store_true')
+    parser.add_argument('--timeout', type=int, default=240)
+    args = parser.parse_args()
+    args.cache.mkdir(exist_ok=True, parents=True)
+    selected = [case for case in cases(args.cache, args.action == 'fetch')
+                if split(case['repo']) == args.split and (not args.repo or case['repo'] in args.repo)]
+    if not selected:
+        parser.error('no tasks selected')
+    if args.action == 'fetch':
+        failed = []
+        for repo, group in itertools.groupby(selected, key=lambda row: row['repo']):
+            try:
+                fetch_bases(args.cache, repo, group)
+            except subprocess.CalledProcessError:
+                failed.append(repo)
+        if failed:
+            raise SystemExit(f'failed to fetch {failed}')
+    elif args.action == 'prepare':
+        for case in selected:
+            prepare(args.cache, case)
+    elif args.action == 'run':
+        run(args, selected)
+    else:
+        for case in selected:
+            print(case['dataset'], case['repo'], case['id'], case['base'])
+
+
+if __name__ == '__main__':
+    main()
