@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local issue-to-code retrieval. No builds, installs or tests in the target repositories."""
 import argparse
+from contextlib import ExitStack, contextmanager
 import hashlib
 import itertools
 import json
@@ -37,7 +38,20 @@ def split(repo):
     return 'dev' if int(digest(repo), 16) % 3 == 0 else 'test'
 
 
-def cases(cache, fetch=False):
+def cohort(group, sample):
+    ordered = sorted(group, key=lambda row: digest(row[1]))
+    if len({row[1] for row in ordered}) != len(ordered):
+        raise ValueError('duplicate issue identifier')
+    if sample == 'balanced':
+        return ordered[:PER_REPO]
+    if sample == 'remaining':
+        return ordered[PER_REPO:]
+    if sample == 'all':
+        return ordered
+    raise ValueError('unknown sampling rule')
+
+
+def cases(cache, fetch=False, sample='balanced'):
     import duckdb
 
     with duckdb.connect(config={'threads': 1}) as db:
@@ -51,7 +65,7 @@ def cases(cache, fetch=False):
             rows = db.execute('SELECT repo, instance_id, base_commit, problem_statement, patch '
                               'FROM read_parquet(?) ORDER BY repo, instance_id', [str(parquet)]).fetchall()
             for repo, group in itertools.groupby(rows, key=lambda row: row[0]):
-                for _, ident, base, issue, patch in sorted(group, key=lambda row: digest(row[1]))[:PER_REPO]:
+                for _, ident, base, issue, patch in cohort(group, sample):
                     if not re.fullmatch(r'[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+', repo) or not re.fullmatch('[0-9a-f]{40}', base):
                         raise ValueError('invalid repository or base revision')
                     yield dict(dataset=name, repo=repo, id=ident, base=base, issue=issue, patch=patch)
@@ -129,8 +143,8 @@ def task_dir(cache, task):
     return cache / f'trees-{MAX_BYTES}' / task['base']
 
 
-def prepare(cache, task):
-    dest = task_dir(cache, task)
+def prepare(cache, task, dest=None):
+    dest = dest or task_dir(cache, task)
     root = dest / 'tree'
     if not dest.exists():
         dest.parent.mkdir(exist_ok=True)
@@ -153,6 +167,19 @@ def prepare(cache, task):
     print(task['id'], data['files'], data['bytes'], 'excluded targets:', data['missing'], flush=True)
 
 
+@contextmanager
+def evaluation_tree(cache, task, transient):
+    """Reuse a prepared input or materialize one private revision for all variants."""
+    dest = task_dir(cache, task)
+    if not transient or (dest / f"{task['id']}.json").is_file():
+        yield dest
+        return
+    with tempfile.TemporaryDirectory(dir=cache) as temporary:
+        dest = Path(temporary) / task['base']
+        prepare(cache, task, dest)
+        yield dest
+
+
 def session(cache, task, strategy, binary, timeout):
     queries, literals = searches(task['issue'])
     elapsed = 0.0
@@ -171,8 +198,8 @@ def session(cache, task, strategy, binary, timeout):
 
 
 def evaluate(cache, task, binary, algo, timeout, lines=None, pipeline=False, strategy='fixed',
-             transport='lines', context_lines=None):
-    dest = task_dir(cache, task)
+             transport='lines', context_lines=None, dest=None):
+    dest = dest or task_dir(cache, task)
     data = json.loads((dest / f"{task['id']}.json").read_text())
     if pipeline:
         if data['queries']['issue'] != task['issue']:
@@ -222,7 +249,7 @@ def evaluate(cache, task, binary, algo, timeout, lines=None, pipeline=False, str
             'seconds': elapsed, 'ranked': ranked}
 
 
-def run(args, selected):
+def open_run(args, selected, streams):
     if not args.output:
         raise ValueError('--output is required for run')
     tag = hashlib.sha256(args.binary.read_bytes()).hexdigest()
@@ -240,22 +267,49 @@ def run(args, selected):
                 raise ValueError('different agent input format')
             if row.get('lines') != args.lines or row.get('context_lines') != args.context_lines:
                 raise ValueError('different passage budget')
+            if row['id'] in previous:
+                raise ValueError('duplicate task in previous run')
             previous[row['id']] = row
         if not previous.keys() <= {task['id'] for task in selected}:
             raise ValueError('incompatible task list')
-    with args.output.open('a' if args.resume else 'x') as output:
-        for task in selected:
-            if task['id'] in previous:
-                old = previous[task['id']]
-                _, fingerprint, _ = session(args.cache, task, args.probes, args.binary, args.timeout)
+    output = streams.enter_context(args.output.open('a' if args.resume else 'x'))
+    return args, tag, previous, output
+
+
+def run(args, selected):
+    jobs = [args]
+    if args.reference:
+        binary, output = args.reference
+        if not args.output or output.resolve() == args.output.resolve():
+            raise ValueError('reference and candidate require distinct outputs')
+        ref = argparse.Namespace(**vars(args))
+        ref.binary, ref.output = binary, output
+        ref.algo = ref.lines = ref.context_lines = None
+        jobs.append(ref)
+    for job in jobs:
+        if job.output and not job.resume and job.output.exists():
+            raise FileExistsError(job.output)
+    with ExitStack() as streams:
+        runs = [open_run(job, selected, streams) for job in jobs]
+        for turn, task in enumerate(selected):
+            pending = []
+            for job, tag, previous, output in runs:
+                old = previous.get(task['id'])
+                if old is None:
+                    pending.append((job, tag, output))
+                    continue
+                _, fingerprint, _ = session(job.cache, task, job.probes, job.binary, job.timeout)
                 if old['base'] != task['base'] or old['query_hash'] != fingerprint:
                     raise ValueError('cannot resume a different benchmark')
+            if not pending:
                 continue
-            row = evaluate(args.cache, task, args.binary, args.algo, args.timeout,
-                           args.lines, args.action == 'agent', args.probes, args.transport, args.context_lines)
-            row.update(binary=tag, algo=args.algo, split=args.split, mode=args.action)
-            print(json.dumps(row), file=output, flush=True)
-            print(task['id'], f"{row['seconds']:.3f}s", file=sys.stderr, flush=True)
+            with evaluation_tree(args.cache, task, args.transient) as dest:
+                for job, tag, output in pending[::1 if turn % 2 == 0 else -1]:
+                    row = evaluate(job.cache, task, job.binary, job.algo, job.timeout, job.lines,
+                                   job.action == 'agent', job.probes, job.transport, job.context_lines, dest)
+                    row.update(binary=tag, algo=job.algo, split=job.split, mode=job.action)
+                    print(json.dumps(row), file=output, flush=True)
+                    print(task['id'], job.output.name, f"{row['seconds']:.3f}s", file=sys.stderr, flush=True)
 
 
 def main():
@@ -263,11 +317,17 @@ def main():
     parser.add_argument('action', choices=['fetch', 'list', 'prepare', 'run', 'agent'])
     parser.add_argument('--cache', type=Path, default=Path('target/swe'))
     parser.add_argument('--split', choices=['dev', 'test'], required=True)
+    parser.add_argument('--sample', choices=['balanced', 'remaining', 'all'], default='balanced',
+                        help='use up to six issues per repo, the disjoint remainder, or their union')
     parser.add_argument('--repo', action='append', default=[])
     parser.add_argument('--binary', type=Path, default=Path('target/release/rr'))
     parser.add_argument('--algo')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--resume', action='store_true')
+    parser.add_argument('--transient', action='store_true',
+                        help='materialize missing pre-fix trees one at a time and release them after scoring')
+    parser.add_argument('--reference', nargs=2, type=Path, metavar=('BINARY', 'OUTPUT'),
+                        help='also run a default file-only reference against the same input')
     parser.add_argument('--probes', choices=['fixed', 'recorded', 'suggested'], default='fixed',
                         help='fixed issue-only literals, archived searches or CLI suggestions')
     parser.add_argument('--transport', choices=['lines', 'paths'], default='lines',
@@ -277,10 +337,16 @@ def main():
     budget.add_argument('--lines', type=int, help='measure predicted ranges at this per-file line budget')
     budget.add_argument('--context-lines', type=int, help='measure ranges sharing this many lines per query')
     args = parser.parse_args()
+    if args.transient and args.action not in ('run', 'agent'):
+        parser.error('--transient requires run or agent')
+    if args.reference and args.action != 'run':
+        parser.error('--reference requires run')
     if args.transport != 'lines' and args.action != 'agent':
         parser.error('--transport paths requires agent')
     if args.probes != 'fixed' and args.action not in ('fetch', 'agent'):
         parser.error('--probes is only valid with fetch and agent')
+    if args.probes == 'recorded' and args.sample != 'balanced':
+        parser.error('the pinned trajectory manifest covers the balanced sample only')
     if args.probes == 'suggested' and args.action != 'agent':
         parser.error('--probes suggested requires agent')
     if args.action == 'agent' and args.lines is None and args.context_lines is None:
@@ -290,7 +356,7 @@ def main():
     if args.context_lines is not None and args.context_lines < 1:
         parser.error('expected positive --context-lines')
     args.cache.mkdir(exist_ok=True, parents=True)
-    selected = [case for case in cases(args.cache, args.action == 'fetch')
+    selected = [case for case in cases(args.cache, args.action == 'fetch', args.sample)
                 if split(case['repo']) == args.split and (not args.repo or case['repo'] in args.repo)]
     if args.probes == 'recorded':
         selected = [case for case in selected if case['dataset'] == 'verified']

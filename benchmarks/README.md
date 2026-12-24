@@ -30,6 +30,40 @@ For a paired comparison, repeat `run` with a new output name and pass
 binary and `--algo NAME` for a named ranker. A stopped run can use `--resume`.
 Reserve `--split test` for evaluating a fixed design.
 
+## Check the sampling effect
+
+The default `--sample balanced` chooses up to six tasks per repository.
+`--sample remaining` selects the disjoint complement, using the same order,
+split and labels. `--sample all` covers all 800 issues from 799 revisions.
+The development split contains 83 balanced and 332 additional issues.
+The test split contains 182 balanced and 203 additional issues. No repository
+crosses splits. Treat the additional issues from development repositories
+as a within-repository check, even if their texts were never used for tuning.
+Report repository means alongside task means. One development repository
+alone supplies 231 issues in the full set.
+
+For example, after preparing the balanced sample, use a saved reference
+binary to compare the file rankings on the rest of the development set.
+
+```sh
+python3 benchmarks/swebench.py fetch --split dev --sample remaining
+python3 benchmarks/swebench.py run --split dev --sample remaining --transient \
+  --binary target/release/rr --context-lines 210 --output target/rest-dev.jsonl \
+  --reference target/before/rr target/before-rest-dev.jsonl --resume
+python3 benchmarks/report.py target/rest-dev.jsonl --baseline target/before-rest-dev.jsonl
+```
+
+`--transient` keeps already prepared trees and materializes missing trees
+one at a time under the cache, releasing each after use. `--reference`
+uses the reference binary's default file ranker without excerpt collection.
+Both processes receive the same pre-fix tree and queries, alternating order
+per issue. Each output can resume independently. Avoid comparing the task
+times when only one binary produces excerpts. To report on an entire
+split, concatenate the two disjoint runs made with identical binaries
+and settings per side, then run the report on the two combined files.
+Keep the balanced results visible. The recorded probe archive covers
+only the original sample.
+
 ## Protocol
 
 * [Verified](https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified)

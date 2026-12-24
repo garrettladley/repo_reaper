@@ -1155,6 +1155,18 @@ theorem total (budget hits : ℕ) (pos : 0 < hits) :
 
 end Retrieval.Context
 
+namespace Retrieval.Sample
+
+/-- In each repository the two cohorts preserve the full issue order
+    and share no issue identifiers, even when the repository is small. -/
+theorem partition (ids : List α) (unique : ids.Nodup) (cap : ℕ) :
+    ids.take cap ++ ids.drop cap = ids ∧
+    List.Disjoint (ids.take cap) (ids.drop cap) := by
+  have joined := List.take_append_drop cap ids
+  exact ⟨joined, List.disjoint_of_nodup_append (by rwa [joined])⟩
+
+end Retrieval.Sample
+
 namespace Retrieval.Passage
 
 def credit (terms : Finset α) (hits : α → Finset ℕ) (weight : α → ℕ)
