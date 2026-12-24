@@ -1,6 +1,5 @@
 use std::{path::PathBuf, str::FromStr};
 
-use repo_reaper_documents::DocumentMetadata;
 use repo_reaper_index::{IndexMode, PostingList, RankedIndexReader};
 use repo_reaper_query::{AnalyzedQuery, QueryTerm};
 use repo_reaper_types::Term;
@@ -8,6 +7,7 @@ use repo_reaper_types::Term;
 use crate::{
     BM25, BM25F, BM25FHyperParams, BM25HyperParams, CosineSimilarity, ProximityConfig,
     QueryLikelihood, QueryLikelihoodParams, ScoreAccumulator, TFIDF,
+    selection::{self, Candidate},
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -66,27 +66,6 @@ pub trait Scorer: Send + Sync {
     ) where
         I: RankedIndexReader + Sync,
         P: PostingList + Sync;
-}
-
-pub(crate) struct Candidate<'a> {
-    pub metadata: &'a DocumentMetadata,
-    pub score: f64,
-}
-
-impl Candidate<'_> {
-    fn compare(&self, other: &Self) -> std::cmp::Ordering {
-        other
-            .score
-            .total_cmp(&self.score)
-            .then_with(|| self.metadata.path.cmp(&other.metadata.path))
-    }
-
-    pub(crate) fn into_score(self) -> Score {
-        Score {
-            doc_path: self.metadata.path.clone(),
-            score: self.score,
-        }
-    }
 }
 
 impl RankingAlgorithm for RankingAlgo {
@@ -205,7 +184,7 @@ impl RankingAlgo {
         if query.is_empty() || top_n == 0 {
             return None;
         }
-        let mut candidates = self.candidates(index, query);
+        let candidates = self.candidates(index, query);
         #[cfg(feature = "tracing")]
         tracing::info!(
             candidates = candidates.len(),
@@ -215,14 +194,7 @@ impl RankingAlgo {
         if candidates.is_empty() {
             return None;
         }
-        for candidate in &mut candidates {
-            candidate.score += candidate.metadata.quality_signals.prior_score();
-        }
-        if top_n < candidates.len() {
-            candidates.select_nth_unstable_by(top_n, Candidate::compare);
-            candidates.truncate(top_n);
-        }
-        candidates.sort_unstable_by(Candidate::compare);
+        let candidates = selection::best(candidates, top_n);
         Some(Scored(
             candidates.into_iter().map(Candidate::into_score).collect(),
         ))

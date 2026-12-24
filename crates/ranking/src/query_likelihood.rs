@@ -2,7 +2,7 @@ use repo_reaper_index::{PostingList, RankedIndexReader};
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_types::{DocId, Term};
 
-use crate::{Scored, scorer::Candidate};
+use crate::{Scored, selection::Candidate};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueryLikelihoodParams {

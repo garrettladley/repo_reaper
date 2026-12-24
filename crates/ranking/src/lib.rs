@@ -10,6 +10,7 @@ pub mod feedback;
 pub mod proximity;
 pub mod query_likelihood;
 pub mod scorer;
+mod selection;
 pub mod tf_idf;
 
 pub use accumulator::ScoreAccumulator;

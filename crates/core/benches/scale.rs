@@ -104,6 +104,14 @@ fn scale(c: &mut Criterion) {
                 });
             }
         }
+        // A ubiquitous term with many tied scores exercises path
+        // tie-breakers for small and large output budgets.
+        let tied = AnalyzedQuery::new_code_search("status", &config);
+        for k in [1, 10, 32, 64, 128] {
+            rank.bench_function(format!("code/tied-{k}"), |b| {
+                b.iter(|| RankingAlgo::Code.rank(black_box(&index), black_box(&tied), k))
+            });
+        }
         rank.finish();
 
         let source_path = fixture.examples[0]["results"][0]["path"].as_str().unwrap();

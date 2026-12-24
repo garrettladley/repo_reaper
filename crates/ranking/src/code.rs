@@ -8,7 +8,7 @@ use repo_reaper_query::{AnalyzedQuery, QueryTerm, QueryTermProvenance};
 use repo_reaper_tokenizer::{lexemes, tokenize_identifier};
 use repo_reaper_types::{DocId, DocumentField, Term};
 
-use crate::{FieldContribution, ScoreAccumulator, TermExplanation, scorer::Candidate};
+use crate::{FieldContribution, ScoreAccumulator, TermExplanation, selection::Candidate};
 
 pub const MAX_TERMS: usize = 128;
 
