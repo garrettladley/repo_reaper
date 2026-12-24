@@ -123,6 +123,8 @@ mutant wrong-vocabulary-bit location 'word.len() % 16' 'word.len() % 15' vocabul
 mutant budget-stalls batch_width 'if i == 0 { 1 }' 'if i == 0 { 0 }' batch
 mutant waste-exact-fit batch_width 'sizes[i] > budget - used' 'sizes[i] >= budget - used' batch
 mutant misalign-mask align_starts 'doubled >> offset' 'doubled >> 1' mask
+mutant off-center-focus display_start 'let leading = (lines / 4)' 'let leading = (lines / 3)' coverage
+mutant clip-end-focus display_start 'let last = count.saturating_sub(lines);' 'let last = count.saturating_sub(lines + 1);' coverage
 mutant latest-tie best_prefix 'if sum > peak {' 'if sum >= peak {' coverage
 mutant repeated-credit new_coverage_start 'if previous > left' 'if previous < left' coverage
 mutant zero-gap-rejected push 'position < self.last' 'position <= self.last'

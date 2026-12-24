@@ -209,6 +209,8 @@ quickcheck::quickcheck! {
             let score=[1,3,4,LOCATION_WEIGHT].into_iter().enumerate().filter(|(i,_)|union & (1<<i) !=0).map(|(_,v)|v).sum::<i32>();
             (score,std::cmp::Reverse(first))
         }).max().unwrap();
-        p.coverage==score && p.start==1+best.saturating_sub((lines-width)/4).min(masks.len()-lines)
+        let center=best+width/2;
+        let expected=center.saturating_sub(lines/4).min(best).min(masks.len()-lines);
+        p.coverage == score && p.start == 1 + expected
     }
 }

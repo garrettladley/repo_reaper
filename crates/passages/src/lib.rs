@@ -10,7 +10,7 @@ use locations::Location;
 use repo_reaper_index::RankedIndexReader;
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::{MAX_PASSAGE_TERMS, passage_terms};
-use repo_reaper_search_kernel::{TermMask, best_prefix, new_coverage_start};
+use repo_reaper_search_kernel::{TermMask, best_prefix, display_start, new_coverage_start};
 use repo_reaper_tokenizer::{Config, FieldAnalyzer};
 
 pub const DEFAULT_LINES: usize = 21;
@@ -133,7 +133,7 @@ impl<'a> PassageQuery<'a> {
         });
         let (relative, coverage) = windows.best();
         let best = from + relative;
-        let first = best.saturating_sub((lines - width) / 4).min(count - lines);
+        let first = display_start(count, lines, best, width);
         let mut start = boundaries[first];
         let mut end = boundaries[first + lines];
 

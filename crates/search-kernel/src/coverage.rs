@@ -31,6 +31,25 @@ pub fn new_coverage_start(previous: usize, end: usize, width: usize) -> usize {
     if previous > left { previous } else { left }
 }
 
+/// Center a high-scoring region one quarter of the way down the display.
+/// At either edge, shift the excerpt just enough to use the full budget.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(start =>
+    requires width <= lines <= count, best + width <= count,
+    ensures
+        start <= best,
+        best + width <= start + lines,
+        start + lines <= count,
+        start > 0 ==> start + lines / 4 <= best + width / 2,
+        start < best && start + lines < count ==> start + lines / 4 >= best + width / 2,
+))]
+pub fn display_start(count: usize, lines: usize, best: usize, width: usize) -> usize {
+    let leading = (lines / 4).saturating_sub(width / 2);
+    let first = best.saturating_sub(leading);
+    let last = count.saturating_sub(lines);
+    if first > last { last } else { first }
+}
+
 /// Return the earliest maximizer of the inclusive prefix sum. Returns zero
 /// for an empty input. The accumulator holds every possible slice sum.
 #[cfg_attr(verus_only, verus_spec(out =>
@@ -78,7 +97,32 @@ pub fn best_prefix(deltas: &[i32]) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{best_prefix, new_coverage_start};
+    use super::{best_prefix, display_start, new_coverage_start};
+
+    #[test]
+    fn display_uses_the_full_budget_at_both_edges() {
+        assert_eq!(display_start(100, 21, 1, 7), 0);
+        assert_eq!(display_start(100, 21, 25, 7), 23);
+        assert_eq!(display_start(100, 21, 93, 7), 79);
+        assert_eq!(
+            display_start(usize::MAX, 1, usize::MAX - 1, 1),
+            usize::MAX - 1
+        );
+        assert_eq!(display_start(usize::MAX, usize::MAX, 0, usize::MAX), 0);
+    }
+
+    quickcheck::quickcheck! {
+        fn display_keeps_focus(count:usize, lines:usize, width:usize, best:usize)->bool {
+            let lines = lines.min(count);
+            let width = width.min(lines);
+            let best = best.min(count-width);
+            let first = display_start(count, lines, best, width);
+            let center = best + width/2;
+            let expected = center.saturating_sub(lines/4).min(best).min(count-lines);
+            first == expected && first<=best && best+width<=first+lines && first+lines<=count
+        }
+    }
+
     quickcheck::quickcheck! {
         fn matches_exhaustive_prefix_oracle(deltas: Vec<i32>) -> bool {
             let score = |n:usize| deltas[..=n].iter().map(|&x| i128::from(x)).sum::<i128>();

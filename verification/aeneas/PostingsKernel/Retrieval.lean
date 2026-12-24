@@ -393,8 +393,20 @@ namespace Retrieval.Passage
     window before the independent byte cap is applied. -/
 theorem display_bounds (count lines width best : ℕ)
     (fit : lines ≤ count) (narrow : width ≤ lines) (valid : best + width ≤ count) :
-    let first := min (best - (lines - width) / 4) (count - lines)
-    first ≤ best ∧ best + width ≤ first + lines ∧ first + lines ≤ count := by
+    let first := min (best - (lines / 4 - width / 2)) (count - lines)
+    first = min (min (best + width / 2 - lines / 4) best) (count - lines) ∧
+      first ≤ best ∧ best + width ≤ first + lines ∧ first + lines ≤ count := by
+  dsimp
+  omega
+
+/-- Of all displays that fit the file and contain the scoring window, the
+    chosen display puts its midpoint closest to the quarter mark. -/
+theorem display_optimal (count lines width best other : ℕ)
+    (before : other ≤ best) (fits : other + lines ≤ count) :
+    let first := min (best - (lines / 4 - width / 2)) (count - lines)
+    let center := best + width / 2
+    let gap := fun start => (center - (start + lines / 4)) + (start + lines / 4 - center)
+    other ≠ first → gap first < gap other := by
   dsimp
   omega
 

@@ -64,9 +64,12 @@ fn generated_files() {
             })
             .max()
             .unwrap();
-        let first = best
-            .saturating_sub((displayed - width) / 4)
-            .min(count - displayed);
+        // Enumerate all legal displays, then minimize the distance to the
+        // intended position without using the production clamping formula.
+        let first = (0..=count - displayed)
+            .filter(|&i| i <= best && best + width <= i + displayed)
+            .min_by_key(|&i| (best + width / 2).abs_diff(i + displayed / 4))
+            .unwrap();
         assert_eq!((got.start, got.end), (first + 1, first + displayed));
         assert_eq!(
             got.content,

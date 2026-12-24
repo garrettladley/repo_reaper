@@ -12,7 +12,7 @@ macro_rules! proof {
 mod batch;
 pub use batch::batch_width;
 mod coverage;
-pub use coverage::{best_prefix, new_coverage_start};
+pub use coverage::{best_prefix, display_start, new_coverage_start};
 mod lines;
 pub use lines::{adjacent_lines, advance_line, checked_line_range, line_in_block};
 mod marker;
