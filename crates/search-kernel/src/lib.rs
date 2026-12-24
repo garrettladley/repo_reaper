@@ -9,6 +9,8 @@ macro_rules! proof {
     ($($step:tt)*) => {};
 }
 
+mod neighbors;
+pub use neighbors::previous_at_least;
 mod ordered;
 mod segment;
 mod window;

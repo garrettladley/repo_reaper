@@ -13,6 +13,7 @@ repo-reaper-fs-walk.workspace = true
 repo-reaper-postings-kernel.workspace = true
 repo-reaper-regex-plan.workspace = true
 repo-reaper-types.workspace = true
+repo-reaper-search-kernel.workspace = true
 memmap2 = "^0.9"
 regex.workspace = true
 thiserror.workspace = true
