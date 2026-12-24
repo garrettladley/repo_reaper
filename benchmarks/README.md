@@ -4,6 +4,9 @@ This is a **localization** benchmark. The outcome is whether a search finds code
 changed by the fix. The benchmark measures file and excerpt retrieval. It does
 not grade patches or tests, or use observed clicks.
 
+The [comparison on 182 held-out issues](RESULTS.md) covers file rankings,
+excerpt coverage, project-level regressions, timings and peak memory.
+
 The [comparison with main](optimizations.html), the [first follow-up](optimizations-since.html)
 and the [mixed and seeded workloads](optimizations-swarm.html) are
 self-contained interactive snapshots. Compare timings within a snapshot

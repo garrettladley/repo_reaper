@@ -176,8 +176,9 @@ characters and hyphens. Matching uses lowercase spelling. Case and digit splits
 use ASCII transitions, and underscores and hyphens split components in any script.
 Canonical Unicode equivalents with different spellings can still differ.
 
-See [the benchmark protocol](benchmarks/README.md) for reproducing issue
-localization, procedural workloads, latency and peak memory measurements.
+See [the measured results](benchmarks/RESULTS.md) for retrieval quality,
+latency, peak memory and known regressions. The [benchmark protocol](benchmarks/README.md)
+explains how to reproduce the issue and generated workloads.
 
 ## Tracing
 
