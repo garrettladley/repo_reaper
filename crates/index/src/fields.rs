@@ -1,6 +1,6 @@
 //! Borrow source fields and feed the analyzer in field order.
 
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 use indexmap::IndexMap;
 use repo_reaper_tokenizer::{Config, FieldAnalyzer};
@@ -15,10 +15,16 @@ pub(crate) struct Fields {
 }
 
 impl Fields {
-    pub fn analyze(path: &Path, content: &str, file_type: FileType, config: &Config) -> Self {
+    pub fn analyze(
+        path: &Path,
+        content: &str,
+        file_type: FileType,
+        config: &Config,
+        selected: Option<&HashSet<&str>>,
+    ) -> Self {
         let mut features = extract_features(path, content, file_type);
         features.retain(|feature| !feature.text.trim().is_empty());
-        Self::build(path, &[content], content.len(), features, config)
+        Self::build(path, &[content], content.len(), features, config, selected)
     }
 
     /// A fragment may start in the middle of a token, string or function.
@@ -28,8 +34,9 @@ impl Fields {
         regions: &[impl AsRef<str>],
         bytes: usize,
         config: &Config,
+        selected: Option<&HashSet<&str>>,
     ) -> Self {
-        Self::build(path, regions, bytes, Vec::new(), config)
+        Self::build(path, regions, bytes, Vec::new(), config, selected)
     }
 
     fn build(
@@ -38,12 +45,15 @@ impl Fields {
         bytes: usize,
         features: Vec<DocumentFeature>,
         config: &Config,
+        selected: Option<&HashSet<&str>>,
     ) -> Self {
         // Reserve for the common small-file vocabulary. Bound speculation
         // for repetitive files and let the map grow when necessary.
         let capacity = (16 + bytes / 24).min(4096);
+        let capacity = selected.map_or(capacity, |set| capacity.min(set.len()));
         let mut terms = IndexMap::<Term, TermBuilder>::with_capacity(capacity);
-        let mut identifiers = Vec::<usize>::new();
+        let mut identifiers = Vec::new();
+        let mut identifier_len = 0;
         let mut lengths = [0; DocumentField::ALL.len()];
         // Fielded queries use literal code tokens everywhere. Stemming even
         // one field can hide an exact occurrence or shift phrase positions.
@@ -51,14 +61,18 @@ impl Fields {
         for field in DocumentField::ALL {
             let length = &mut lengths[field as usize];
             let mut record = |token: &str, length: &mut usize| {
+                let position = *length;
+                *length += 1;
+                if selected.is_some_and(|set| !set.contains(token)) {
+                    return None;
+                }
                 let id = terms.get_index_of(token).unwrap_or_else(|| {
                     terms
                         .insert_full(Term(token.to_owned()), TermBuilder::default())
                         .0
                 });
-                terms[id].record(field, *length);
-                *length += 1;
-                id
+                terms[id].record(field, position);
+                Some(id)
             };
             let mut emit = |term: &str| {
                 record(term, length);
@@ -89,7 +103,10 @@ impl Fields {
                             |term, identifier| {
                                 let id = record(term, length);
                                 if identifier {
-                                    identifiers.push(id);
+                                    if let Some(id) = id {
+                                        identifiers.push((identifier_len, id));
+                                    }
+                                    identifier_len += 1;
                                 }
                             },
                         );
@@ -98,8 +115,8 @@ impl Fields {
                 DocumentField::Identifier => {
                     // Entries are only appended, so token IDs remain valid
                     // while content postings finish in field order.
-                    *length = identifiers.len();
-                    for (position, id) in identifiers.drain(..).enumerate() {
+                    *length = identifier_len;
+                    for (position, id) in identifiers.drain(..) {
                         terms[id].record(field, position);
                     }
                 }
@@ -265,6 +282,7 @@ mod tests {
             text,
             FileType::UnknownText,
             &config,
+            None,
         );
         let content = FieldAnalyzer::Code.analyze(text, &config);
         let mut identifiers = Vec::new();
@@ -286,6 +304,25 @@ mod tests {
     }
 
     quickcheck::quickcheck! {
+        fn projected_postings_equal_full_postings(text: String, seed: u8) -> bool {
+            let config = Config {
+                n_grams: 1,
+                stemmer: Stemmer::create(Algorithm::English),
+                stop_words: HashSet::new(),
+            };
+            let content = format!("// {text}\nfn fooBar() {{ ping_2(); ping_2(); }}");
+            let analyze = |keep: Option<&HashSet<&str>>| Fields::analyze(
+                Path::new("src/abc.rs"), &content, FileType::Rust, &config, keep
+            );
+            let full = analyze(None);
+            let keep: HashSet<_> = full.terms.iter().enumerate()
+                .filter(|(i, _)| seed & (1 << (i % 8)) != 0)
+                .map(|(_, (term, _))| term.0.as_str()).collect();
+            let sparse = analyze(Some(&keep));
+            sparse.lengths == full.lengths && sparse.features == full.features
+              && sparse.terms.iter().eq(full.terms.iter().filter(|(k, _)| keep.contains(k.0.as_str())))
+        }
+
         fn field_positions_match_separate_token_streams(text: String) -> bool {
             check_streams(&text);
             true
@@ -298,7 +335,7 @@ mod tests {
                 stop_words: HashSet::new(),
             };
             let path = Path::new("file.rs");
-            let fields = Fields::fragments(path, &[&left, &right], left.len() + right.len(), &config);
+            let fields = Fields::fragments(path, &[&left, &right], left.len() + right.len(), &config, None);
             let mut expected: Vec<_> = FieldAnalyzer::Code.analyze(&left, &config).into_iter().map(Some).collect();
             expected.extend(std::iter::repeat_n(None, repo_reaper_search_kernel::REGION_GAP as usize));
             expected.extend(FieldAnalyzer::Code.analyze(&right, &config).into_iter().map(Some));

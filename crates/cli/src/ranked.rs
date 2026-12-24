@@ -1,5 +1,6 @@
 use std::{
     borrow::Cow,
+    collections::HashSet,
     io::{self, BufRead, BufWriter, IsTerminal, Read, Write},
     path::Path,
 };
@@ -83,6 +84,24 @@ fn lookup_terms(query: &AnalyzedQuery) -> impl Iterator<Item = &Term> {
         .chain(query.phrases().iter().flat_map(|p| p.terms.iter()))
 }
 
+pub(crate) fn field_terms<'q>(
+    algo: &RankingAlgo,
+    feedback: bool,
+    queries: impl IntoIterator<Item = &'q AnalyzedQuery>,
+) -> Option<HashSet<&'q str>> {
+    if !algo.needs_fielded_index() || feedback {
+        return None;
+    }
+    let mut queries = queries.into_iter().peekable();
+    queries.peek()?;
+    Some(
+        queries
+            .flat_map(lookup_terms)
+            .map(|term| term.0.as_str())
+            .collect(),
+    )
+}
+
 /// A batch is a stream over a fixed checkout. Open the index only
 /// after the first valid query. Flush before waiting for the next request.
 pub(crate) fn batch(args: &Args, config: &ReaperConfig) -> Result<()> {
@@ -124,7 +143,13 @@ pub(crate) fn batch(args: &Args, config: &ReaperConfig) -> Result<()> {
                 }
                 current
             }
-            None => session.insert(Session::open(args, config, Some(&query))?),
+            // A stored index can page in more terms later. An in-memory
+            // batch must be ready for any subsequent query.
+            None => session.insert(Session::open(
+                args,
+                config,
+                args.index_dir.is_some().then_some(&query),
+            )?),
         };
         current.write(&query, &mut out, false)?;
     }
@@ -162,7 +187,16 @@ impl<'a> Session<'a> {
             )?
         };
         if let Some(matches) = &supplied {
-            crate::grep::augment(matches, &mut loaded.index, args, config, &scope)?;
+            let selected =
+                field_terms(&args.ranking_algorithm, args.feedback_expansion, projection);
+            crate::grep::augment(
+                matches,
+                &mut loaded.index,
+                args,
+                config,
+                &scope,
+                selected.as_ref(),
+            )?;
         }
         Ok(Self {
             args,
@@ -314,7 +348,11 @@ fn prepare_ranked_search(
     // One-shot searches without persistence avoid computing content digests.
     let corpus = FileSystemIndexCorpus::new(directory, Some(scope.prefix()))
         .with_respect_gitignore(layout.respect_gitignore);
+    let selected = field_terms(algo, options.feedback_expansion, projection);
+    let mode = selected
+        .as_ref()
+        .map_or(IndexMode::for_ranking(layout.fielded), IndexMode::Projected);
     Ok(Loaded::uncached(
-        InvertedIndex::with_mode(&corpus, config, IndexMode::for_ranking(layout.fielded)).index,
+        InvertedIndex::with_mode(&corpus, config, mode).index,
     ))
 }

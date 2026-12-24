@@ -11,12 +11,18 @@ fn each_response_matches_a_fresh_search_including_misses() {
     fs::create_dir(root.join("src")).unwrap();
     fs::write(root.join("src/a.abc"), "open_stream\nαβγ\r\n\n").unwrap();
     fs::write(root.join("src/b.def"), "updateRecord\nold message\n").unwrap();
+    fs::write(
+        root.join("src/c.rs"),
+        "fn update_record() { open_stream(); } // old old message\n",
+    )
+    .unwrap();
     let queries = [
         "open_stream",
         "zzzznotfound",
         "updateRecord\nold message",
         "ΑΒΓ",
         "\"old message\"",
+        "\"old old\" updateRecord",
         "open_stream",
     ];
     let input = queries
@@ -24,6 +30,9 @@ fn each_response_matches_a_fresh_search_including_misses() {
         .join("\r\n");
     for extra in [
         &["--explain"][..],
+        &["-r", "bm25-proximity", "--explain"],
+        &["-r", "bm25f", "--explain", "--query-expansion"],
+        &["--feedback-expansion", "--explain"],
         &["--files", "--index-dir", "cache"],
         &["--index-dir", "cache", "--json", "--feedback-expansion"],
         &["-r", "cosim", "--files"],

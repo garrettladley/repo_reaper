@@ -30,6 +30,7 @@ pub(crate) fn augment(
     args: &Args,
     config: &Config,
     scope: &Scope,
+    selected: Option<&std::collections::HashSet<&str>>,
 ) -> Result<()> {
     if let Some(input) = &args.rg_json
         && input != Path::new("-")
@@ -40,7 +41,10 @@ pub(crate) fn augment(
     index.add_regions(
         matches,
         config,
-        IndexMode::for_ranking(args.ranking_algorithm.needs_fielded_index()),
+        selected.map_or(
+            IndexMode::for_ranking(args.ranking_algorithm.needs_fielded_index()),
+            IndexMode::Projected,
+        ),
     );
     Ok(())
 }

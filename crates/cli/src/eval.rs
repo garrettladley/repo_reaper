@@ -13,11 +13,11 @@ use repo_reaper_evaluation::{
     features::{JsonlFeatureSink, export_evaluation_features_to_sink},
     metrics::{GroundednessResult, TestQuery, TokenEfficiencyEvaluation},
 };
-use repo_reaper_index::InvertedIndex;
+use repo_reaper_index::{FileSystemIndexCorpus, IndexMode, InvertedIndex};
 use repo_reaper_passages::PassageQuery;
 use repo_reaper_query::QueryExpansionConfig;
 use repo_reaper_ranking::RankingAlgo;
-use repo_reaper_tokenizer::{Config as ReaperConfig, n_gram_transform};
+use repo_reaper_tokenizer::Config as ReaperConfig;
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub(crate) enum EvalOutputFormat {
@@ -143,15 +143,21 @@ pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Re
         }
     };
 
-    let inverted_index = if args.ranking_algorithm.needs_fielded_index() {
-        InvertedIndex::new_fielded(index_root.as_path(), config, Some(index_root.as_path()))
-    } else {
-        InvertedIndex::new(
-            index_root.as_path(),
-            |content: &str| n_gram_transform(content, config),
-            Some(index_root.as_path()),
-        )
-    };
+    let terms = crate::ranked::field_terms(
+        &args.ranking_algorithm,
+        args.feedback_expansion,
+        evaluation_data
+            .examples
+            .iter()
+            .map(|example| &example.query),
+    );
+    let mode = terms.as_ref().map_or(
+        IndexMode::for_ranking(args.ranking_algorithm.needs_fielded_index()),
+        IndexMode::Projected,
+    );
+    let corpus = FileSystemIndexCorpus::new(&index_root, Some(&index_root))
+        .with_respect_gitignore(args.respect_gitignore);
+    let inverted_index = InvertedIndex::with_mode(&corpus, config, mode).index;
 
     let queries = evaluation_data
         .examples

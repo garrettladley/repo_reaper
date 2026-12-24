@@ -736,3 +736,37 @@ theorem separated_regions {used left right gap window : ℕ}
   omega
 
 end Retrieval
+
+namespace Retrieval
+
+/-- Every emitted token consumes a field position, including a token
+whose posting can be omitted for a fixed set of queries. -/
+def positionsFor {Key : Type} [DecidableEq Key] (kept : Key → Bool)
+    (needle : Key) (offset : ℕ) : List Key → List ℕ
+  | [] => []
+  | word :: rest =>
+    let tail := positionsFor kept needle (offset + 1) rest
+    if kept word && word == needle then offset :: tail else tail
+
+theorem sparse_positions {Key : Type} [DecidableEq Key] (kept : Key → Bool)
+    (needle : Key) (offset : ℕ) (words : List Key) :
+    positionsFor kept needle offset words =
+      if kept needle then positionsFor (fun _ => true) needle offset words else [] := by
+  induction words generalizing offset with
+  | nil => simp [positionsFor]
+  | cons w ws ih =>
+    by_cases same : w = needle
+    · subst w
+      cases h : kept needle <;> simp [positionsFor, ih, h]
+    · cases h : kept needle <;> simp [positionsFor, ih, h, same]
+
+/-- Ordered traversal gives identical per-document reductions without
+assuming associativity, commutativity or exact floating-point arithmetic. -/
+theorem ordered_norms {Key State : Type} [LinearOrder Key]
+    (a b : List Key) (ha : a.Pairwise (· ≤ ·)) (hb : b.Pairwise (· ≤ ·))
+    (same : a.Perm b) (step : State → Key → State) (start : State) :
+    a.foldl step start = b.foldl step start := by
+  have eq : a = b := List.Perm.eq_of_pairwise' ha hb same
+  rw [eq]
+
+end Retrieval

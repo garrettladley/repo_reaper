@@ -3,7 +3,7 @@ use std::{env, fs, hint::black_box, time::Duration};
 use criterion::{Criterion, SamplingMode, Throughput, criterion_group, criterion_main};
 use repo_reaper_core::{
     config::Config,
-    index::InvertedIndex,
+    index::{FileSystemIndexCorpus, IndexMode, InvertedIndex},
     passages::{DEFAULT_LINES, PassageQuery},
     query::AnalyzedQuery,
     ranking::RankingAlgo,
@@ -72,6 +72,16 @@ fn scale(c: &mut Criterion) {
         build.bench_function("fielded", |b| {
             b.iter(|| InvertedIndex::new_fielded(&root, black_box(&config), Some(&root)))
         });
+        let selected = ["order", "status", "job"].into_iter().collect();
+        let corpus = FileSystemIndexCorpus::new(&root, Some(&root));
+        for (label, mode) in [
+            ("ranked", IndexMode::Ranked),
+            ("projected", IndexMode::Projected(&selected)),
+        ] {
+            build.bench_function(label, |b| {
+                b.iter(|| InvertedIndex::with_mode(&corpus, black_box(&config), mode))
+            });
+        }
         build.finish();
 
         let index = InvertedIndex::new_fielded(&root, &config, Some(&root));

@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::OnceLock,
 };
@@ -19,16 +19,27 @@ use crate::{
 
 /// Choose which intermediate information lives beyond tokenization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IndexMode {
+pub enum IndexMode<'a> {
     /// Unfielded frequencies from the configured n-gram analyzer.
     Plain,
     /// Field statistics and positions, without copies of syntax captures.
     Ranked,
+    /// Keep complete field lengths and positions, but only build postings
+    /// for the supplied terms. For a fixed query without feedback or norms.
+    /// Never persist a projection as a full corpus.
+    Projected(&'a HashSet<&'a str>),
     /// Also keep the captured text and source spans for programmatic inspection.
     Fielded,
 }
 
-impl IndexMode {
+impl<'a> IndexMode<'a> {
+    pub(crate) fn selected(self) -> Option<&'a HashSet<&'a str>> {
+        match self {
+            Self::Projected(keys) => Some(keys),
+            _ => None,
+        }
+    }
+
     pub fn for_ranking(fielded: bool) -> Self {
         if fielded { Self::Ranked } else { Self::Plain }
     }
@@ -180,7 +191,7 @@ impl InvertedIndex<DocumentRegistry> {
     pub fn with_mode(
         corpus: &impl IndexCorpus,
         config: &Config,
-        mode: IndexMode,
+        mode: IndexMode<'_>,
     ) -> IndexBuildResult {
         Self::build_with(corpus, |doc| ProcessedDocument::analyze(doc, config, mode))
     }
@@ -413,7 +424,7 @@ where
         removed: &[PathBuf],
         mut changed: Vec<IndexCorpusDocument>,
         config: &Config,
-        mode: IndexMode,
+        mode: IndexMode<'_>,
     ) {
         if removed.is_empty() && changed.is_empty() {
             return;
@@ -465,7 +476,7 @@ where
         &mut self,
         sources: &BTreeMap<PathBuf, Vec<impl AsRef<str> + Sync>>,
         config: &Config,
-        mode: IndexMode,
+        mode: IndexMode<'_>,
     ) {
         let missing: Vec<_> = sources
             .iter()
@@ -500,22 +511,35 @@ where
         postings: &HashMap<Term, OwnedPostingList>,
         num_docs: usize,
     ) -> HashMap<DocId, f64> {
-        let mut squared_weights = HashMap::new();
-
-        for doc_map in postings.values() {
+        // Summing in hash-table order creates process-dependent last bits
+        // that can break a tie. Visit terms in the same order as the query.
+        let mut ordered: Vec<_> = postings.iter().collect();
+        ordered.sort_unstable_by_key(|&(term, _)| term);
+        let mut dense = vec![None; num_docs];
+        let mut squared_weights = HashMap::with_capacity(num_docs);
+        for (_, doc_map) in ordered {
             let term_idf = idf(num_docs, doc_map.len());
 
             for (doc_id, term_doc) in doc_map {
                 let tf = term_doc.term_freq as f64;
                 let weight = tf * term_idf;
-                *squared_weights.entry(doc_id).or_insert(0.0) += weight * weight;
+                let sum = match dense.get_mut(doc_id.as_u32() as usize) {
+                    Some(slot) => slot.get_or_insert(0.0),
+                    None => squared_weights.entry(doc_id).or_insert(0.0),
+                };
+                *sum += weight * weight;
             }
         }
 
+        for (id, value) in dense.into_iter().enumerate() {
+            if let Some(sum) = value {
+                squared_weights.insert(DocId::from_u32(id as u32), sum);
+            }
+        }
+        for sum in squared_weights.values_mut() {
+            *sum = sum.sqrt();
+        }
         squared_weights
-            .into_iter()
-            .map(|(doc_id, squared_weight)| (doc_id, squared_weight.sqrt()))
-            .collect()
     }
 }
 
@@ -671,6 +695,36 @@ mod tests {
         let expected = (idf(2, 1).powi(2) + idf(2, 2).powi(2)).sqrt();
 
         assert!((index.document_norm(doc_id).unwrap() - expected).abs() < 1e-10);
+    }
+
+    #[test]
+    fn cosine_norms_use_term_order_for_dense_and_sparse_ids() {
+        let keys = [DocId::from_u32(0), DocId::from_u32(u32::MAX)];
+        let rows = [("a", 1_000_000_000), ("b", 17), ("c", 122), ("d", 13)];
+        let expected = rows
+            .iter()
+            .fold(0.0, |sum, &(_, count)| {
+                let w = count as f64 * idf(2, 2);
+                sum + w * w
+            })
+            .sqrt();
+        for rotation in 0..rows.len() {
+            let postings = rows
+                .iter()
+                .cycle()
+                .skip(rotation)
+                .take(rows.len())
+                .map(|&(name, count)| {
+                    let list =
+                        keys.map(|id| (id, super::TermDocument::unfielded(1_000_000_152, count)));
+                    (Term(name.into()), list.into_iter().collect())
+                })
+                .collect();
+            let norms = TestIndex::compute_document_norms(&postings, 2);
+            for id in keys {
+                assert_eq!(norms[&id].to_bits(), expected.to_bits());
+            }
+        }
     }
 
     #[test]

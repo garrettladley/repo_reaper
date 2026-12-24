@@ -160,3 +160,14 @@ resolve within the selected scope and match the current UTF-8 source,
 including line endings. For files with a byte order mark, use
 `rg --encoding none` to preserve raw offsets. Use a stable source tree
 during the search. Recreate the input after edits.
+
+## Working set for a single query
+
+For fielded searches with a known query and no feedback, the one-shot
+builder only creates postings for the analyzed terms and phrase components.
+It still processes every visible file and counts every token, preserving
+document lengths, field positions and frequency statistics used by the
+ranker. Evaluation shares a projection across its known queries. The public
+`IndexMode::Projected` produces a partial vocabulary and is unsuitable for
+corpus statistics, feedback, cosine norms or a persistent full index.
+An uncached batch accepts future queries and therefore keeps all terms.

@@ -56,15 +56,21 @@ impl ProcessedDocument {
         }
     }
 
-    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.index.document", level = "debug", skip_all, fields(bytes = document.content.len(), ?mode)))]
-    pub fn analyze(document: IndexCorpusDocument, config: &Config, mode: IndexMode) -> Self {
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.index.document", level = "debug", skip_all, fields(bytes = document.content.len(), projected = mode.selected().is_some())))]
+    pub fn analyze(document: IndexCorpusDocument, config: &Config, mode: IndexMode<'_>) -> Self {
         if mode == IndexMode::Plain {
             return Self::plain(document, &|text| {
                 repo_reaper_tokenizer::n_gram_transform(text, config)
             });
         }
         let file_type = FileType::detect(&document.path);
-        let fields = Fields::analyze(&document.path, &document.content, file_type, config);
+        let fields = Fields::analyze(
+            &document.path,
+            &document.content,
+            file_type,
+            config,
+            mode.selected(),
+        );
         let quality = StaticQualitySignals::analyze(
             &document.path,
             &document.content,
@@ -77,7 +83,7 @@ impl ProcessedDocument {
         path: &Path,
         regions: &[impl AsRef<str>],
         config: &Config,
-        mode: IndexMode,
+        mode: IndexMode<'_>,
     ) -> Self {
         let bytes: usize = regions.iter().map(|region| region.as_ref().len()).sum();
         let quality = StaticQualitySignals::analyze(path, "", bytes as u64);
@@ -92,7 +98,7 @@ impl ProcessedDocument {
             }
             return Self::frequencies(path.to_owned(), quality, counts);
         }
-        let fields = Fields::fragments(path, regions, bytes, config);
+        let fields = Fields::fragments(path, regions, bytes, config, mode.selected());
         Self::from_fields(
             path.to_owned(),
             quality,
@@ -107,7 +113,7 @@ impl ProcessedDocument {
         quality_signals: StaticQualitySignals,
         fields: Fields,
         file_type: FileType,
-        mode: IndexMode,
+        mode: IndexMode<'_>,
     ) -> Self {
         let features = if mode == IndexMode::Fielded {
             fields.features
