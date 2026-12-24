@@ -13,6 +13,7 @@ pub use crate::posting::TermDocument;
 use crate::{
     OwnedPostingList,
     corpus::{FileSystemIndexCorpus, IndexCorpus, IndexCorpusDocument, SkippedDocument},
+    fields::Selection,
     idf,
     processed::ProcessedDocument,
 };
@@ -191,8 +192,9 @@ impl InvertedIndex<DocumentRegistry> {
         mode: IndexMode,
         selected: Option<&HashSet<&str>>,
     ) -> IndexBuildResult {
+        let selected = selected.map(Selection::new);
         Self::build_with(corpus, |doc| {
-            ProcessedDocument::analyze(doc, config, mode, selected)
+            ProcessedDocument::analyze(doc, config, mode, selected.as_ref())
         })
     }
 
@@ -488,9 +490,12 @@ where
             return;
         }
         self.document_norms.take();
+        let selected = selected.map(Selection::new);
         crate::corpus::ordered_map(
             missing.into_iter(),
-            |(path, regions)| ProcessedDocument::fragments(path, regions, config, mode, selected),
+            |(path, regions)| {
+                ProcessedDocument::fragments(path, regions, config, mode, selected.as_ref())
+            },
             |doc| Self::insert_processed_document(&mut self.documents, &mut self.postings, doc),
         );
     }

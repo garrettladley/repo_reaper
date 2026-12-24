@@ -25,6 +25,8 @@ mod quote;
 pub use packed::{REGION_GAP, field_words, inline_field, next_region, valid_positions};
 pub use quote::closing_quote;
 mod segment;
+mod vocabulary;
+pub use vocabulary::TermMask;
 mod window;
 pub use ordered::{lower_bound, remove, upsert};
 pub use segment::{component_end, may_split};

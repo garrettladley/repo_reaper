@@ -11,8 +11,10 @@ fn config() -> Config {
 }
 
 fn plan(config: &Config) -> PassageQuery<'_> {
+    let terms = HashMap::from([("alpha", (0, 1)), ("beta", (1, 3)), ("quasar", (2, 4))]);
     PassageQuery {
-        terms: HashMap::from([("alpha", (0, 1)), ("beta", (1, 3)), ("quasar", (2, 4))]),
+        mask: terms.keys().copied().collect(),
+        terms,
         config,
         locations: Vec::new(),
     }

@@ -4,6 +4,7 @@ use std::{collections::HashSet, path::Path};
 
 use indexmap::IndexMap;
 use repo_reaper_code_intelligence::Hints;
+use repo_reaper_search_kernel::TermMask;
 use repo_reaper_tokenizer::{Config, FieldAnalyzer};
 use repo_reaper_types::{DocumentFeature, DocumentField, FileType, Term};
 
@@ -11,6 +12,25 @@ use crate::{
     IndexMode,
     posting::{TermBuilder, TermDocument},
 };
+
+pub(crate) struct Selection<'a> {
+    words: &'a HashSet<&'a str>,
+    mask: TermMask,
+}
+
+impl<'a> Selection<'a> {
+    pub fn new(words: &'a HashSet<&'a str>) -> Self {
+        Self {
+            words,
+            mask: words.iter().copied().collect(),
+        }
+    }
+
+    #[inline]
+    fn contains(&self, token: &str) -> bool {
+        self.mask.may_contain(token.as_bytes()) && self.words.contains(token)
+    }
+}
 
 pub(crate) struct Fields {
     pub terms: Vec<(Term, TermDocument)>,
@@ -31,7 +51,7 @@ impl Fields {
         file_type: FileType,
         config: &Config,
         mode: IndexMode,
-        selected: Option<&HashSet<&str>>,
+        selected: Option<&Selection<'_>>,
     ) -> Self {
         let mut captures = Captures::default();
         if mode == IndexMode::Lexical {
@@ -52,7 +72,7 @@ impl Fields {
         regions: &[impl AsRef<str>],
         bytes: usize,
         config: &Config,
-        selected: Option<&HashSet<&str>>,
+        selected: Option<&Selection<'_>>,
     ) -> Self {
         Self::build(path, regions, bytes, Captures::default(), config, selected)
     }
@@ -63,12 +83,12 @@ impl Fields {
         bytes: usize,
         captures: Captures<'_>,
         config: &Config,
-        selected: Option<&HashSet<&str>>,
+        selected: Option<&Selection<'_>>,
     ) -> Self {
         // Reserve for the common small-file vocabulary. Bound speculation
         // for repetitive files and let the map grow when necessary.
         let capacity = (16 + bytes / 24).min(4096);
-        let capacity = selected.map_or(capacity, |set| capacity.min(set.len()));
+        let capacity = selected.map_or(capacity, |set| capacity.min(set.words.len()));
         let mut terms = IndexMap::<Term, TermBuilder>::with_capacity(capacity);
         let mut identifiers = Vec::new();
         let mut identifier_len = 0;
@@ -332,14 +352,14 @@ mod tests {
                 stop_words: HashSet::new(),
             };
             let content = format!("// {text}\nfn fooBar() {{ ping_2(); ping_2(); }}");
-            let analyze = |keep: Option<&HashSet<&str>>| Fields::analyze(
+            let analyze = |keep: Option<&Selection<'_>>| Fields::analyze(
                 Path::new("src/abc.rs"), &content, FileType::Rust, &config, if seed & 1 != 0 {IndexMode::Lexical} else {IndexMode::Ranked}, keep
             );
             let full = analyze(None);
             let keep: HashSet<_> = full.terms.iter().enumerate()
                 .filter(|(i, _)| seed & (1 << (i % 8)) != 0)
                 .map(|(_, (term, _))| term.0.as_str()).collect();
-            let sparse = analyze(Some(&keep));
+            let sparse = analyze(Some(&Selection::new(&keep)));
             sparse.lengths == full.lengths && sparse.features == full.features
               && sparse.terms.iter().eq(full.terms.iter().filter(|(k, _)| keep.contains(k.0.as_str())))
         }

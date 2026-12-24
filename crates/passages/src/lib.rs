@@ -10,7 +10,7 @@ use locations::Location;
 use repo_reaper_index::RankedIndexReader;
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::{MAX_PASSAGE_TERMS, passage_terms};
-use repo_reaper_search_kernel::{best_prefix, new_coverage_start};
+use repo_reaper_search_kernel::{TermMask, best_prefix, new_coverage_start};
 use repo_reaper_tokenizer::{Config, FieldAnalyzer};
 
 pub const DEFAULT_LINES: usize = 21;
@@ -30,6 +30,7 @@ pub struct Passage<'s> {
 }
 
 pub struct PassageQuery<'a> {
+    mask: TermMask,
     terms: HashMap<&'a str, (usize, u16)>,
     config: &'a Config,
     locations: Vec<Location<'a>>,
@@ -41,11 +42,12 @@ impl<'a> PassageQuery<'a> {
         query: &'a AnalyzedQuery,
         config: &'a Config,
     ) -> Self {
-        let terms = passage_terms(index, query)
+        let terms: HashMap<_, _> = passage_terms(index, query)
             .enumerate()
             .map(|(id, (word, weight))| (word, (id, weight)))
             .collect();
         Self {
+            mask: terms.keys().copied().collect(),
             terms,
             config,
             locations: Location::parse(query.original_text()),
@@ -120,7 +122,9 @@ impl<'a> PassageQuery<'a> {
         let base = boundaries[from];
         let region = &source[base..boundaries[until]];
         analyzer.for_each_occurrence(region, self.config, |byte, term| {
-            if let Some(&(id, weight)) = self.terms.get(term) {
+            if self.mask.may_contain(term.as_bytes())
+                && let Some(&(id, weight)) = self.terms.get(term)
+            {
                 while base + byte >= boundaries[line] {
                     line += 1;
                 }
@@ -142,7 +146,8 @@ impl<'a> PassageQuery<'a> {
             let mut peak = 0;
             let core = &source[center..boundaries[right]];
             analyzer.for_each_occurrence(core, self.config, |offset, term| {
-                if let Some(&(_, weight)) = self.terms.get(term)
+                if self.mask.may_contain(term.as_bytes())
+                    && let Some(&(_, weight)) = self.terms.get(term)
                     && weight > peak
                 {
                     anchor = center + offset;

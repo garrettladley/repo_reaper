@@ -814,3 +814,23 @@ theorem combined_lines {α : Type} (a b expectedA expectedB : List α)
     rfl
 
 end Retrieval
+
+namespace Retrieval
+
+/-- An overapproximating filter can skip exact lookups on negatives.
+False positives, including collisions, cannot change the surviving stream. -/
+theorem guarded_lookup {Key Value : Type} (words : List Key)
+    (lookup : Key → Option Value) (mayContain : Key → Bool)
+    (covers : ∀ k, (lookup k).isSome → mayContain k) :
+    (words.filterMap (fun k => if mayContain k then lookup k else none)) =
+      words.filterMap lookup := by
+  induction words with
+  | nil => rfl
+  | cons w ws ih =>
+    cases h : lookup w with
+    | none => simp [List.filterMap, ih, h]
+    | some v =>
+      have h₁ : mayContain w := covers w (by simp [h])
+      simp [List.filterMap, ih, h, h₁]
+
+end Retrieval

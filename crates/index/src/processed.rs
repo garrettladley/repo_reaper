@@ -1,7 +1,7 @@
 //! Build immutable postings and metadata before assigning a document ID.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
 };
 
@@ -9,7 +9,10 @@ use repo_reaper_documents::{DocumentMetadataUpdate, FieldSpan, StaticQualitySign
 use repo_reaper_tokenizer::Config;
 use repo_reaper_types::{DocumentField, FileType, Term};
 
-use crate::{IndexCorpusDocument, IndexMode, TermDocument, fields::Fields};
+use crate::{
+    IndexCorpusDocument, IndexMode, TermDocument,
+    fields::{Fields, Selection},
+};
 
 #[derive(Debug)]
 pub(crate) struct ProcessedDocument {
@@ -61,7 +64,7 @@ impl ProcessedDocument {
         document: IndexCorpusDocument,
         config: &Config,
         mode: IndexMode,
-        selected: Option<&HashSet<&str>>,
+        selected: Option<&Selection<'_>>,
     ) -> Self {
         if mode == IndexMode::Plain {
             return Self::plain(document, &|text| {
@@ -90,7 +93,7 @@ impl ProcessedDocument {
         regions: &[impl AsRef<str>],
         config: &Config,
         mode: IndexMode,
-        selected: Option<&HashSet<&str>>,
+        selected: Option<&Selection<'_>>,
     ) -> Self {
         let bytes: usize = regions.iter().map(|region| region.as_ref().len()).sum();
         let quality = StaticQualitySignals::analyze(path, "", bytes as u64);
