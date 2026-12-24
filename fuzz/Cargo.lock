@@ -366,6 +366,7 @@ dependencies = [
 name = "repo-reaper-documents"
 version = "0.1.0"
 dependencies = [
+ "repo-reaper-search-kernel",
  "repo-reaper-types",
  "serde",
 ]

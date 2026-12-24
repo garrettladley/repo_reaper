@@ -1116,6 +1116,7 @@ name = "repo-reaper-documents"
 version = "0.1.0"
 dependencies = [
  "quickcheck",
+ "repo-reaper-search-kernel",
  "repo-reaper-types",
  "serde",
  "serde_json",

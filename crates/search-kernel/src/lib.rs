@@ -13,6 +13,8 @@ mod coverage;
 pub use coverage::{best_prefix, new_coverage_start};
 mod lines;
 pub use lines::{adjacent_lines, advance_line, checked_line_range, line_in_block};
+mod marker;
+pub use marker::header_marker;
 mod mask;
 pub use mask::{align_starts, record_bit};
 mod neighbors;

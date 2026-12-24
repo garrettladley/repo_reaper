@@ -116,6 +116,8 @@ mutant drop-old-positions record_bit '    mask | (1u16 << bucket)' '    1u16 << 
 mutant count-carriage-return advance_line 'if bytes[i] == 10 {' 'if bytes[i] == 13 {' lines
 mutant accept-one-past-block line_in_block 'if offset >= count {' 'if offset > count {' lines
 mutant discard-last-line checked_line_range 'count > total - lo' 'count >= total - lo' lines
+mutant fold-drops-z header_marker "b'A'..=b'Z' => c + 32" "b'A'..=b'Y' => c + 32" marker
+mutant ignore-marker-suffix header_marker 'if i == s.len()' 'if i <= s.len()' marker
 mutant misalign-mask align_starts 'doubled >> offset' 'doubled >> 1' mask
 mutant latest-tie best_prefix 'if sum > peak {' 'if sum >= peak {' coverage
 mutant repeated-credit new_coverage_start 'if previous > left' 'if previous < left' coverage

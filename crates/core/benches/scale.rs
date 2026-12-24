@@ -3,7 +3,7 @@ use std::{env, fs, hint::black_box, time::Duration};
 use criterion::{Criterion, SamplingMode, Throughput, criterion_group, criterion_main};
 use repo_reaper_core::{
     config::Config,
-    index::{FileSystemIndexCorpus, IndexMode, InvertedIndex},
+    index::{FileSystemIndexCorpus, IndexMode, InvertedIndex, StaticQualitySignals},
     passages::{DEFAULT_LINES, PassageQuery},
     query::AnalyzedQuery,
     ranking::RankingAlgo,
@@ -191,10 +191,39 @@ fn syntax(c: &mut Criterion) {
 #[cfg(not(feature = "tree-sitter"))]
 fn syntax(_: &mut Criterion) {}
 
+fn quality(c: &mut Criterion) {
+    use std::path::Path;
+
+    let path = Path::new("src/package/worker.ext");
+    let mut group = c.benchmark_group("quality");
+    for (label, text) in [
+        (
+            "tiny",
+            "import work\nexport function run() { work() }\n".to_owned(),
+        ),
+        (
+            "source",
+            "    values[index] = process_item(value)\n".repeat(1024),
+        ),
+        (
+            "long_line",
+            format!("import api\n{}\n", "v".repeat(128 * 1024)),
+        ),
+    ] {
+        group.throughput(Throughput::Bytes(text.len() as u64));
+        group.bench_function(label, |b| {
+            b.iter(|| {
+                StaticQualitySignals::analyze(black_box(path), black_box(&text), text.len() as u64)
+            })
+        });
+    }
+    group.finish();
+}
+
 criterion_group! {
     name = benches;
     config = Criterion::default().sample_size(15).warm_up_time(Duration::from_secs(1))
         .measurement_time(Duration::from_secs(3));
-    targets = scale, syntax
+    targets = scale, syntax, quality
 }
 criterion_main!(benches);
