@@ -7,6 +7,29 @@ namespace Retrieval.Source
 
 abbrev Bytes := List UInt8
 
+/-- The hint scanner carries open quotes and block comments across lines.
+    The independent quality accumulator also includes a line number.
+    Advancing both once per line preserves each entire final state. -/
+theorem analyze_once {Line H Q : Type} (hint : H → Line → H) (quality : Q → Line → Q)
+    (lines : List Line) (h : H) (q : Q) :
+    lines.foldl (fun (s : H × Q) line => (hint s.1 line, quality s.2 line)) (h, q) =
+      (lines.foldl hint h, lines.foldl quality q) := by
+  induction lines generalizing h q with
+  | nil => rfl
+  | cons line rest ih => exact ih (hint h line) (quality q line)
+
+/-- Reuse the ASCII prefix already removed by lexical analysis before
+    trimming the remaining Unicode whitespace for the quality flags. -/
+theorem share_trim {Char : Type} (ascii white : Char → Bool)
+    (sub : ∀ c, ascii c = true → white c = true) (line : List Char) :
+    (line.dropWhile ascii).dropWhile white = line.dropWhile white := by
+  induction line with
+  | nil => rfl
+  | cons c cs ih =>
+    cases a : ascii c with
+    | false => simp [List.dropWhile, a]
+    | true => simp [List.dropWhile, a, sub c a, ih]
+
 /-- Advancing past a block without an opener preserves the absolute
     position of the first candidate. This includes the one-past-end
     sentinel and a candidate that needs the preceding byte for context. -/

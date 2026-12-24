@@ -174,6 +174,8 @@ mutant unbounded-piece-prefix covered_bytes 'shared < incoming' 'shared > incomi
 mutant duplicate-overlap literal_frontier 'available - through < width' 'available < width' literal
 mutant missed-split-literal literal_frontier 'available - width + 1' 'available - width + 2' literal
 mutant discard-final-line line_prefix 'if eof {' 'if !eof {' lines
+mutant skip-following-byte line_body_end '(end, stop + 1)' '(end, stop + 2)' lines
+mutant remove-lone-carriage-return line_body_end 'return (stop, stop)' 'return (stop.saturating_sub(1), stop)' lines
 mutant divide-at-nonseparator line_prefix 'bytes[end - 1] ==' 'bytes[end - 1] !=' lines
 mutant triple-closed-by-two closing_quote 's[i + 2] == quote' 's[i + 1] == quote' quote
 mutant miscount-slots hit_width '3 => Some(HitWidth(8))' '3 => Some(HitWidth(13))' hits

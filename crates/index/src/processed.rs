@@ -80,11 +80,13 @@ impl ProcessedDocument {
             });
         }
         let file_type = FileType::detect(&document.path);
-        let fields = Fields::analyze(&document.path, &document.content, file_type, mode, selected);
-        let quality = StaticQualitySignals::analyze(
+        let (fields, quality) = Fields::analyze(
             &document.path,
             &document.content,
             document.file_size_bytes,
+            file_type,
+            mode,
+            selected,
         );
         Self::from_fields(document.path, quality, fields, file_type, mode)
     }

@@ -18,6 +18,7 @@ repo-reaper-index = { path = "../crates/index", default-features = false, featur
 repo-reaper-passages = { path = "../crates/passages" }
 repo-reaper-query = { path = "../crates/query" }
 repo-reaper-code-intelligence = { path = "../crates/code-intelligence", default-features = false }
+repo-reaper-documents = { path = "../crates/documents" }
 repo-reaper-types = { path = "../crates/types" }
 regex = "^1.12"
 regex-syntax = "^0.8"

@@ -18,6 +18,30 @@ verus! {
     }
 }
 
+/// Given the next LF or the EOF sentinel, return the end of the line
+/// body and the next start. Only a CR immediately before an LF is folded.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(out =>
+    requires start <= stop <= bytes.len(),
+    ensures
+        start <= out.0 <= stop <= out.1 <= bytes.len(),
+        stop == bytes.len() ==> out == (stop, stop),
+        stop < bytes.len() ==> out.1 == stop + 1,
+        out.0 as int == stop as int - if stop < bytes.len() && start < stop &&
+            bytes[stop - 1] == 13 { 1int } else { 0int },
+))]
+pub fn line_body_end(bytes: &[u8], start: usize, stop: usize) -> (usize, usize) {
+    if stop == bytes.len() {
+        return (stop, stop);
+    }
+    let end = if start < stop && bytes[stop - 1] == b'\r' {
+        stop - 1
+    } else {
+        stop
+    };
+    (end, stop + 1)
+}
+
 /// Commit whole lines. At EOF the final line needs no delimiter. A zero
 /// result before EOF calls for more bytes or a whole-file fallback.
 #[inline]

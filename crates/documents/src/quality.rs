@@ -3,7 +3,23 @@ use std::{
     path::{Component, Path},
 };
 
-use repo_reaper_search_kernel::{dotted_version, header_marker};
+use repo_reaper_search_kernel::{dotted_version, header_marker, line_body_end};
+
+/// Match str::lines, including a lone CR at EOF and CRLF empty lines.
+fn source_lines(content: &str) -> impl Iterator<Item = &str> {
+    let mut next = 0;
+    let mut breaks = memchr::memchr_iter(b'\n', content.as_bytes());
+    std::iter::from_fn(move || {
+        if next == content.len() {
+            return None;
+        }
+        let start = next;
+        let stop = breaks.next().unwrap_or(content.len());
+        let (end, following) = line_body_end(content.as_bytes(), start, stop);
+        next = following;
+        Some(&content[start..end])
+    })
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct StaticQualitySignals {
@@ -32,6 +48,12 @@ pub enum DocumentRole {
 }
 
 impl StaticQualitySignals {
+    pub fn analyze(path: &Path, content: &str, file_size_bytes: u64) -> Self {
+        Self::analyze_with(path, content, file_size_bytes, |_| {})
+    }
+
+    /// Also visit each source line without its initial ASCII whitespace.
+    /// The lexical analyzer can reuse the line boundaries for its hints.
     #[cfg_attr(
         feature = "tracing",
         tracing::instrument(
@@ -41,7 +63,12 @@ impl StaticQualitySignals {
             fields(file_size_bytes = file_size_bytes)
         )
     )]
-    pub fn analyze(path: &Path, content: &str, file_size_bytes: u64) -> Self {
+    pub fn analyze_with<'a>(
+        path: &Path,
+        content: &'a str,
+        file_size_bytes: u64,
+        mut visit: impl FnMut(&'a str),
+    ) -> Self {
         let mut normalized_path = path.to_string_lossy();
         if normalized_path.bytes().any(|c| c.is_ascii_uppercase()) {
             normalized_path.to_mut().make_ascii_lowercase();
@@ -71,8 +98,14 @@ impl StaticQualitySignals {
         let readme = file_name == "readme.md" || file_name == "readme";
         let mut public_entry_point = false;
         let mut reference_count = 0;
-        for (number, line) in content.lines().enumerate() {
-            let trimmed = line.trim_start();
+        for (number, line) in source_lines(content).enumerate() {
+            let ascii = line.trim_ascii_start();
+            visit(ascii);
+            // trim_ascii_start leaves vertical tab and non-ASCII whitespace.
+            let trimmed = match ascii.as_bytes().first() {
+                Some(11 | 128..=255) => ascii.trim_start(),
+                _ => ascii,
+            };
             if number < 8 && !generated {
                 generated = generation_notice(trimmed);
             }
@@ -305,6 +338,43 @@ mod tests {
     use std::path::Path;
 
     use super::StaticQualitySignals;
+
+    #[test]
+    fn line_boundaries_preserve_lone_cr_and_empty_lines() {
+        for text in [
+            "",
+            "\n",
+            "\r",
+            "\r\n",
+            "\n\r",
+            "a\r\r\n\n界\r\nβ\r",
+            "b\n\n",
+        ] {
+            assert!(super::source_lines(text).eq(text.lines()), "{text:?}");
+        }
+    }
+
+    quickcheck::quickcheck! {
+        fn shared_lines_preserve_both_whitespace_rules(parts: Vec<String>, seed: u8) -> bool {
+            let prefixes = ["", "\u{000b}", " \t", " \u{2002}", "\r\u{000b}\t", "\u{3000}"];
+            let mut text = String::new();
+            for (i, part) in parts.iter().enumerate() {
+                text.push_str(prefixes[(i + usize::from(seed)) % prefixes.len()]);
+                text.push_str(part);
+                text.push_str(["\r\n", "\n", "\r", ""][i % 4]);
+            }
+            let mut hints = Vec::new();
+            let signals = StaticQualitySignals::analyze_with(
+                Path::new("src/main.src"), &text, text.len() as u64, |line| hints.push(line)
+            );
+            let lines = text.lines().map(str::trim_start);
+            hints.into_iter().eq(text.lines().map(str::trim_ascii_start))
+                && signals.reference_count == lines.clone().filter(|line| super::reference(line)).count()
+                && signals.public_entry_point == lines.clone().take(80).any(super::public_declaration)
+                && signals.generated == ((text.len() > 16384 && !text.as_bytes()[..8192].contains(&b'\n'))
+                    || lines.take(8).any(super::generation_notice))
+        }
+    }
 
     #[test]
     fn releases_are_vendor_hints_only_in_asset_directories() {

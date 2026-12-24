@@ -10,6 +10,7 @@ pub struct Hints<'a> {
     imports: Vec<&'a str>,
     comments: Vec<&'a str>,
     strings: Vec<&'a str>,
+    continued: Option<Continued>,
 }
 
 #[derive(Clone, Copy)]
@@ -22,23 +23,27 @@ impl<'a> Hints<'a> {
     #[cfg_attr(feature="tracing", tracing::instrument(name="rr.syntax.hints", level="debug", skip_all, fields(bytes=text.len())))]
     pub fn scan(text: &'a str) -> Self {
         let mut hints = Self::default();
-        let mut continued = None;
         for line in text.lines() {
-            let line = line.trim_ascii_start();
-            if line.is_empty() {
-                continue;
-            }
-            let start = if continued.is_none() {
-                hints.declaration(line);
-                next_delimiter(line.as_bytes(), 0)
-            } else {
-                0
-            };
-            if start < line.len() {
-                hints.scan_line(line, start, &mut continued);
-            }
+            hints.push_line(line.trim_ascii_start());
         }
         hints
+    }
+
+    /// Feed one line from the same source after trimming leading ASCII whitespace.
+    #[inline]
+    pub fn push_line(&mut self, line: &'a str) {
+        if line.is_empty() {
+            return;
+        }
+        let start = if self.continued.is_none() {
+            self.declaration(line);
+            next_delimiter(line.as_bytes(), 0)
+        } else {
+            0
+        };
+        if start < line.len() {
+            self.scan_line(line, start);
+        }
     }
 
     pub fn fragments(&self, field: DocumentField) -> &[&'a str] {
@@ -51,6 +56,7 @@ impl<'a> Hints<'a> {
         }
     }
 
+    #[inline]
     fn declaration(&mut self, line: &'a str) {
         let mut tail = line;
         while let Some(end) = keyword_end(tail.as_bytes()) {
@@ -83,7 +89,8 @@ impl<'a> Hints<'a> {
         }
     }
 
-    fn scan_line(&mut self, line: &'a str, mut cursor: usize, continued: &mut Option<Continued>) {
+    fn scan_line(&mut self, line: &'a str, mut cursor: usize) {
+        let continued = &mut self.continued;
         let bytes = line.as_bytes();
         while cursor < bytes.len() {
             match *continued {
@@ -152,6 +159,9 @@ impl<'a> Hints<'a> {
                         _ => cursor += 1,
                     }
                 }
+            }
+            if continued.is_none() {
+                cursor = next_delimiter(bytes, cursor);
             }
         }
     }

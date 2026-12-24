@@ -22,8 +22,8 @@ pub use hits::{HitWidth, extend_hit, hit_width, pop_hit, prepend_extended, prepe
 mod lines;
 mod record;
 pub use lines::{
-    adjacent_lines, advance_line, checked_line_range, covered_bytes, line_in_block, line_prefix,
-    newline_block,
+    adjacent_lines, advance_line, checked_line_range, covered_bytes, line_body_end, line_in_block,
+    line_prefix, newline_block,
 };
 mod literal;
 pub use literal::literal_frontier;

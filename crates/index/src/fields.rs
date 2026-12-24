@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use repo_reaper_code_intelligence::Hints;
+use repo_reaper_documents::StaticQualitySignals;
 use repo_reaper_tokenizer::TokenBuffer;
 #[cfg(test)]
 use repo_reaper_tokenizer::{Config, FieldAnalyzer};
@@ -32,20 +33,29 @@ impl Fields {
     pub fn analyze(
         path: &Path,
         content: &str,
+        file_size_bytes: u64,
         file_type: FileType,
         mode: IndexMode,
         selected: Option<&Selection<'_>>,
-    ) -> Self {
+    ) -> (Self, StaticQualitySignals) {
         let mut captures = Captures::default();
-        if mode == IndexMode::Lexical {
-            captures.lexical = Hints::scan(content);
+        let signals = if mode == IndexMode::Lexical {
+            #[cfg(feature = "tracing")]
+            let _span = tracing::debug_span!("rr.syntax.hints", bytes = content.len()).entered();
+            StaticQualitySignals::analyze_with(path, content, file_size_bytes, |line| {
+                captures.lexical.push_line(line)
+            })
         } else {
             captures.syntax = extract_features(path, content, file_type);
             captures
                 .syntax
                 .retain(|feature| !feature.text.trim().is_empty());
-        }
-        Self::build(path, &[content], content.len(), captures, selected)
+            StaticQualitySignals::analyze(path, content, file_size_bytes)
+        };
+        (
+            Self::build(path, &[content], content.len(), captures, selected),
+            signals,
+        )
     }
 
     /// A fragment may start in the middle of a token, string or function.
@@ -305,10 +315,12 @@ mod tests {
             Fields::analyze(
                 Path::new("names"),
                 &source,
+                source.len() as u64,
                 FileType::Rust,
                 IndexMode::Lexical,
                 selection,
             )
+            .0
         };
         let full = analyze(None);
         for size in [0, 1, cap - 1, cap, cap + 1] {
@@ -334,10 +346,12 @@ mod tests {
         let fields = Fields::analyze(
             Path::new("file.unseen"),
             text,
+            text.len() as u64,
             FileType::UnknownText,
             IndexMode::Ranked,
             None,
-        );
+        )
+        .0;
         let content = FieldAnalyzer::Code.analyze(text, &config);
         let mut identifiers = Vec::new();
         FieldAnalyzer::identifiers(text, &config, |token| identifiers.push(token.to_owned()));
@@ -362,11 +376,24 @@ mod tests {
     }
 
     quickcheck::quickcheck! {
+        fn shared_source_pass_reproduces_standalone_hints(text: String) -> bool {
+            let content = format!("/* note\r\n */ \u{2002}pub fn a() {{}}\r\n{text}\n\"\"\"more\ntext\"\"\" # tail\r");
+            let path = Path::new("file.unseen");
+            let captures = Captures { lexical: Hints::scan(&content), ..Default::default() };
+            let reference = Fields::build(path, &[&content], content.len(), captures, None);
+            let (fields, signals) = Fields::analyze(
+                path, &content, 42, FileType::UnknownText, IndexMode::Lexical, None,
+            );
+            signals == StaticQualitySignals::analyze(path, &content, 42)
+                && reference.lengths == fields.lengths
+                && reference.terms.iter().eq(fields.terms.iter())
+        }
+
         fn projected_postings_equal_full_postings(text: String, seed: u8) -> bool {
             let content = format!("// {text}\nfn fooBar() {{ ping_2(); ping_2(); }}");
             let analyze = |keep: Option<&Selection<'_>>| Fields::analyze(
-                Path::new("src/abc.rs"), &content, FileType::Rust, if seed & 1 != 0 {IndexMode::Lexical} else {IndexMode::Ranked}, keep
-            );
+                Path::new("src/abc.rs"), &content, content.len() as u64, FileType::Rust, if seed & 1 != 0 {IndexMode::Lexical} else {IndexMode::Ranked}, keep
+            ).0;
             let full = analyze(None);
             let keep: HashSet<_> = full.terms.iter().enumerate()
                 .filter(|(i, _)| seed & (1 << (i % 8)) != 0)
