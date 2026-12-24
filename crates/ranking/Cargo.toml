@@ -25,6 +25,7 @@ repo-reaper-types.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
+hegeltest = "^0.54"
 repo-reaper-tokenizer.workspace = true
 rayon.workspace = true
 quickcheck = { version = "^1.1", default-features = false }

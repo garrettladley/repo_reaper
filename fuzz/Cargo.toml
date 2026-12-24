@@ -17,6 +17,7 @@ postcard = { version = "1", default-features = false, features = ["use-std"] }
 repo-reaper-index = { path = "../crates/index", default-features = false, features = ["test-support"] }
 repo-reaper-passages = { path = "../crates/passages" }
 repo-reaper-query = { path = "../crates/query" }
+repo-reaper-ranking = { path = "../crates/ranking" }
 repo-reaper-code-intelligence = { path = "../crates/code-intelligence", default-features = false }
 repo-reaper-documents = { path = "../crates/documents" }
 repo-reaper-types = { path = "../crates/types" }
@@ -31,6 +32,13 @@ rust-stemmers = "^1.2"
 
 [profile.release]
 debug = 1
+
+[[bin]]
+name = "ranked_files"
+path = "fuzz_targets/ranked_files.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "stream_matches"

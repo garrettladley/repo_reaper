@@ -1238,6 +1238,7 @@ dependencies = [
 name = "repo-reaper-ranking"
 version = "0.1.0"
 dependencies = [
+ "hegeltest",
  "quickcheck",
  "rayon",
  "repo-reaper-documents",

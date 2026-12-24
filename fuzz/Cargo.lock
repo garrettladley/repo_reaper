@@ -396,6 +396,7 @@ dependencies = [
  "repo-reaper-index",
  "repo-reaper-passages",
  "repo-reaper-query",
+ "repo-reaper-ranking",
  "repo-reaper-regex-plan",
  "repo-reaper-regex-search",
  "repo-reaper-rg-input",
