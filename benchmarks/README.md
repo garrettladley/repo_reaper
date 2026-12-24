@@ -334,6 +334,23 @@ names and whole-file ranking. The Criterion groups `paths/<size>/resolve`
 and `paths/<size>/read` separate path parsing and canonicalization from
 reopening and reading validated files. These two groups omit ranking.
 
+For a dense JSON stream on generated files, run these commands from the
+same directory. Compare the two output arrays before timing. The runner
+rewinds the same file before every warm-up and sample.
+
+```sh
+export RAYON_NUM_THREADS=3
+just corpus target/dense xl 1592642302
+rg --no-config --threads=2 --json -C3 -F -e status target/dense/tree >target/dense/events
+for bin in target/before-rr target/release/rr
+do
+    "$bin" --stdin --json 'order status job' target/dense/tree <target/dense/events >"$bin.json"
+done
+cmp target/before-rr.json target/release/rr.json
+python3 benchmarks/measure.py --input target/dense/events --baseline target/before-rr \
+    target/release/rr --stdin --json 'order status job' target/dense/tree
+```
+
 ## Recorded search arguments
 
 An optional replay uses the [published Verified run](https://github.com/SWE-bench/experiments/tree/main/evaluation/verified/20250726_mini-v1.0.0_gpt-4.1-2025-04-14)

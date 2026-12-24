@@ -121,7 +121,7 @@ fn coalesce(spans: &mut [Span]) -> impl Iterator<Item = Span> + '_ {
     .filter(|s| s.matched)
 }
 
-fn verified(source: &str, Pending { text, rows }: Pending) -> Result<Vec<Block>> {
+fn verified(source: &str, Pending { text, rows }: &Pending) -> Result<Vec<Block>> {
     let mut bounds = vec![0];
     bounds.extend(memchr::memchr_iter(b'\n', source.as_bytes()).map(|n| n + 1));
     if bounds.last() != Some(&source.len()) {
@@ -197,11 +197,38 @@ fn map_paths<K: Send, T: Send>(
     rows.into_iter().collect()
 }
 
+// Borrow the input until every checked read succeeds. Duplicate spellings
+// must be merged before verification so context from one spelling can
+// extend a matching region from the other.
+fn direct_matches(pending: &BTreeMap<String, Pending>, scope: &Scope) -> Option<Matches> {
+    let cwd = std::env::current_dir().ok()?;
+    let groups = pending
+        .par_iter()
+        .map(|(raw, rows)| {
+            let path = paths::direct(raw, &cwd, scope)?;
+            let source = scope.read(&path).ok()?;
+            let blocks = verified(&source, rows).ok()?;
+            Some((path, blocks))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let mut result = groups.into_iter().collect::<Matches>();
+    if result.len() != pending.len() {
+        return None;
+    }
+    result.retain(|_, blocks| !blocks.is_empty());
+    Some(result)
+}
+
 #[cfg_attr(
     feature = "tracing",
     tracing::instrument(name = "rr.rg.verify", skip_all, fields(paths = pending.len()))
 )]
 fn resolve(pending: BTreeMap<String, Pending>, scope: &Scope) -> Result<Matches> {
+    if pending.len() >= 8
+        && let Some(direct) = direct_matches(&pending, scope)
+    {
+        return Ok(direct);
+    }
     let paths = map_paths(pending, |(raw, rows)| {
         let canonical = Path::new(&raw)
             .canonicalize()
@@ -215,7 +242,7 @@ fn resolve(pending: BTreeMap<String, Pending>, scope: &Scope) -> Result<Matches>
         merge(&mut files, key, rows);
     }
     let validated = map_paths(files, |(path, rows)| {
-        let blocks = verified(&scope.read(&path)?, rows)?;
+        let blocks = verified(&scope.read(&path)?, &rows)?;
         Ok((path, blocks))
     })?;
     let mut matches = Matches::new();

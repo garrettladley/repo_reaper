@@ -86,6 +86,17 @@ class MeasurementTest(unittest.TestCase):
         self.assertEqual([len(r['samples']) for r in results], [2, 2])
         self.assertEqual(set(results[0]['median']), {'cpu_ms', 'ms', 'rss_mib'})
 
+    def test_cli_rewinds_before_each_warmup_and_sample(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'stream'
+            source.write_bytes(b'payload')
+            argv = ['measure', '--runs', '1', '--input', str(source),
+                    '--baseline', sys.executable, sys.executable, '-c',
+                    'import sys; sys.exit(sys.stdin.buffer.read() != b"payload")']
+            with patch.object(sys, 'argv', argv), patch('builtins.print') as output:
+                measure.main()
+            self.assertEqual(output.call_count, 2)
+
     def test_alternates_order_and_preserves_binary_labels(self):
         with patch('measure.run', side_effect=[{'ms': m} for m in (1, 7, 9, 3)]) as run:
             results = measure.interleave(['a', 'b'], 2)

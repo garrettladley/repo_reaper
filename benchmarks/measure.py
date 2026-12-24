@@ -61,6 +61,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--runs', type=int, default=7)
     parser.add_argument('--baseline', help='interleave this binary using the same arguments')
+    parser.add_argument('--input', help='rewind this file before each process reads stdin')
     parser.add_argument('--first-byte', action='store_true', help='time first stdout byte via a pipe')
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -69,9 +70,17 @@ def main():
     commands = [args.command]
     if args.baseline:
         commands.insert(0, [args.baseline, *args.command[1:]])
-    for command in commands:
-        run(command, first_byte=args.first_byte)
-    for command, measures in zip(commands, interleave(commands, args.runs, first_byte=args.first_byte)):
+
+    def samples(fd=None):
+        interleave(commands, 1, fd, args.first_byte)
+        return interleave(commands, args.runs, fd, args.first_byte)
+
+    if args.input:
+        with open(args.input, 'rb') as stream:
+            results = samples(stream.fileno())
+    else:
+        results = samples()
+    for command, measures in zip(commands, results):
         print(json.dumps(dict(command=command, **measures)))
 
 if __name__ == '__main__':

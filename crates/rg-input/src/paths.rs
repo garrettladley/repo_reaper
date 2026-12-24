@@ -63,7 +63,7 @@ pub fn try_load_paths<T>(
     build(resolve(raw, scope)?, scope)
 }
 
-fn direct(raw: &str, cwd: &Path, scope: &Scope) -> Option<PathBuf> {
+pub(super) fn direct(raw: &str, cwd: &Path, scope: &Scope) -> Option<PathBuf> {
     let input = match raw.strip_prefix("./") {
         // In particular, ".//a" is relative even though "/a" is absolute.
         Some(part)

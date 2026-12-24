@@ -192,6 +192,29 @@ quickcheck::quickcheck! {
 }
 
 #[test]
+fn parallel_reads_retain_alias_context_and_reject_stale_rows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let scope = Scope::new(tmp.path()).unwrap();
+    let root = scope.root();
+    let mut input = String::new();
+    for i in 0..12 {
+        let path = root.join(i.to_string());
+        fs::write(&path, "prelude\nneedle\n").unwrap();
+        input.push_str(&event("match", &path, 2, "needle\n"));
+    }
+    let direct = read(input.as_bytes(), &scope).unwrap();
+    assert_eq!(direct.len(), 12);
+    assert_eq!(direct[Path::new("5")][0].content, "needle\n");
+    let mut more = input.clone();
+    more.push_str(&event("context", &root.join("./5"), 1, "prelude\n"));
+    let merged = read(more.as_bytes(), &scope).unwrap();
+    assert_eq!(merged.len(), 12);
+    assert_eq!(merged[Path::new("5")][0].content, "prelude\nneedle\n");
+    fs::write(root.join("8"), "stale\n").unwrap();
+    assert!(read(input.as_bytes(), &scope).is_err());
+}
+
+#[test]
 fn split_streams_aliases_and_escaped_paths_share_one_block() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -296,6 +319,6 @@ quickcheck::quickcheck! {
                 first, offset, lines: value.lines().count(), end: separate.text.len(), matched,
             });
         }
-        verified(&source, merged).ok() == verified(&source, separate).ok()
+        verified(&source, &merged).ok() == verified(&source, &separate).ok()
     }
 }

@@ -51,6 +51,14 @@ end Retrieval.Source
 
 namespace Retrieval.Paths
 
+/-- Check the number of distinct resolved keys before removing any
+    context-only groups. An unchanged count rules out split aliases. -/
+theorem distinct_groups {Raw Path : Type} [DecidableEq Path]
+    (input : Finset Raw) (resolve : Raw → Path)
+    (count : (input.image resolve).card = input.card) :
+    Set.InjOn resolve input := by
+  exact Finset.card_image_iff.mp count
+
 variable {Part : Type}
 
 /-- Paths are sequences of OS-normalized components. The descriptor path,
