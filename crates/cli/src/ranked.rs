@@ -67,7 +67,11 @@ pub(crate) fn effective_query<'a>(
 
 pub(crate) fn run(args: &Args, config: &ReaperConfig, text: &str) -> Result<bool> {
     let query = analyze(args, config, text);
-    let projection = args.rg_json.is_none().then_some(&query);
+    let projection = if args.rg_json.is_none() {
+        std::slice::from_ref(&query)
+    } else {
+        &[]
+    };
     let session = Session::open(args, config, projection)?;
     let stdout = io::stdout();
     session.write(
@@ -120,8 +124,31 @@ pub(crate) fn field_terms<'q>(
 /// after the first valid query. Flush before waiting for the next request.
 pub(crate) fn batch(args: &Args, config: &ReaperConfig) -> Result<()> {
     let mut out = BufWriter::new(io::stdout().lock());
+    let mut input = io::stdin().lock();
+    let mut consumed = 0;
+    if args.index_dir.is_none()
+        && args.ranking_algorithm.needs_fielded_index()
+        && !args.feedback_expansion
+    {
+        let group = crate::batch::ready(&mut input)?;
+        if !group.is_empty() {
+            let queries: Vec<_> = group
+                .iter()
+                .map(|text| analyze(args, config, text))
+                .collect();
+            let batch = Session::open(args, config, &queries)?;
+            consumed = queries.len();
+            #[cfg(feature = "tracing")]
+            tracing::info!(queries = consumed, "projected buffered batch");
+            for query in &queries {
+                batch.write(query, &mut out, false)?;
+            }
+        }
+    }
+    // A later record needs an unrestricted session. This also covers a
+    // regular file growing after the length check.
     let mut session: Option<Session<'_>> = None;
-    crate::batch::requests(|text| {
+    crate::batch::requests(input, consumed, |text| {
         let query = analyze(args, config, text);
         let current = match session.as_mut() {
             Some(current) => {
@@ -132,7 +159,7 @@ pub(crate) fn batch(args: &Args, config: &ReaperConfig) -> Result<()> {
                         return Err(err.into());
                     }
                     current.loaded =
-                        prepare_ranked_search(&current.scope, config, args, None, true)?;
+                        prepare_ranked_search(&current.scope, config, args, &[], true)?;
                 }
                 current
             }
@@ -141,7 +168,11 @@ pub(crate) fn batch(args: &Args, config: &ReaperConfig) -> Result<()> {
             None => session.insert(Session::open(
                 args,
                 config,
-                args.index_dir.is_some().then_some(&query),
+                if args.index_dir.is_some() {
+                    std::slice::from_ref(&query)
+                } else {
+                    &[]
+                },
             )?),
         };
         current.write(&query, &mut out, false)?;
@@ -161,7 +192,7 @@ impl<'a> Session<'a> {
     fn open(
         args: &'a Args,
         config: &'a ReaperConfig,
-        projection: Option<&AnalyzedQuery>,
+        projection: &[AnalyzedQuery],
     ) -> Result<Self> {
         let scope = Scope::new(args.root())?;
         let supplied = crate::grep::read(args, &scope)?;
@@ -339,7 +370,7 @@ fn prepare_ranked_search(
     scope: &Scope,
     config: &ReaperConfig,
     args: &Args,
-    projection: Option<&AnalyzedQuery>,
+    projection: &[AnalyzedQuery],
     reindex: bool,
 ) -> Result<Loaded> {
     let directory = scope.root();
@@ -357,9 +388,8 @@ fn prepare_ranked_search(
                 | RankingAlgo::BM25Proximity(_, _)
                 | RankingAlgo::TFIDF
         );
-        let terms = projection
-            .filter(|_| local && !args.feedback_expansion)
-            .map(|query| lookup_terms(query).collect());
+        let terms = (!projection.is_empty() && local && !args.feedback_expansion)
+            .then(|| projection.iter().flat_map(lookup_terms).collect());
         if args.frozen_index {
             return Ok(open_frozen(directory, dir, config, layout, terms.as_ref())?);
         }

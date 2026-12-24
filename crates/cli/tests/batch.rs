@@ -42,12 +42,6 @@ fn each_response_matches_a_fresh_search_including_misses() {
             .into_iter()
             .chain(extra.iter().copied())
             .collect::<Vec<_>>();
-        let out = run(root, &[args.as_slice(), &["--batch"]].concat(), &input);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
         let mut expected = Vec::new();
         for query in queries {
             let mut flags = args.clone();
@@ -59,10 +53,23 @@ fn each_response_matches_a_fresh_search_including_misses() {
             assert!(matches!(one.status.code(), Some(0 | 1)));
             expected.extend(one.stdout);
         }
-        assert_eq!(
-            String::from_utf8(out.stdout).unwrap(),
-            String::from_utf8(expected).unwrap()
-        );
+        for end in ["", "\r\n"] {
+            let out = run(
+                root,
+                &[args.as_slice(), &["--batch"]].concat(),
+                &format!("{input}{end}"),
+            );
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                std::str::from_utf8(&out.stdout),
+                std::str::from_utf8(&expected),
+                "{extra:?}"
+            );
+        }
     }
 }
 
@@ -105,7 +112,7 @@ fn records_are_bounded_and_bad_input_stops_after_prior_responses() {
     let empty = run_batch("");
     assert!(empty.status.success());
     assert!(empty.stdout.is_empty());
-    let bad = run(root.path(), &["--batch"], "\"missing\"\n123\n\"never\"");
+    let bad = run(root.path(), &["--batch"], "\"missing\"\n123\n\"never\"\n");
     assert_eq!(bad.status.code(), Some(2));
     assert_eq!(bad.stdout, b"[]\n");
     assert!(String::from_utf8(bad.stderr).unwrap().contains("line 2"));

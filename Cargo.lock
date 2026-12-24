@@ -1062,6 +1062,7 @@ dependencies = [
  "repo-reaper-tokenizer",
  "repo-reaper-types",
  "rust-stemmers",
+ "rustix",
  "serde",
  "serde_json",
  "stop-words",

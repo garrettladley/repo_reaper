@@ -652,6 +652,27 @@ theorem batch_projection {Query Term Block Stats Answer : Type} [DecidableEq Ter
   intro q _
   exact (query_projection get (terms q) (kept q) (needed q) stats (rank q)).symm
 
+/-- One shared projection for the entire buffered prefix, followed by an
+    arbitrary unrestricted tail. Terms include phrase components. The
+    projection changes neither positions in the output nor duplicates. -/
+theorem buffered_batch {Query Term Block Stats Answer : Type} [DecidableEq Term]
+    (buffer tail : List Query) (get : Term → Option Block)
+    (terms : Query → List Term) (stats : Stats)
+    (rank : Query → Stats → List (Option Block) → Answer) :
+    let kept := (buffer.flatMap terms).toFinset
+    let full := fun q => rank q stats ((terms q).map get)
+    (buffer.map (fun q => rank q stats
+        ((terms q).map (fun t => if t ∈ kept then get t else none)))) ++
+      tail.map full = (buffer ++ tail).map full := by
+  intro kept full
+  rw [List.map_append]
+  refine congrArg (fun answers => answers ++ tail.map full) ?_
+  apply List.map_congr_left
+  intro q member
+  refine query_projection get (terms q) kept ?_ stats (rank q)
+  intro t needed
+  exact List.mem_toFinset.mpr (List.mem_flatMap.mpr ⟨q, member, needed⟩)
+
 end Retrieval
 
 namespace Retrieval

@@ -279,7 +279,13 @@ document lengths, field positions and frequency statistics used by the
 ranker. Evaluation shares a projection across its known queries. Supplying
 a filter to `InvertedIndex::with_terms` produces a partial vocabulary unsuitable for
 corpus statistics, feedback, cosine norms or a persistent full index.
-An uncached batch accepts future queries and therefore keeps all terms.
+
+On Linux and macOS, a small redirected file or a closed pipe can share
+one projection across an uncached fielded batch. All records must fit in
+the first read (up to 8 KiB and 128 newline-terminated queries). An
+interactive batch never waits for the writer to close. It keeps the full
+vocabulary for future requests, as do larger batches. Feedback always
+requires the full vocabulary.
 
 Rust callers can read a posting's counts with `TermDocument::length()` and
 `TermDocument::term_freq()`. These accessors replace the public fields.

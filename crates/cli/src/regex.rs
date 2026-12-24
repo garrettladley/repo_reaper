@@ -39,7 +39,7 @@ pub(crate) fn batch(directory: &Path, respect_gitignore: bool) -> Result<()> {
         .with_respect_gitignore(respect_gitignore)
         .into_batch();
     let mut out = BufWriter::new(io::stdout().lock());
-    crate::batch::requests(|pattern| {
+    crate::batch::requests(io::stdin().lock(), 0, |pattern| {
         let mut rows = JsonRows::new(&mut out);
         index.visit_borrowed(pattern, |row| rows.emit(row))?;
         rows.finish()?;

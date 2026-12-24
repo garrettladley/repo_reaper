@@ -75,6 +75,10 @@ def main():
         source.write(payload)
         source.flush()
         fd = source.fileno()
+        for command in commands:
+            source.seek(0)
+            if subprocess.check_output(command, stdin=source) != expected:
+                raise ValueError('redirected batch differed from independent searches')
         if args.baseline:
             for command, measures in zip(commands, interleave(commands, args.runs, fd)):
                 print(json.dumps(dict(mode='batch', queries=args.count, command=command, **measures)))
