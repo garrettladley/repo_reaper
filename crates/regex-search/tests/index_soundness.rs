@@ -8,7 +8,7 @@ use std::{
 use quickcheck::{Arbitrary, Gen, quickcheck};
 use regex::Regex;
 use repo_reaper_regex_search::{
-    CorpusDocument, MmapRegexPostings, RegexCorpus, TrigramIndex, plan_pattern,
+    CorpusDocument, MmapRegexPostings, RegexCorpus, TrigramIndex, plan_pattern, signature_admits,
 };
 
 const ATOMS: [&str; 16] = [
@@ -135,5 +135,6 @@ quickcheck! {
         matching.is_subset(&index.candidates_for_regex(&pattern))
             && matching.is_subset(&index.experimental_masked_candidates_for_regex(&pattern))
             && matching.is_subset(&on_disk)
+            && documents.values().all(|text| !regex.is_match(text) || signature_admits(&pattern, text))
     }
 }

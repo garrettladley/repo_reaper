@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::Result;
-use repo_reaper_regex_search::{FileSystemCorpus, RegexMatchRef, RegexSearchEngine, TrigramIndex};
+use repo_reaper_regex_search::{RegexMatchRef, RegexSearchEngine};
 
 pub(crate) fn run(
     directory: &Path,
@@ -35,14 +35,11 @@ pub(crate) fn run(
 }
 
 pub(crate) fn batch(directory: &Path, respect_gitignore: bool) -> Result<()> {
-    let mut index = None;
+    let mut index = RegexSearchEngine::new(directory)
+        .with_respect_gitignore(respect_gitignore)
+        .into_batch();
     let mut out = BufWriter::new(io::stdout().lock());
     crate::batch::requests(|pattern| {
-        let index = index.get_or_insert_with(|| {
-            TrigramIndex::with_corpus(
-                FileSystemCorpus::new(directory).with_respect_gitignore(respect_gitignore),
-            )
-        });
         let mut rows = JsonRows::new(&mut out);
         index.visit_borrowed(pattern, |row| rows.emit(row))?;
         rows.finish()?;

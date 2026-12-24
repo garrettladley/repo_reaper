@@ -1,0 +1,211 @@
+//! Reuse compact per-file filters across requests on a fixed checkout.
+
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
+
+use regex::Regex;
+use repo_reaper_fs_walk::{PathOrder, with_files};
+use repo_reaper_search_kernel::{may_have_key, record_triples, triple_key};
+
+use crate::{
+    RegexCandidatePlan as Plan, RegexMatchRef, RegexSearchError, Trigram,
+    engine::{Source, visit_paths},
+    plan_pattern,
+};
+
+/// An ordered regular expression session. The caller must restart the
+/// session after editing, adding or deleting files.
+pub struct RegexBatch {
+    root: PathBuf,
+    respect_gitignore: bool,
+    files: Option<Vec<FileEntry>>,
+}
+
+struct FileEntry {
+    path: PathBuf,
+    filter: OnceLock<Signature>,
+}
+
+impl AsRef<Path> for FileEntry {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Source for &FileEntry {
+    fn observe(&self, content: &str) {
+        self.filter.get_or_init(|| Signature::new(content));
+    }
+}
+
+impl RegexBatch {
+    pub(crate) fn new(root: PathBuf, respect_gitignore: bool) -> Self {
+        Self {
+            root,
+            respect_gitignore,
+            files: None,
+        }
+    }
+
+    /// The first scan builds the filters in the same pass as matching.
+    /// A failed first visit leaves the session uninitialized.
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.regex.batch", skip_all, fields(bytes = pattern.len(), first = self.files.is_none())))]
+    pub fn visit_borrowed(
+        &mut self,
+        pattern: &str,
+        mut emit: impl FnMut(RegexMatchRef<'_>) -> io::Result<()>,
+    ) -> Result<usize, RegexSearchError> {
+        let regex = Regex::new(pattern).map_err(RegexSearchError::InvalidPattern)?;
+        if let Some(files) = &self.files {
+            let plan = Filter::from(plan_pattern(pattern));
+            let retained = files
+                .iter()
+                .filter(|doc| doc.filter.get().is_none_or(|s| plan.matches(s)))
+                .map(|doc| doc.path.as_path());
+            return visit_paths(retained, &regex, &mut emit).map_err(Into::into);
+        }
+
+        let mut files = Vec::new();
+        let count = with_files(
+            &self.root,
+            self.respect_gitignore,
+            None,
+            PathOrder::Sorted,
+            |entries| {
+                let mut total = 0;
+                let mut paths = entries.filter_map(Result::ok);
+                loop {
+                    let first = files.len();
+                    let size = if first == 0 { 96 } else { 384 };
+                    files.extend(paths.by_ref().take(size).map(|path| FileEntry {
+                        path,
+                        filter: OnceLock::new(),
+                    }));
+                    if first == files.len() {
+                        return Ok::<_, io::Error>(total);
+                    }
+                    total += visit_paths(files[first..].iter(), &regex, &mut emit)?;
+                }
+            },
+        )?;
+        #[cfg(feature = "tracing")]
+        tracing::info!(
+            files = files.len(),
+            signature_bytes = files
+                .iter()
+                .filter_map(|f| f.filter.get())
+                .map(|s| s.0.len() * 2)
+                .sum::<usize>(),
+            "prepared batch"
+        );
+        self.files = Some(files);
+        Ok(count)
+    }
+}
+
+struct Signature(Box<[u16]>);
+
+impl Signature {
+    fn new(text: &str) -> Self {
+        let words = (text.len() / 4).clamp(8, 4096).next_power_of_two();
+        let mut bits = vec![0; words];
+        record_triples(&mut bits, text.as_bytes());
+        Self(bits.into_boxed_slice())
+    }
+}
+
+/// A Unicode trigram occupies at least three UTF-8 bytes. Any one triple
+/// from that encoding is a necessary condition on the original file.
+fn key(Trigram(chars): Trigram) -> u16 {
+    let mut bytes = [0u8; 12];
+    let mut offset = 0;
+    for ch in chars {
+        offset += ch.encode_utf8(&mut bytes[offset..]).len();
+    }
+    triple_key(bytes[0], bytes[1], bytes[2])
+}
+
+enum Filter {
+    All,
+    Keys(Vec<u16>),
+    Any(Vec<Self>),
+    Every(Vec<Self>),
+}
+
+impl From<Plan> for Filter {
+    fn from(plan: Plan) -> Self {
+        match plan {
+            Plan::All => Self::All,
+            Plan::And(grams) => Self::Keys(grams.into_iter().map(key).collect()),
+            Plan::Or(items) => Self::Any(items.into_iter().map(Self::from).collect()),
+            Plan::AllOf(items) => Self::Every(items.into_iter().map(Self::from).collect()),
+        }
+    }
+}
+
+impl Filter {
+    fn matches(&self, sig: &Signature) -> bool {
+        match self {
+            Self::All => true,
+            Self::Keys(keys) => keys.iter().all(|k| may_have_key(&sig.0, *k)),
+            Self::Any(items) => items.iter().any(|p| p.matches(sig)),
+            Self::Every(items) => items.iter().all(|p| p.matches(sig)),
+        }
+    }
+}
+
+/// Check the batch prefilter for a single source. Useful for diagnostics.
+/// A positive answer always needs exact verification.
+pub fn signature_admits(pattern: &str, content: &str) -> bool {
+    Filter::from(plan_pattern(pattern)).matches(&Signature::new(content))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::RegexSearchEngine;
+
+    #[test]
+    fn failed_initialization_is_never_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a"), "hit").unwrap();
+        std::fs::write(dir.path().join("b"), "hit").unwrap();
+        let mut batch = RegexSearchEngine::new(dir.path()).into_batch();
+        assert!(batch.visit_borrowed("[", |_| Ok(())).is_err());
+        assert!(batch.files.is_none());
+        assert!(
+            batch
+                .visit_borrowed("hit", |_| Err(io::ErrorKind::BrokenPipe.into()))
+                .is_err()
+        );
+        assert!(batch.files.is_none());
+        assert_eq!(batch.visit_borrowed("miss", |_| Ok(())).unwrap(), 0);
+        assert_eq!(batch.visit_borrowed("hit", |_| Ok(())).unwrap(), 2);
+    }
+
+    #[test]
+    fn plans_cover_unicode_and_unconstrained_branches() {
+        for (pattern, text) in [
+            ("abc|.", "🍩"),
+            ("a😀β", "a😀β\n"),
+            ("(?i)Σςẞ", "σσß"),
+            ("(?:a|b)cd+", "bcddd"),
+            ("αβ(🍎|茶)+", "αβ茶"),
+            ("^", ""),
+            ("a\\x00b", "a\0b"),
+        ] {
+            assert!(Regex::new(pattern).unwrap().is_match(text));
+            assert!(signature_admits(pattern, text));
+        }
+        assert!(!signature_admits("needle", ""));
+    }
+
+    quickcheck::quickcheck! {
+        fn literal_occurs_after_utf8_padding(left:String,needle:String,right:String)->bool {
+            signature_admits(&regex::escape(&needle),&format!("{left}{needle}{right}"))
+        }
+    }
+}

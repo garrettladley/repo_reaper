@@ -4,7 +4,27 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import latency
 import measure
+
+
+class LatencyTest(unittest.TestCase):
+    def test_pipes_flush_in_order_and_reject_wrong_responses(self):
+        script = "import sys\nfor line in sys.stdin: print(line.strip(), flush=True)"
+        responses = [latency.reference([sys.executable, '-c', f'print("[{n}]")'])
+                     for n in [1, 2]]
+        payload = [b'[1]\n', b'[2]\n']
+        command = [sys.executable, '-c', script]
+        intervals = latency.session(command, payload, responses)
+        self.assertEqual(len(intervals), 2)
+        with self.assertRaisesRegex(ValueError, 'response 1'):
+            latency.session(command, payload[::-1], responses)
+
+    def test_generated_regex_workload_needs_no_fix_or_labels(self):
+        items = [{'query_shape': 'identifier', 'query': f'where is read_log_event_{n} defined'}
+                 for n in range(4)]
+        for n, pattern in enumerate(latency.patterns(items)):
+            self.assertRegex(f'read_log_event_{n}', pattern)
 
 
 @unittest.skipUnless(hasattr(os, 'wait4'), 'needs per-child resource usage')

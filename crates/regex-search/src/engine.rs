@@ -31,6 +31,12 @@ impl RegexSearchEngine {
         self
     }
 
+    /// Start a stream of requests over this fixed checkout. Nothing is read
+    /// until the first valid pattern arrives.
+    pub fn into_batch(self) -> crate::RegexBatch {
+        crate::RegexBatch::new(self.root, self.respect_gitignore)
+    }
+
     pub fn search(&self, pattern: &str) -> Result<Vec<RegexSearchMatch>, RegexSearchError> {
         let mut matches = Vec::new();
         self.visit(pattern, |row| {
@@ -71,7 +77,15 @@ impl RegexSearchEngine {
     }
 }
 
-pub(crate) fn visit_paths<P: AsRef<Path> + Sync>(
+/// Ordinary scans have no side effects. During batch setup, a source can
+/// also record a conservative filter while its text is in the worker.
+pub(crate) trait Source: AsRef<Path> + Sync {
+    fn observe(&self, _content: &str) {}
+}
+impl Source for PathBuf {}
+impl Source for &Path {}
+
+pub(crate) fn visit_paths<P: Source>(
     mut paths: impl Iterator<Item = P>,
     regex: &Regex,
     emit: &mut impl FnMut(RegexMatchRef<'_>) -> io::Result<()>,
@@ -114,7 +128,7 @@ struct Buffers {
 impl Buffers {
     fn scan(
         &mut self,
-        batch: &[impl AsRef<Path> + Sync],
+        batch: &[impl Source],
         regex: &Regex,
         workers: usize,
         emit: &mut impl FnMut(RegexMatchRef<'_>) -> io::Result<()>,
@@ -125,10 +139,7 @@ impl Buffers {
         batch
             .par_iter()
             .with_min_len(4)
-            .map_init(
-                || regex.clone(),
-                |worker, path| prepare(path.as_ref(), worker),
-            )
+            .map_init(|| regex.clone(), |worker, path| prepare(path, worker))
             .unzip_into_vecs(&mut self.jobs, &mut self.sizes);
         // Retry with one descriptor at a time under descriptor pressure.
         if self.jobs.iter().any(Option::is_none) {
@@ -146,19 +157,20 @@ impl Buffers {
                 group
                     .par_iter_mut()
                     .zip(lengths)
+                    .zip(&batch[from..until])
                     .with_min_len((width / workers / 2).clamp(1, 4))
                     .for_each_init(
                         || regex.clone(),
-                        |worker, (job, &len)| {
+                        |worker, ((job, &len), path)| {
                             if let Some(job) = job {
-                                job.read(len, worker);
+                                job.read(len, worker, path);
                             }
                         },
                     );
             }
             for (path, job) in batch[from..until].iter().zip(group) {
                 if let Some(scan) = job.take().and_then(|job| job.scan) {
-                    count += scan.emit(path.as_ref(), regex, emit)?;
+                    count += scan.emit(path, regex, emit)?;
                 }
             }
             from = until;
@@ -169,13 +181,14 @@ impl Buffers {
 }
 
 fn serial(
-    paths: &[impl AsRef<Path>],
+    paths: &[impl Source],
     regex: &Regex,
     emit: &mut impl FnMut(RegexMatchRef<'_>) -> io::Result<()>,
 ) -> io::Result<usize> {
     let mut count = 0;
     for path in paths {
         if let Ok(content) = fs::read_to_string(path) {
+            path.observe(&content);
             count += stream(path.as_ref(), &content, regex, emit)?;
         }
     }
@@ -207,16 +220,16 @@ struct Job {
 }
 
 impl Job {
-    fn read(&mut self, len: u64, regex: &Regex) {
+    fn read(&mut self, len: u64, regex: &Regex, path: &impl Source) {
         if let Some(file) = self.file.take() {
-            self.scan = scan_file(file, len, regex);
+            self.scan = scan_file(file, len, regex, |text| path.observe(text));
         }
     }
 }
 
 // Small inputs finish while opening, bounded by one budget across the
 // batch. Defer larger inputs for a second, independently bounded group.
-fn prepare(path: &Path, regex: &Regex) -> (Option<Job>, u64) {
+fn prepare(path: &impl Source, regex: &Regex) -> (Option<Job>, u64) {
     let Ok(file) = File::open(path) else {
         return (None, 0);
     };
@@ -226,7 +239,7 @@ fn prepare(path: &Path, regex: &Regex) -> (Option<Job>, u64) {
         scan: None,
     };
     if len <= MAX_BYTES / MAX_FILES as u64 {
-        job.read(len, regex);
+        job.read(len, regex, path);
         (Some(job), 0)
     } else {
         (Some(job), len)
@@ -242,24 +255,25 @@ enum Scan {
 impl Scan {
     fn emit(
         self,
-        path: &Path,
+        path: &impl Source,
         regex: &Regex,
         emit: &mut impl FnMut(RegexMatchRef<'_>) -> io::Result<()>,
     ) -> io::Result<usize> {
         match self {
             Self::Buffered(content, ranges) => {
                 let count = ranges.len();
-                for hit in matches_from_ranges(path, &content, ranges.into_iter()) {
+                for hit in matches_from_ranges(path.as_ref(), &content, ranges.into_iter()) {
                     emit(hit)?;
                 }
                 Ok(count)
             }
-            Self::Dense(content) => stream(path, &content, regex, emit),
+            Self::Dense(content) => stream(path.as_ref(), &content, regex, emit),
             Self::Deferred(mut file, mut prefix) => {
                 if file.read_to_end(&mut prefix).is_ok()
                     && let Ok(content) = String::from_utf8(prefix)
                 {
-                    stream(path, &content, regex, emit)
+                    path.observe(&content);
+                    stream(path.as_ref(), &content, regex, emit)
                 } else {
                     Ok(0)
                 }
@@ -268,7 +282,7 @@ impl Scan {
     }
 }
 
-fn scan_file(mut file: File, len: u64, regex: &Regex) -> Option<Scan> {
+fn scan_file(mut file: File, len: u64, regex: &Regex, observe: impl FnOnce(&str)) -> Option<Scan> {
     if len > MAX_BYTES {
         return Some(Scan::Deferred(file, Vec::new()));
     }
@@ -279,6 +293,7 @@ fn scan_file(mut file: File, len: u64, regex: &Regex) -> Option<Scan> {
         return Some(Scan::Deferred(file, bytes));
     }
     let content = String::from_utf8(bytes).ok()?;
+    observe(&content);
     let mut ranges = Vec::new();
     for found in regex.find_iter(&content) {
         if ranges.len() == MAX_RANGES {
@@ -303,7 +318,7 @@ mod tests {
         fs::write(&path, content).unwrap();
         let regex = Regex::new("β🔬\\nfind").unwrap();
         for size in [0, 1, 2, 4, 6, content.len() as u64, MAX_BYTES + 1] {
-            let scan = scan_file(File::open(&path).unwrap(), size, &regex).unwrap();
+            let scan = scan_file(File::open(&path).unwrap(), size, &regex, |_| {}).unwrap();
             let count = scan
                 .emit(&path, &regex, &mut |row| {
                     assert_eq!(row.byte_range, 2..content.len() - 1);
@@ -323,7 +338,7 @@ mod tests {
         let regex = Regex::new("x").unwrap();
         let scan = |n| {
             fs::write(&path, "x".repeat(n)).unwrap();
-            scan_file(File::open(&path).unwrap(), n as u64, &regex).unwrap()
+            scan_file(File::open(&path).unwrap(), n as u64, &regex, |_| {}).unwrap()
         };
         assert!(
             matches!(scan(MAX_RANGES), Scan::Buffered(_, ranges) if ranges.len() == MAX_RANGES)

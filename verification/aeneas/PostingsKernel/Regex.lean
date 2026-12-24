@@ -33,3 +33,54 @@ theorem batch (run : Query → Doc → List Hit) (keep : Query → Doc → Bool)
   exact verified_scan _ _ _ (sound q hq)
 
 end Retrieval.Regex
+
+namespace Retrieval.Regex
+
+/-- Binary folds include both the empty intersection (true) and union
+    (false). The shape proof supplies the exact requirements on grams. -/
+inductive Formula (Gram : Type)
+  | yes | no | test (g : Gram)
+  | both (l r : Formula Gram)
+  | either (l r : Formula Gram)
+
+variable {Gram : Type}
+
+def holds (present : Gram → Prop) : Formula Gram → Prop
+  | .yes => True
+  | .no => False
+  | .test g => present g
+  | .both l r => holds present l ∧ holds present r
+  | .either l r => holds present l ∨ holds present r
+
+theorem conservative (actual possible : Gram → Prop)
+    (includes : ∀ g, actual g → possible g) (plan : Formula Gram) :
+    holds actual plan → holds possible plan := by
+  induction plan with
+  | yes => exact id
+  | no => exact id
+  | test g => exact includes g
+  | both _ _ l r => exact fun h => ⟨l h.1, r h.2⟩
+  | either _ _ l r => exact fun h => Or.imp l r h
+
+/-- Three consecutive characters have three consecutive encoded bytes at
+    their start for any per-character encoding with nonempty codewords. -/
+theorem triple_prefix {C B : Type} (encode : C → List B)
+    (nonempty : ∀ c, 0 < (encode c).length) (before after : List C) (x y z : C) :
+    ∃ left right : List B,
+      let gram := [x,y,z].flatMap encode
+      (gram.take 3).length = 3 ∧
+      (before ++ [x,y,z] ++ after).flatMap encode = left ++ gram.take 3 ++ right := by
+  let gram := [x,y,z].flatMap encode
+  have bound : 3 ≤ gram.length := by
+    simp [gram]
+    have := nonempty x
+    have := nonempty y
+    have := nonempty z
+    omega
+  refine ⟨before.flatMap encode, gram.drop 3 ++ after.flatMap encode, ?_⟩
+  change (gram.take 3).length = 3 ∧ _ = _ ++ gram.take 3 ++ _
+  constructor
+  · rw [List.length_take, min_eq_left bound]
+  · rw [List.flatMap_append, List.flatMap_append, ← List.append_assoc _ (gram.drop 3),
+      List.append_assoc _ (gram.take 3) (gram.drop 3), List.take_append_drop]
+end Retrieval.Regex

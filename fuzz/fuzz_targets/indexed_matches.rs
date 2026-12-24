@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use libfuzzer_sys::fuzz_target;
-use repo_reaper_regex_search::{CorpusDocument, RegexCorpus, TrigramIndex};
+use repo_reaper_regex_search::{CorpusDocument, RegexCorpus, TrigramIndex, signature_admits};
 
 struct Corpus<'a>([&'a str; 3]);
 
@@ -47,6 +47,9 @@ fuzz_target!(|data: &[u8]| {
     let result = index.search_regex(pattern).unwrap();
     let mut matches = result.matches.iter();
     for (i, doc) in docs.into_iter().enumerate() {
+        if regex.is_match(doc) {
+            assert!(signature_admits(pattern, doc));
+        }
         let line = |end| {
             1 + doc.as_bytes()[..end]
                 .iter()

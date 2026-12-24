@@ -1,5 +1,6 @@
 //! Regex search with trigram candidate filtering.
 
+mod batch;
 mod candidate_mask;
 mod corpus;
 mod disk_postings;
@@ -11,6 +12,7 @@ mod types;
 
 use std::{ops::Range, path::Path};
 
+pub use batch::{RegexBatch, signature_admits};
 pub use corpus::{CorpusDocument, FileSystemCorpus, RegexCorpus};
 pub use disk_postings::MmapRegexPostings;
 pub use engine::RegexSearchEngine;

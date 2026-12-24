@@ -65,10 +65,12 @@ printf '%s\n' '"find ranker"' '"error\nat src/main.rs:10"' | target/release/rr -
 printf '%s\n' '"fn rank"' '"struct (Query|Term)"' | target/release/rr regex --batch -d crates
 ```
 
-Use `regex --batch` for regular expressions. The process reuses a trigram
-index, verifies the selected files with the regex engine and streams exactly
-the same arrays as single-pattern JSON searches. An unrestricted pattern
-can still require a full scan. The source tree must remain unchanged.
+Use `regex --batch` for regular expressions. The first scan records a
+compact filter of three-byte sequences for each readable file. Later
+requests skip impossible files and verify candidates with the regex engine.
+The output matches single-pattern JSON searches. Each filter uses 16 bytes
+to 8 KiB plus path and bookkeeping. Collisions and unrestricted patterns
+can cause extra reads. The source tree must remain unchanged.
 An invalid pattern terminates the batch with exit 2.
 
 Use `--files` to skip excerpt reads or `--explain` to include score details.

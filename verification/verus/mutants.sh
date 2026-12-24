@@ -140,6 +140,9 @@ mutant triple-closed-by-two closing_quote 's[i + 2] == quote' 's[i + 1] == quote
 mutant strip-one-field-word field_words 'Some(4 + gaps as usize)' 'Some(3 + gaps as usize)' packed
 mutant allow-zero-field-gap valid_positions 'gap == 0 || gap > last - current' 'gap > last - current' packed
 mutant decoder-drops-final-gap positions 'while i < self.gaps.len()' 'while i + 1 < self.gaps.len()' window
+mutant clear-neighbor-bit mark_key "record_bit(prior, key" "record_bit(0, key" signature
+mutant ignore-last-triple record_triples "i < bytes.len() - 2" "i < bytes.len() - 3" signature
+mutant wrong-triple-byte triple_key "(c as u32)" "(b as u32)" signature
 
 if [[ $failures -gt 0 ]]; then
     echo "$failures mutant checks failed"

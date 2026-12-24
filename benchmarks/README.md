@@ -117,6 +117,23 @@ cycles through literal identifiers, word boundaries, alternatives and
 variable-length classes. It uses up to 16 identifier queries from the
 generated set. Use `--count 4` for a micro tree.
 
+For response latency, keep the process running and submit one request at a
+time. Each measurement includes sending the request and reading the complete
+response, including JSON. The initial request also includes process launch.
+The harness compares every response digest against a one-shot search and
+reports separate medians for first and subsequent requests. The subsequent
+p95 pools all requests after the first from all measured runs. This is
+sensitive to the composition and order of the workload.
+
+```sh
+python3 benchmarks/latency.py --regex --evaluation target/example/eval.json
+python3 benchmarks/latency.py --regex --directory crates 'fn analyze' 'impl Config' 'fn new\('
+```
+
+Drop `--regex` for ranked queries. Pass `--baseline PATH` to compare compatible
+binaries. A ranked `--index-dir` measures a prewarmed cache. Keep it outside
+the corpus and measure distinct binaries separately.
+
 For regex memory pressure, run the following from the workspace root.
 
 ```sh
