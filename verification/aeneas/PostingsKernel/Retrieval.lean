@@ -54,3 +54,21 @@ theorem prepare_terms {Doc Term Weight Score : Type} (docs : List Doc)
   simp [Function.comp_def]
 
 end Retrieval
+
+namespace Retrieval
+
+/-- An ordered parallel map followed by one serial fold per batch is equivalent
+    to a single fold over successfully analyzed files. This assumes the analyzer
+    is pure and that each batch preserves input order. -/
+theorem ordered_batches {File Doc Index : Type}
+    (batches : List (List File)) (analyze : File → Option Doc)
+    (insert : Index → Doc → Index) (initial : Index) :
+    batches.foldl (fun idx files => (files.filterMap analyze).foldl insert idx) initial =
+    (batches.flatten.filterMap analyze).foldl insert initial := by
+  induction batches generalizing initial with
+  | nil => rfl
+  | cons batch rest ih =>
+    simp only [List.foldl_cons, List.flatten_cons, List.filterMap_append, List.foldl_append]
+    exact ih _
+
+end Retrieval

@@ -3,7 +3,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use rayon::prelude::*;
 use repo_reaper_fs_walk::filesystem_files;
+
+use crate::IndexBuildReport;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexCorpusDocument {
@@ -47,6 +50,27 @@ pub enum IndexSkipReason {
 
 pub trait IndexCorpus {
     fn scan(&self) -> IndexCorpusScan;
+
+    /// Map documents independently and consume successful results in scan order.
+    /// Custom corpora can override this to avoid keeping the full source in memory.
+    fn process<T: Send>(
+        &self,
+        map: impl Fn(IndexCorpusDocument) -> T + Sync,
+        mut consume: impl FnMut(T),
+    ) -> IndexBuildReport
+    where
+        Self: Sized,
+    {
+        let scan = self.scan();
+        let count = scan.indexed_document_count();
+        for document in scan.documents {
+            consume(map(document));
+        }
+        IndexBuildReport {
+            indexed_document_count: count,
+            skipped_documents: scan.skipped_documents,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -70,54 +94,81 @@ impl FileSystemIndexCorpus {
         self
     }
 
-    fn index_path(&self, full_path: &Path) -> PathBuf {
+    fn index_path<'a>(&self, path: &'a Path) -> &'a Path {
         self.drop_prefix
             .as_ref()
-            .and_then(|prefix| full_path.strip_prefix(prefix).ok())
-            .unwrap_or(full_path)
-            .to_path_buf()
+            .and_then(|prefix| path.strip_prefix(prefix).ok())
+            .unwrap_or(path)
+    }
+
+    fn read(&self, path: &Path) -> Result<IndexCorpusDocument, SkippedDocument> {
+        let content = fs::read_to_string(path).map_err(|error| SkippedDocument {
+            path: path.to_owned(),
+            reason: IndexSkipReason::Read {
+                kind: error.kind(),
+                message: error.to_string(),
+            },
+        })?;
+        Ok(IndexCorpusDocument {
+            path: self.index_path(path).to_owned(),
+            file_size_bytes: content.len() as u64,
+            content,
+        })
     }
 }
 
 impl IndexCorpus for FileSystemIndexCorpus {
     fn scan(&self) -> IndexCorpusScan {
         let mut documents = Vec::new();
+        let report = self.process(std::convert::identity, |doc| documents.push(doc));
+        IndexCorpusScan {
+            documents,
+            skipped_documents: report.skipped_documents,
+        }
+    }
+
+    fn process<T: Send>(
+        &self,
+        map: impl Fn(IndexCorpusDocument) -> T + Sync,
+        mut consume: impl FnMut(T),
+    ) -> IndexBuildReport {
+        let mut paths = Vec::new();
         let mut skipped_documents = Vec::new();
-
-        for path in filesystem_files(&self.root, self.respect_gitignore) {
-            let full_path = match path {
-                Ok(path) => path,
-                Err(error) => {
-                    skipped_documents.push(SkippedDocument {
-                        path: error.path.unwrap_or_default(),
-                        reason: IndexSkipReason::Walk {
-                            message: error.message,
-                        },
-                    });
-                    continue;
-                }
-            };
-
-            match fs::read_to_string(&full_path) {
-                Ok(content) => documents.push(IndexCorpusDocument {
-                    path: self.index_path(&full_path),
-                    file_size_bytes: content.len() as u64,
-                    content,
-                }),
+        for entry in filesystem_files(&self.root, self.respect_gitignore) {
+            match entry {
+                Ok(path) => paths.push(path),
                 Err(error) => skipped_documents.push(SkippedDocument {
-                    path: full_path,
-                    reason: IndexSkipReason::Read {
-                        kind: error.kind(),
-                        message: error.to_string(),
+                    path: error.path.unwrap_or_default(),
+                    reason: IndexSkipReason::Walk {
+                        message: error.message,
                     },
                 }),
             }
         }
+        paths.sort_unstable_by(|a, b| self.index_path(a).cmp(self.index_path(b)));
 
-        documents.sort_by(|left, right| left.path.cmp(&right.path));
-
-        IndexCorpusScan {
-            documents,
+        // An indexed parallel iterator preserves order. Only the consumer assigns IDs.
+        // Keep a fixed upper bound on analyzed documents awaiting insertion.
+        let batch_size = (rayon::current_num_threads() * 8).min(64);
+        let mut batch = Vec::with_capacity(batch_size);
+        let mut indexed_document_count = 0;
+        for chunk in paths.chunks(batch_size) {
+            chunk
+                .par_iter()
+                .map(|path| self.read(path).map(&map))
+                .collect_into_vec(&mut batch);
+            for result in batch.drain(..) {
+                match result {
+                    Ok(value) => {
+                        consume(value);
+                        indexed_document_count += 1;
+                    }
+                    Err(error) => skipped_documents.push(error),
+                }
+            }
+        }
+        IndexBuildReport {
+            indexed_document_count,
             skipped_documents,
         }
     }
@@ -126,6 +177,45 @@ impl IndexCorpus for FileSystemIndexCorpus {
 #[cfg(test)]
 mod tests {
     use super::{FileSystemIndexCorpus, IndexCorpus};
+
+    #[test]
+    fn scheduled_batches_preserve_order_skips_and_hidden_source() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git/HEAD"), "private metadata").unwrap();
+        std::fs::write(root.join(".hidden"), "hidden").unwrap();
+        for n in (0..131).rev() {
+            let path = root.join(format!("file{n:03}"));
+            if n % 17 == 0 {
+                std::fs::write(path, [0xff]).unwrap();
+            } else {
+                std::fs::write(path, format!("data {n}")).unwrap();
+            }
+        }
+        let corpus = FileSystemIndexCorpus::new(root, Some(root)).with_respect_gitignore(false);
+        let build = |workers| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(|| {
+                    let mut rows = Vec::new();
+                    let report =
+                        corpus.process(|doc| (doc.path, doc.content), |row| rows.push(row));
+                    (rows, report)
+                })
+        };
+        let serial = build(1);
+        assert_eq!(serial, build(3));
+        let (rows, report) = serial;
+        assert_eq!(rows[0], (".hidden".into(), "hidden".into()));
+        assert_eq!(rows.len(), 124);
+        assert_eq!(report.indexed_document_count, rows.len());
+        assert_eq!(report.skipped_document_count(), 8);
+        assert!(rows.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert_eq!(report.skipped_documents[1].path, root.join("file017"));
+    }
 
     #[test]
     fn scan_respects_gitignore_inside_git_repository_by_default() {

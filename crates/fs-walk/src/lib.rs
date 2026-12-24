@@ -8,6 +8,7 @@ pub fn filesystem_files(root: &Path, respect_gitignore: bool) -> Vec<Result<Path
     let mut builder = WalkBuilder::new(root);
     builder
         .hidden(false)
+        .filter_entry(|entry| entry.file_name() != ".git")
         .ignore(false)
         .git_global(respect_gitignore)
         .git_ignore(respect_gitignore)

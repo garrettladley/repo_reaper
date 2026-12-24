@@ -13,6 +13,7 @@ test-support = []
 workspace = true
 
 [dependencies]
+rayon.workspace = true
 repo-reaper-search-kernel.workspace = true
 repo-reaper-code-intelligence.workspace = true
 repo-reaper-documents.workspace = true
@@ -24,7 +25,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-rayon.workspace = true
 rust-stemmers.workspace = true
 stop-words.workspace = true
 tempfile.workspace = true

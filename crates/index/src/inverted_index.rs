@@ -140,25 +140,7 @@ impl InvertedIndex<DocumentRegistry> {
         C: IndexCorpus,
         F: Fn(&str) -> HashMap<Term, u32> + Sync,
     {
-        let scan = corpus.scan();
-        let mut registry = DocumentRegistry::new();
-        let mut postings = HashMap::new();
-        for document in &scan.documents {
-            let document = Self::analyze_document(document, &transform_fn);
-            Self::insert_processed_document(&mut registry, &mut postings, document);
-        }
-
-        let index = Self {
-            postings,
-            documents: registry,
-            document_norms: OnceLock::new(),
-        };
-        let report = IndexBuildReport {
-            indexed_document_count: scan.indexed_document_count(),
-            skipped_documents: scan.skipped_documents,
-        };
-
-        IndexBuildResult { index, report }
+        Self::build_with(corpus, |doc| Self::analyze_document(doc, &transform_fn))
     }
 
     pub fn new_fielded<P>(root: P, config: &Config, drop_prefix: Option<P>) -> Self
@@ -180,25 +162,22 @@ impl InvertedIndex<DocumentRegistry> {
     where
         C: IndexCorpus,
     {
-        let scan = corpus.scan();
-        let mut registry = DocumentRegistry::new();
+        Self::build_with(corpus, |doc| Self::analyze_fielded_document(doc, config))
+    }
+
+    fn build_with(
+        corpus: &impl IndexCorpus,
+        analyze: impl Fn(IndexCorpusDocument) -> ProcessedDocument + Sync,
+    ) -> IndexBuildResult {
+        let mut documents = DocumentRegistry::new();
         let mut postings = HashMap::new();
-        for document in &scan.documents {
-            let document = Self::analyze_fielded_document(document, config);
-            Self::insert_processed_document(&mut registry, &mut postings, document);
+        let report = corpus.process(analyze, |doc| {
+            Self::insert_processed_document(&mut documents, &mut postings, doc);
+        });
+        IndexBuildResult {
+            index: Self::from_parts(postings, documents),
+            report,
         }
-
-        let index = Self {
-            postings,
-            documents: registry,
-            document_norms: OnceLock::new(),
-        };
-        let report = IndexBuildReport {
-            indexed_document_count: scan.indexed_document_count(),
-            skipped_documents: scan.skipped_documents,
-        };
-
-        IndexBuildResult { index, report }
     }
 }
 
@@ -216,7 +195,7 @@ where
         F: Fn(&str) -> HashMap<Term, u32> + Sync,
     {
         let document = Self::analyze_document(
-            &IndexCorpusDocument {
+            IndexCorpusDocument {
                 path: entry_path.to_path_buf(),
                 content: content.to_string(),
                 file_size_bytes: content.len() as u64,
@@ -229,7 +208,7 @@ where
         postings
     }
 
-    fn analyze_document<F>(document: &IndexCorpusDocument, transform_fn: &F) -> ProcessedDocument
+    fn analyze_document<F>(document: IndexCorpusDocument, transform_fn: &F) -> ProcessedDocument
     where
         F: Fn(&str) -> HashMap<Term, u32> + Sync,
     {
@@ -242,7 +221,6 @@ where
         ProcessedDocument {
             terms,
             metadata: DocumentMetadataUpdate {
-                path: document.path.clone(),
                 field_lengths: HashMap::new(),
                 field_spans: Vec::new(),
                 features: Vec::new(),
@@ -254,12 +232,13 @@ where
                     &document.content,
                     document.file_size_bytes,
                 ),
+                path: document.path,
             },
         }
     }
 
     fn analyze_fielded_document(
-        document: &IndexCorpusDocument,
+        document: IndexCorpusDocument,
         config: &Config,
     ) -> ProcessedDocument {
         let file_type = FileType::detect(&document.path);
@@ -292,7 +271,6 @@ where
                 .map(|(term, builder)| (term, builder.finish(token_length)))
                 .collect(),
             metadata: DocumentMetadataUpdate {
-                path: document.path.clone(),
                 field_lengths,
                 field_spans: raw_fields.spans,
                 features: raw_fields.features,
@@ -304,6 +282,7 @@ where
                     &document.content,
                     document.file_size_bytes,
                 ),
+                path: document.path,
             },
         }
     }
@@ -424,7 +403,7 @@ where
         match std::fs::read_to_string(path) {
             Ok(content) => {
                 let document = Self::analyze_document(
-                    &IndexCorpusDocument {
+                    IndexCorpusDocument {
                         path: path.to_path_buf(),
                         file_size_bytes: content.len() as u64,
                         content,
@@ -448,7 +427,7 @@ where
         match std::fs::read_to_string(path) {
             Ok(content) => {
                 let document = Self::analyze_fielded_document(
-                    &IndexCorpusDocument {
+                    IndexCorpusDocument {
                         path: path.to_path_buf(),
                         file_size_bytes: content.len() as u64,
                         content,
