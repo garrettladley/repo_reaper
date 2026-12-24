@@ -434,6 +434,18 @@ session, compile each expression and visit matches without printing them.
 The variable pattern targets a declaration on the default seed. Use the
 same seed for both binaries.
 
+Replay an ordered mixed bank through one fresh regex process per sample.
+This escapes the identifier and navigational fragments as literal regexes.
+Every warm-up must return a JSON array per input with identical output
+digests. Timed runs drain the pipe and include first response, startup,
+last output and process exit. Use `--patterns bank.jsonl` in place of
+`--count` for a file with one JSON-encoded regex string per line.
+
+```sh
+RAYON_NUM_THREADS=1 python3 benchmarks/measure_regex_batch.py \
+  target/mixture/eval.json --baseline target/before-rr --count 12288 --runs 5
+```
+
 For regex memory pressure, run the following from the workspace root.
 
 ```sh
