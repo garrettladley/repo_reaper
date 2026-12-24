@@ -10,6 +10,7 @@ use locations::Location;
 use repo_reaper_index::RankedIndexReader;
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::{MAX_PASSAGE_TERMS, passage_terms};
+pub use repo_reaper_search_kernel::context_share;
 use repo_reaper_search_kernel::{TermMask, best_prefix, display_start, new_coverage_start};
 use repo_reaper_tokenizer::{Config, FieldAnalyzer};
 
@@ -34,6 +35,7 @@ pub struct PassageQuery<'a> {
     terms: HashMap<&'a str, (usize, u16)>,
     config: &'a Config,
     locations: Vec<Location<'a>>,
+    max_focus: usize,
 }
 
 impl<'a> PassageQuery<'a> {
@@ -51,7 +53,14 @@ impl<'a> PassageQuery<'a> {
             terms,
             config,
             locations: Location::parse(query.original_text()),
+            max_focus: usize::MAX,
         }
+    }
+
+    /// Limit the scored region independently of the displayed context.
+    pub fn with_focus_limit(mut self, lines: usize) -> Self {
+        self.max_focus = lines.max(1);
+        self
     }
 
     /// Select the earliest maximum. A path-only match falls back to the header.
@@ -89,7 +98,7 @@ impl<'a> PassageQuery<'a> {
 
         let count = boundaries.len() - 1;
         let lines = lines.min(count);
-        let width = lines.div_ceil(3);
+        let width = lines.div_ceil(3).min(self.max_focus);
         let locations = || {
             self.locations
                 .iter()

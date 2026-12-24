@@ -17,6 +17,21 @@ fn plan(config: &Config) -> PassageQuery<'_> {
         terms,
         config,
         locations: Vec::new(),
+        max_focus: usize::MAX,
+    }
+}
+
+#[test]
+fn capping_the_scored_region_keeps_the_display_budget() {
+    let cfg = config();
+    let source = "alpha\nbeta\nquasar\n\n\n\n\n\n\n";
+    for (limit, expected) in [(0, 4), (1, 4), (2, 7), (3, 8), (usize::MAX, 8)] {
+        let excerpt = plan(&cfg)
+            .with_focus_limit(limit)
+            .select(source, FieldAnalyzer::Code, 9)
+            .unwrap();
+        assert_eq!(excerpt.coverage, expected);
+        assert_eq!(excerpt.content, source);
     }
 }
 

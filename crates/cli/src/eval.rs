@@ -14,7 +14,6 @@ use repo_reaper_evaluation::{
     metrics::{GroundednessResult, TestQuery, TokenEfficiencyEvaluation},
 };
 use repo_reaper_index::{FileSystemIndexCorpus, InvertedIndex};
-use repo_reaper_passages::PassageQuery;
 use repo_reaper_query::QueryExpansionConfig;
 use repo_reaper_ranking::RankingAlgo;
 use repo_reaper_tokenizer::Config as ReaperConfig;
@@ -265,21 +264,26 @@ pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Re
                 .map(|(example, result)| {
                     let query =
                         crate::ranked::effective_query(args, &inverted_index, &example.query);
-                    let plan = PassageQuery::new(&inverted_index, &query, config);
+                    let plan = crate::ranked::passage_plan(args, &inverted_index, &query, config);
                     result
                         .retrieved_docs
                         .iter()
-                        .map(|path| {
+                        .enumerate()
+                        .map(|(rank, path)| {
+                            let lines = args.lines_for(rank, result.retrieved_docs.len());
+                            if lines == 0 {
+                                return Ok(None);
+                            }
                             let source = scope.read(path)?;
                             let analyzer = crate::ranked::analyzer(&args.ranking_algorithm);
-                            Ok(plan
-                                .select_in(path, 1, &source, analyzer, args.lines)
-                                .map(|p| PredictedRange {
+                            Ok(plan.select_in(path, 1, &source, analyzer, lines).map(|p| {
+                                PredictedRange {
                                     start: p.start,
                                     end: p.end,
                                     start_byte: p.start_byte,
                                     end_byte: p.end_byte,
-                                }))
+                                }
+                            }))
                         })
                         .collect::<Result<Vec<_>>>()
                 })

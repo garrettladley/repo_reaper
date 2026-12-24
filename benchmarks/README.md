@@ -253,6 +253,25 @@ These labels miss useful unmodified callers and may reward edits unrelated
 to the primary bug. The existing whole-file evidence metrics have a different
 denominator and should be interpreted separately.
 
+To compare the same maximum of 210 lines split differently across the top
+ten files, run both policies against the same binary and task set.
+
+```sh
+python3 benchmarks/swebench.py run --split dev --lines 21 --output target/fixed-dev.jsonl
+python3 benchmarks/swebench.py run --split dev --context-lines 210 --output target/shared-dev.jsonl
+python3 benchmarks/report.py target/shared-dev.jsonl --baseline target/fixed-dev.jsonl --compare-allocation
+```
+
+The comparison requires identical file rankings, queries and edit labels.
+The evaluator calculates each rank's allowance from cumulative weights
+independently of the CLI and applies it to the header and literal controls.
+The reported `lines_used` and `bytes` are means of the actual excerpt sums
+per query. `short_rankings` counts cases with fewer than ten hits. A fixed
+per-file cap cannot spend unused slots on those cases. The shared budget
+uses the actual hit count, keeps the focus at most seven lines wide and
+can return a null range after the line budget runs out. The same flags
+work for `agent`, where line-only input may further restrict the excerpts.
+
 ## Synthetic agent sessions
 
 ```sh

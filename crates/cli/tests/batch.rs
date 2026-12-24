@@ -30,6 +30,7 @@ fn each_response_matches_a_fresh_search_including_misses() {
         .join("\r\n");
     for extra in [
         &["--explain"][..],
+        &["--context-lines", "2"],
         &["-r", "bm25-proximity", "--explain"],
         &["-r", "bm25f", "--explain", "--query-expansion"],
         &["--feedback-expansion", "--explain"],

@@ -24,6 +24,7 @@ mod regex;
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 #[command(group(clap::ArgGroup::new("ranked").args(["query", "batch"])))]
+#[command(group(clap::ArgGroup::new("excerpts").multiple(true).args(["query", "batch", "eval_passages"])))]
 #[command(group(clap::ArgGroup::new("json_output").multiple(true).args(["json", "batch"])))]
 struct Args {
     /// Emit phase durations and counts to stderr
@@ -69,6 +70,9 @@ struct Args {
     /// Maximum source lines per hit, also bounded to 4096 bytes
     #[arg(long, default_value_t = repo_reaper_passages::DEFAULT_LINES, value_parser = positive, conflicts_with = "files")]
     lines: usize,
+    /// Share a total line budget across hits, favoring earlier ranks (4096 bytes per hit)
+    #[arg(long, requires = "excerpts", conflicts_with_all = ["lines", "files", "suggest"], value_parser = positive)]
+    context_lines: Option<usize>,
     /// Evaluate the training set
     #[clap(short, long, default_value = "false")]
     evaluate: bool,
@@ -175,6 +179,12 @@ fn positive(text: &str) -> Result<usize, String> {
 }
 
 impl Args {
+    fn lines_for(&self, rank: usize, count: usize) -> usize {
+        self.context_lines.map_or(self.lines, |budget| {
+            repo_reaper_passages::context_share(budget, count, rank)
+        })
+    }
+
     fn root(&self) -> &Path {
         match self.command.as_ref() {
             Some(Commands::Regex {

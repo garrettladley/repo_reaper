@@ -27,6 +27,53 @@ fn hits(output: Output) -> Vec<Value> {
 }
 
 #[test]
+fn share_context_across_actual_hits_and_keep_paths_after_exhaustion() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["one", "two", "three"] {
+        fs::write(dir.path().join(name), "contextMarker\r\n".repeat(100)).unwrap();
+    }
+    let search_hits = |budget, explain| {
+        let mut args = vec!["contextMarker", "--json", "--context-lines", budget];
+        if explain {
+            args.push("--explain");
+        }
+        hits(search(dir.path(), &args))
+    };
+    let full = search_hits("34", false);
+    assert_eq!(full.len(), 3);
+    for (hit, lines) in full.iter().zip([22, 8, 4]) {
+        assert_eq!(hit["content"], "contextMarker\r\n".repeat(lines));
+        assert_eq!(hit["start"], 1);
+        assert_eq!(hit["end"], lines);
+    }
+    let short = search_hits("2", true);
+    assert_eq!(short.len(), full.len());
+    for (rank, (a, b)) in full.iter().zip(short).enumerate() {
+        assert_eq!(a["path"], b["path"]);
+        assert_eq!(a["score"], b["score"]);
+        assert!(b.get("scores").is_some());
+        if rank < 2 {
+            assert_eq!(b["content"], "contextMarker\r\n");
+        } else {
+            for key in ["content", "start", "end", "start_byte", "end_byte"] {
+                assert!(b.get(key).is_none());
+            }
+        }
+    }
+    for extra in [&["--files"][..], &["--lines", "21"], &["--suggest"]] {
+        let mut args = vec!["contextMarker", "--context-lines", "21"];
+        args.extend_from_slice(extra);
+        assert_eq!(search(dir.path(), &args).status.code(), Some(2));
+    }
+    for args in [
+        &["contextMarker", "--context-lines", "0"][..],
+        &["--context-lines", "3"],
+    ] {
+        assert_eq!(search(dir.path(), args).status.code(), Some(2));
+    }
+}
+
+#[test]
 fn frozen_use_requires_an_existing_compatible_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

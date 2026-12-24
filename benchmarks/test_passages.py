@@ -1,9 +1,27 @@
 import unittest
 
-from passages import MAX_BYTES, edits, fixed_window, score_spans, validate
+from passages import MAX_BYTES, edits, fixed_window, limits, score_spans, validate
 
 
 class PassageTest(unittest.TestCase):
+    def test_context_budget_rounding_and_exhaustion(self):
+        self.assertEqual(limits(3, 4), [4, 4, 4])
+        self.assertEqual(limits(10, None, 210), [111, 38, 19, 12, 9, 6, 5, 4, 3, 3])
+        self.assertEqual(limits(3, None, 2), [1, 1, 0])
+        self.assertEqual(limits(0, None, 10), [])
+        for n in [1, 2, 7, 10, 21]:
+            for total in [1, 2, 7, 21, 105, 210, 2**64 - 1]:
+                shares = limits(n, None, total)
+                self.assertEqual(sum(shares), total)
+                self.assertEqual(sum(value > 0 for value in shares), min(n, total))
+        for bad in [(0, None), (None, None), (3, 4), (None, -1)]:
+            with self.assertRaises(ValueError):
+                limits(3, *bad)
+        self.assertIsNone(fixed_window(b'body', 0))
+        validate(b'body', None, 0)
+        with self.assertRaises(ValueError):
+            validate(b'body', fixed_window(b'body', 1), 0)
+
     def test_unmodified_context_is_not_an_edit(self):
         patch = """diff --git a/model.py b/model.py
 --- a/model.py
@@ -23,7 +41,8 @@ class PassageTest(unittest.TestCase):
         self.assertEqual(score_spans(['model.py'], [middle], blocks, 10)['hit'], 0)
         span = dict(start=13, end=15, start_byte=0, end_byte=21)
         scores = score_spans(['x', 'model.py'], [middle, span], blocks, 10)
-        self.assertEqual(scores, dict(hit=1.0, mrr=0.5, file_recall=1, edit_recall=2 / 3, bytes=30))
+        self.assertEqual(scores, dict(hit=1.0, mrr=0.5, file_recall=1, edit_recall=2 / 3,
+                                      bytes=30, lines_used=4))
         self.assertEqual(score_spans(['x', 'model.py'], [middle, span], blocks, 1)['hit'], 0)
 
     def test_byte_caps_clamping_and_crlf(self):

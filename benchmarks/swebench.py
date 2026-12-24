@@ -15,7 +15,7 @@ import time
 import agent
 import trajectories
 from issues import ripgrep, searches, targets
-from passages import attach
+from passages import attach, budget_args
 
 DATASETS = {
     'verified': ('princeton-nlp/SWE-bench_Verified',
@@ -171,7 +171,7 @@ def session(cache, task, strategy, binary, timeout):
 
 
 def evaluate(cache, task, binary, algo, timeout, lines=None, pipeline=False, strategy='fixed',
-             transport='lines'):
+             transport='lines', context_lines=None):
     dest = task_dir(cache, task)
     data = json.loads((dest / f"{task['id']}.json").read_text())
     if pipeline:
@@ -180,7 +180,8 @@ def evaluate(cache, task, binary, algo, timeout, lines=None, pipeline=False, str
         data['issue_hash'] = digest(task['issue'])
         data['literals'], data['query_hash'], elapsed = session(cache, task, strategy, binary, timeout)
         data['probes'] = strategy
-        agent.evaluate(cache, dest / 'tree', task, data, binary, algo, timeout, lines, transport)
+        agent.evaluate(cache, dest / 'tree', task, data, binary, algo, timeout, lines, transport,
+                       context_lines)
         data['suggest_seconds'] = elapsed
         data['seconds'] += elapsed
         data.pop('queries')
@@ -197,8 +198,8 @@ def evaluate(cache, task, binary, algo, timeout, lines=None, pipeline=False, str
         json.dump(request, payload)
         payload.flush()
         args = [binary, '--evaluate', '--eval-data', payload.name, '--eval-format', 'json', '--top-n', '10']
-        if lines:
-            args += ['--eval-passages', '--lines', str(lines)]
+        if lines or context_lines:
+            args += ['--eval-passages', *budget_args(lines, context_lines)]
         if algo:
             args += ['--ranking-algorithm', algo]
         start = time.perf_counter()
@@ -213,8 +214,8 @@ def evaluate(cache, task, binary, algo, timeout, lines=None, pipeline=False, str
     for paths in ranked.values():
         if len(set(paths)) != len(paths) or len(paths) > 10:
             raise ValueError('duplicate paths or cutoff exceeded')
-    if lines:
-        attach(report['passages'], ranked, dest / 'tree', data, task, lines)
+    if lines or context_lines:
+        attach(report['passages'], ranked, dest / 'tree', data, task, lines, context_lines)
     data['query_hash'] = digest(json.dumps(data.pop('queries'), sort_keys=True))
     data.pop('literals')
     return {**{k: task[k] for k in ('id', 'repo', 'base', 'dataset')}, **data,
@@ -237,7 +238,7 @@ def run(args, selected):
                 raise ValueError('different agent probe strategy')
             if row.get('transport', 'lines') != args.transport:
                 raise ValueError('different agent input format')
-            if row.get('lines') != args.lines:
+            if row.get('lines') != args.lines or row.get('context_lines') != args.context_lines:
                 raise ValueError('different passage budget')
             previous[row['id']] = row
         if not previous.keys() <= {task['id'] for task in selected}:
@@ -251,7 +252,7 @@ def run(args, selected):
                     raise ValueError('cannot resume a different benchmark')
                 continue
             row = evaluate(args.cache, task, args.binary, args.algo, args.timeout,
-                           args.lines, args.action == 'agent', args.probes, args.transport)
+                           args.lines, args.action == 'agent', args.probes, args.transport, args.context_lines)
             row.update(binary=tag, algo=args.algo, split=args.split, mode=args.action)
             print(json.dumps(row), file=output, flush=True)
             print(task['id'], f"{row['seconds']:.3f}s", file=sys.stderr, flush=True)
@@ -272,7 +273,9 @@ def main():
     parser.add_argument('--transport', choices=['lines', 'paths'], default='lines',
                         help='rank matching lines and context or whole files from rg -l -0')
     parser.add_argument('--timeout', type=int, default=240)
-    parser.add_argument('--lines', type=int, help='also measure predicted ranges at this line budget')
+    budget = parser.add_mutually_exclusive_group()
+    budget.add_argument('--lines', type=int, help='measure predicted ranges at this per-file line budget')
+    budget.add_argument('--context-lines', type=int, help='measure ranges sharing this many lines per query')
     args = parser.parse_args()
     if args.transport != 'lines' and args.action != 'agent':
         parser.error('--transport paths requires agent')
@@ -280,10 +283,12 @@ def main():
         parser.error('--probes is only valid with fetch and agent')
     if args.probes == 'suggested' and args.action != 'agent':
         parser.error('--probes suggested requires agent')
-    if args.action == 'agent' and args.lines is None:
+    if args.action == 'agent' and args.lines is None and args.context_lines is None:
         args.lines = 21
     if args.lines is not None and args.lines < 1:
         parser.error('expected positive --lines')
+    if args.context_lines is not None and args.context_lines < 1:
+        parser.error('expected positive --context-lines')
     args.cache.mkdir(exist_ok=True, parents=True)
     selected = [case for case in cases(args.cache, args.action == 'fetch')
                 if split(case['repo']) == args.split and (not args.repo or case['repo'] in args.repo)]

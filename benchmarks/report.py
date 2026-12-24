@@ -8,7 +8,7 @@ import random
 import statistics
 
 from issues import metrics
-from passages import score_spans
+from passages import limits, score_spans
 
 
 def load(path):
@@ -58,16 +58,30 @@ def paired_files(rows, current, previous):
     return change
 
 
-def passages(rows, k, baseline=None):
-    sample = next(iter(rows.values()))
-    if not all(row['lines'] == sample['lines'] for row in rows.values()):
+def passage_budget(rows):
+    settings = {(row.get('lines'), row.get('context_lines')) for row in rows.values()}
+    if len(settings) != 1:
         raise ValueError('different passage budgets')
+    lines, context_lines = settings.pop()
+    return sum(limits(10, lines, context_lines))
+
+
+def passages(rows, k, baseline=None, compare_allocation=False):
+    sample = next(iter(rows.values()))
+    budget = passage_budget(rows)
     if baseline is not None:
+        if passage_budget(baseline) != budget:
+            raise ValueError('different maximum line budgets')
         for ident, row in rows.items():
             previous = baseline[ident]
-            if previous['lines'] != row['lines'] or previous['edits'] != row['edits']:
-                raise ValueError(f'different edit labels or passage budgets for {ident}')
-    summary = {'lines': sample['lines'],
+            if previous['edits'] != row['edits']:
+                raise ValueError(f'different edit labels for {ident}')
+            if compare_allocation:
+                if previous['lines'] == row['lines'] or previous['ranked'] != row['ranked']:
+                    raise ValueError(f'expected different allocations of the same ranking for {ident}')
+            elif previous['lines'] != row['lines']:
+                raise ValueError(f'different passage allocation for {ident}')
+    summary = {'lines': sample['lines'], 'context_lines': sample.get('context_lines'),
                'edits': sum(len(edits) for row in rows.values() for edits in row['edits'].values())}
     for query, sources in sample['windows'].items():
         def scores(row, source):
@@ -80,6 +94,9 @@ def passages(rows, k, baseline=None):
         if baseline is not None:
             prior = {ident: scores(row, 'rr') for ident, row in baseline.items()}
             result['rr_vs_baseline'] = paired(rows, variants['rr'], prior, 'edit_recall')
+            if compare_allocation:
+                result['baseline'] = means(list(prior.values()))
+                result['short_rankings'] = sum(len(row['ranked'][query]) < k for row in rows.values())
         summary[query] = result
     return summary
 
@@ -99,11 +116,15 @@ def validate(rows):
             raise ValueError(f'invalid labels or ranking for {ident}')
 
 
-def summarize(rows, baseline=None, k=10, *, compare_probes=False):
+def summarize(rows, baseline=None, k=10, *, compare_probes=False, compare_allocation=False):
     if not 1 <= k <= 10:
         raise ValueError('expected k in 1..10')
     if compare_probes and baseline is None:
         raise ValueError('comparing probe selection requires an agent baseline')
+    if compare_allocation and (k != 10 or compare_probes or not rows or not baseline
+                               or 'windows' not in next(iter(rows.values()))
+                               or 'windows' not in next(iter(baseline.values()))):
+        raise ValueError('comparing allocation requires paired passages for the same queries at k=10')
     if baseline is not None:
         if rows.keys() != baseline.keys():
             raise ValueError('different task sets')
@@ -135,7 +156,7 @@ def summarize(rows, baseline=None, k=10, *, compare_probes=False):
     }
     if 'windows' in next(iter(rows.values())):
         compare_spans = baseline is not None and 'windows' in next(iter(baseline.values()))
-        summary['passages'] = passages(rows, k, baseline if compare_spans else None)
+        summary['passages'] = passages(rows, k, baseline if compare_spans else None, compare_allocation)
     for query in next(iter(rows.values()))['ranked']:
         def values(row):
             return metrics(row['ranked'][query], row['relevant'], k)
@@ -191,6 +212,8 @@ def main():
     parser.add_argument('--baseline', type=Path)
     parser.add_argument('--compare-probes', action='store_true',
                         help='compare agent sessions for the same issue with different probes')
+    parser.add_argument('--compare-allocation', action='store_true',
+                        help='compare fixed and shared budgets at the same maximum and ranking')
     parser.add_argument('--dataset', choices=['verified', 'multi'])
     parser.add_argument('-k', type=int, choices=range(1, 11), default=10)
     args = parser.parse_args()
@@ -200,7 +223,7 @@ def main():
                 if args.dataset is None or row['dataset'] == args.dataset}
 
     print(json.dumps(summarize(read(args.run), read(args.baseline) if args.baseline else None, args.k,
-                               compare_probes=args.compare_probes),
+                               compare_probes=args.compare_probes, compare_allocation=args.compare_allocation),
                      indent=2))
 
 

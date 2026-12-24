@@ -134,6 +134,9 @@ mutant off-center-focus display_start 'let leading = (lines / 4)' 'let leading =
 mutant clip-end-focus display_start 'let last = count.saturating_sub(lines);' 'let last = count.saturating_sub(lines + 1);' coverage
 mutant latest-tie best_prefix 'if sum > peak {' 'if sum >= peak {' coverage
 mutant repeated-credit new_coverage_start 'if previous > left' 'if previous < left' coverage
+mutant over-budget context_share '1 + (before - after)' '2 + (before - after)' context
+mutant starve-tail context_share 'if rank < budget' 'if rank + 1 < budget' context
+mutant wrong-weights left_over '(hits - after) as u128' 'hits as u128' context
 mutant zero-gap-rejected push 'position < self.last' 'position <= self.last'
 mutant wrong-position-gap push 'position - self.last' 'position - self.first'
 mutant pack-field-overlap inline_field 'last * 16 + field' 'last * 15 + field' packed

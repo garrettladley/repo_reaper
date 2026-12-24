@@ -1109,3 +1109,48 @@ theorem ordered (weight : ℚ) (positive : 0 < weight) :
   · ring
 
 end Retrieval.Component
+
+namespace Retrieval.Context
+
+/-- Remainder of the extra lines after allocating to the first i hits. -/
+def remaining (extra hits i : ℕ) : ℕ := extra * (hits - i) / (hits * (i + 1))
+
+theorem decreasing (extra hits i : ℕ) (pos : 0 < hits) :
+    remaining extra hits (i + 1) ≤ remaining extra hits i := by
+  unfold remaining
+  exact le_trans (Nat.div_le_div_right (Nat.mul_le_mul_left extra (by omega)))
+    (Nat.div_le_div_left (Nat.mul_le_mul_left hits (by omega)) (Nat.mul_pos pos (by omega)))
+
+/-- The per-rank policy, including queries with more hits than available lines. -/
+def share (budget hits i : ℕ) : ℕ :=
+  if hits ≤ i then 0
+  else if budget < hits then if i < budget then 1 else 0
+  else 1 + (remaining (budget - hits) hits i - remaining (budget - hits) hits (i + 1))
+
+/-- Lines consumed by any prefix plus the unallocated remainder recover the budget. -/
+theorem prefix_budget (budget hits n : ℕ) (pos : 0 < hits) (bound : n ≤ hits) :
+    (∑ i ∈ Finset.range n, share budget hits i) +
+      (if budget < hits then budget - n else hits - n + remaining (budget - hits) hits n)
+      = budget := by
+  induction n with
+  | zero =>
+    simp only [Finset.range_zero, Finset.sum_empty, zero_add, Nat.sub_zero]
+    split
+    · rfl
+    · simp [remaining, Nat.mul_div_cancel _ pos, Nat.add_sub_of_le (by omega : hits ≤ budget)]
+  | succ n ih =>
+    specialize ih (by omega)
+    rw [Finset.sum_range_succ, share, ite_eq_right (by omega : ¬hits ≤ n)]
+    have dec := decreasing (budget - hits) hits n pos
+    split_ifs at * <;> omega
+
+/-- With at least one hit the quotas always sum exactly to the limit.
+    Short files, empty files and byte clipping can leave lines unused. -/
+theorem total (budget hits : ℕ) (pos : 0 < hits) :
+    ∑ i ∈ Finset.range hits, share budget hits i = budget := by
+  have h := prefix_budget budget hits hits pos le_rfl
+  have last : remaining (budget - hits) hits hits = 0 := by simp [remaining]
+  rw [last] at h
+  split at h <;> omega
+
+end Retrieval.Context

@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import time
 
-from passages import edits, fixed_window, validate
+from passages import budget_args, edits, fixed_window, limits, validate
 
 CONTEXT = 3
 RG = ['rg', '--no-config', '--encoding', 'none', '--threads=2', '--no-ignore',
@@ -78,7 +78,7 @@ def path_stream(root, literals, stream, timeout):
     return paths, elapsed
 
 
-def evaluate(cache, root, task, data, binary, algo, timeout, lines, transport='lines'):
+def evaluate(cache, root, task, data, binary, algo, timeout, lines, transport='lines', context_lines=None):
     binary = binary.resolve()
     query = data['queries']['issue']
     literals = data['literals']
@@ -99,7 +99,7 @@ def evaluate(cache, root, task, data, binary, algo, timeout, lines, transport='l
             flag = '--paths0'
         input_bytes = stream.seek(0, 2)
         stream.seek(0)
-        cmd = [binary, flag, '--json', '--lines', str(lines), '--top-n', '10']
+        cmd = [binary, flag, '--json', *budget_args(lines, context_lines), '--top-n', '10']
         if algo:
             cmd.extend(['--ranking-algorithm', algo])
         start = time.perf_counter()
@@ -115,18 +115,24 @@ def evaluate(cache, root, task, data, binary, algo, timeout, lines, transport='l
     if len(paths) > 10 or len(paths) != len(set(paths)) or not set(paths).issubset(candidates):
         raise ValueError('reranking introduced duplicate, extra or unknown candidates')
     spans = []
-    for hit in hits:
+    for hit, width in zip(hits, limits(len(hits), lines, context_lines)):
         text = (root / hit['path']).read_bytes()
-        validate(text, hit, lines)
+        if not width:
+            if set(hit) - {'path', 'score'}:
+                raise ValueError('unexpected excerpt with no line budget')
+            spans.append(None)
+            continue
+        validate(text, hit, width)
         if text[hit['start_byte']:hit['end_byte']].decode() != hit['content']:
             raise ValueError('reranker returned incorrect content')
         spans.append({k: hit[k] for k in ('start', 'end', 'start_byte', 'end_byte')})
     # A raw fixed string search starts with a single match plus its context.
-    first = [fixed_window((root / p).read_bytes(), min(lines, 2 * CONTEXT + 1), literals)
-             for p in candidates[:10]]
+    first = [fixed_window((root / p).read_bytes(), min(width, 2 * CONTEXT + 1), literals)
+             for p, width in zip(candidates[:10], limits(min(10, len(candidates)), lines, context_lines))]
     data.update(ranked={'agent': paths, 'count': candidates[:10]},
                 candidates=len(candidates), candidate_hits=len(set(candidates) & data['relevant'].keys()),
-                lines=lines, edits=edits(task['patch']), windows={'agent': {'rr': spans}, 'count': {'rr': first}},
+                lines=lines, context_lines=context_lines, edits=edits(task['patch']),
+                windows={'agent': {'rr': spans}, 'count': {'rr': first}},
                 seconds=rg_seconds + rerank_seconds, rg_seconds=rg_seconds, rerank_seconds=rerank_seconds,
                 candidate_counts=cumulative, context=CONTEXT, transport=transport,
                 input_bytes=input_bytes, json_bytes=json_bytes, count_rg_seconds=count_seconds)

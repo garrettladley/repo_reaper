@@ -37,6 +37,20 @@ pub(crate) fn analyzer(algo: &RankingAlgo) -> FieldAnalyzer {
     }
 }
 
+pub(crate) fn passage_plan<'a>(
+    args: &Args,
+    index: &InvertedIndex,
+    query: &'a AnalyzedQuery,
+    config: &'a ReaperConfig,
+) -> PassageQuery<'a> {
+    let plan = PassageQuery::new(index, query, config);
+    if args.context_lines.is_some() {
+        plan.with_focus_limit(repo_reaper_passages::DEFAULT_LINES.div_ceil(3))
+    } else {
+        plan
+    }
+}
+
 pub(crate) fn effective_query<'a>(
     args: &Args,
     index: &InvertedIndex,
@@ -219,56 +233,63 @@ impl<'a> Session<'a> {
         let index = &loaded.index;
         let algo = &args.ranking_algorithm;
         let query = effective_query(args, index, query);
-        let plan = (!args.files).then(|| PassageQuery::new(index, &query, config));
+        let plan = (!args.files).then(|| passage_plan(args, index, &query, config));
         let mut found = false;
         if args.json || args.batch {
             out.write_all(b"[")?;
         }
-        let mut emit = |score: &Score, scores: Option<&ScoreExplanation>| -> Result<()> {
-            let path = &score.doc_path;
-            let source;
-            let excerpt = if let Some(query) = &plan {
-                let field = analyzer(algo);
-                let evidence = supplied
-                    .as_ref()
-                    .and_then(|matches| matches.get(path))
-                    .and_then(|blocks| crate::grep::best(query, path, blocks, field, args.lines));
-                if args.stdin || evidence.is_some_and(|p| p.coverage > 0) {
-                    evidence
+        let mut emit =
+            |score: &Score, scores: Option<&ScoreExplanation>, lines: usize| -> Result<()> {
+                let path = &score.doc_path;
+                let source;
+                let excerpt = if let Some(query) = plan.as_ref().filter(|_| lines > 0) {
+                    let field = analyzer(algo);
+                    let evidence = supplied
+                        .as_ref()
+                        .and_then(|matches| matches.get(path))
+                        .and_then(|blocks| crate::grep::best(query, path, blocks, field, lines));
+                    if args.stdin || evidence.is_some_and(|p| p.coverage > 0) {
+                        evidence
+                    } else {
+                        source = scope.read(path)?;
+                        loaded.verify_source(path, &source)?;
+                        query.select_in(path, 1, &source, field, lines)
+                    }
                 } else {
-                    source = scope.read(path)?;
-                    loaded.verify_source(path, &source)?;
-                    query.select_in(path, 1, &source, field, args.lines)
+                    None
+                };
+                let hit = Hit {
+                    path,
+                    score: score.score,
+                    scores,
+                    excerpt,
+                };
+                if args.json || args.batch {
+                    if found {
+                        out.write_all(b",")?;
+                    }
+                    serde_json::to_writer(&mut *out, &hit)?;
+                } else {
+                    hit.write_text(out, terminal)?;
                 }
-            } else {
-                None
+                found = true;
+                Ok(())
             };
-            let hit = Hit {
-                path,
-                score: score.score,
-                scores,
-                excerpt,
-            };
-            if args.json || args.batch {
-                if found {
-                    out.write_all(b",")?;
-                }
-                serde_json::to_writer(&mut *out, &hit)?;
-            } else {
-                hit.write_text(out, terminal)?;
-            }
-            found = true;
-            Ok(())
-        };
         if args.explain {
             if let Some(ranked) = algo.rank_with_explanations(index, &query, args.top_n) {
-                for item in ranked.results {
-                    emit(&item.score, Some(&item.explanation))?;
+                let count = ranked.results.len();
+                for (rank, item) in ranked.results.into_iter().enumerate() {
+                    emit(
+                        &item.score,
+                        Some(&item.explanation),
+                        args.lines_for(rank, count),
+                    )?;
                 }
             }
         } else if let Some(ranked) = algo.rank(index, &query, args.top_n) {
-            for score in ranked.0 {
-                emit(&score, None)?;
+            let count = ranked.0.len();
+            for (rank, score) in ranked.0.into_iter().enumerate() {
+                emit(&score, None, args.lines_for(rank, count))?;
             }
         }
         if args.json || args.batch {

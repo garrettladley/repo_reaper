@@ -88,7 +88,20 @@ diff --git a/new b/new
         for change in [dict(lines=20), dict(edits={'a': [[2, 3]]})]:
             with self.assertRaises(ValueError):
                 summarize(rows, {'x': {**sample(3), **change}})
+        shared = {'x': {**sample(2), 'lines': None, 'context_lines': 210}}
+        with self.assertRaises(ValueError):
+            summarize(shared, old)
+        summary = summarize(shared, old, compare_allocation=True)['passages']['issue']
+        self.assertEqual(summary['short_rankings'], 1)
+        self.assertEqual(summary['baseline']['edit_recall'], 0)
+        for change in [dict(lines=22), dict(ranked={'issue': ['b']})]:
+            with self.assertRaises(ValueError):
+                summarize(shared, {'x': {**sample(3), **change}}, compare_allocation=True)
+        with self.assertRaises(ValueError):
+            summarize(shared, old, 5, compare_allocation=True)
         del old['x']['windows']
+        with self.assertRaises(ValueError):
+            summarize(shared, old, compare_allocation=True)
         self.assertNotIn('rr_vs_baseline', summarize(rows, old)['passages']['issue'])
 
     def test_repo_weighting_and_pairing_by_task_id(self):

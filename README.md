@@ -23,7 +23,7 @@ target/release/rr 'rank_with_explanations' crates -n 3 --json --explain
 target/release/rr regex 'fn (rank|score)' crates
 ```
 
-Ranked search returns one excerpt per file. The default limit is 10 files.
+Ranked search returns up to one excerpt per file. The default limit is 10 files.
 Use `-n`, `-t` or `--top-n` to change it. Use `--n-grams` for token width
 with unfielded rankers. Omitting the query starts an interactive session.
 Both `-d PATH` and a positional path can restrict a search to a file or
@@ -41,6 +41,14 @@ with 1-based inclusive lines and 0-based, end-exclusive byte offsets.
 The source slice preserves line endings. Empty files have no excerpt.
 `--explain` adds the ranking breakdown to JSON. Search exits with 0 for
 hits, 1 for no results and 2 for errors.
+
+Use `rr --context-lines 210 --json "query" PATH` to share up to 210 lines
+across the entire answer. This option replaces `--lines`. It grants one
+line per hit in rank order, then splits the rest with weights
+`1/(r*(r+1))` for ranks starting at one. Ten hits receive limits of
+111, 38, 19, 12, 9, 6, 5, 4, 3 and 3 lines. The scoring window is capped
+at seven lines. Short files and the 4096-byte limit can leave lines unused.
+Hits with no remaining line budget still return their paths and scores.
 
 Regex output is ordered by path and byte offset. In text mode the CLI flushes
 the first hit, then buffers subsequent writes. Both ranked and regex scans prefetch up
