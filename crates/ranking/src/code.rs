@@ -10,7 +10,21 @@ use repo_reaper_types::{DocId, DocumentField, Term};
 
 use crate::{FieldContribution, ScoreAccumulator, TermExplanation, scorer::Candidate};
 
-const MAX_TERMS: usize = 128;
+pub const MAX_TERMS: usize = 128;
+
+/// Reuse the file ranker's evidence weights when localizing the query.
+/// Integer weights keep window updates exact and independent of summation order.
+pub fn passage_terms<'a>(
+    index: &impl RankedIndexReader,
+    query: &'a AnalyzedQuery,
+) -> impl ExactSizeIterator<Item = (&'a str, u16)> {
+    Plan::new(index, query).terms.into_iter().map(|ev| {
+        let weight = (ev.weight * ev.idf * 64.0)
+            .round()
+            .clamp(1.0, f64::from(u16::MAX));
+        (ev.term.0.as_str(), weight as u16)
+    })
+}
 
 #[derive(Default)]
 struct Names {

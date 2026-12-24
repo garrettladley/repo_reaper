@@ -1089,6 +1089,7 @@ dependencies = [
  "repo-reaper-engine",
  "repo-reaper-evaluation",
  "repo-reaper-index",
+ "repo-reaper-passages",
  "repo-reaper-query",
  "repo-reaper-ranking",
  "repo-reaper-regex-search",
@@ -1168,6 +1169,22 @@ dependencies = [
  "stop-words",
  "tempfile",
  "thiserror",
+ "tracing",
+]
+
+[[package]]
+name = "repo-reaper-passages"
+version = "0.1.0"
+dependencies = [
+ "hegeltest",
+ "quickcheck",
+ "repo-reaper-index",
+ "repo-reaper-query",
+ "repo-reaper-ranking",
+ "repo-reaper-search-kernel",
+ "repo-reaper-tokenizer",
+ "rust-stemmers",
+ "serde",
  "tracing",
 ]
 

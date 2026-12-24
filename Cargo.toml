@@ -9,6 +9,7 @@ members = [
     "crates/evaluation",
     "crates/fs-walk",
     "crates/index",
+    "crates/passages",
     "crates/plan-kernel",
     "crates/postings-kernel",
     "crates/query",
@@ -31,6 +32,7 @@ repo-reaper-engine = { path = "crates/engine", version = "0.1.0" }
 repo-reaper-evaluation = { path = "crates/evaluation", version = "0.1.0" }
 repo-reaper-fs-walk = { path = "crates/fs-walk", version = "0.1.0" }
 repo-reaper-index = { path = "crates/index", version = "0.1.0", default-features = false }
+repo-reaper-passages = { path = "crates/passages", version = "0.1.0" }
 repo-reaper-postings-kernel = { path = "crates/postings-kernel", version = "0.1.0" }
 repo-reaper-query = { path = "crates/query", version = "0.1.0" }
 repo-reaper-ranking = { path = "crates/ranking", version = "0.1.0" }

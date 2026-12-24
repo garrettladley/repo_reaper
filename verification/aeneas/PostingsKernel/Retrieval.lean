@@ -233,3 +233,48 @@ theorem reconcile {Path Source Row : Type}
   · simp [h]
 
 end Retrieval
+
+namespace Retrieval.Passage
+
+/-- Value at index s after accumulating +weight at lo and -weight at hi. -/
+def interval (lo hi s : ℕ) (weight : ℤ) : ℤ :=
+  (if lo ≤ s then weight else 0) - (if hi ≤ s then weight else 0)
+
+/-- Sorted line occurrences use one-based ends and zero-based window starts. -/
+def coverage (s width : ℕ) (weight : ℤ) : ℕ → List ℕ → ℤ
+  | _, [] => 0
+  | prev, e :: rest =>
+      interval (max prev (e - width)) e s weight + coverage s width weight e rest
+
+/-- Each term contributes its weight exactly once iff present in the window.
+    In particular duplicate hits and repeated lines never increase its score. -/
+theorem distinct (s width : ℕ) (weight : ℤ) (ends : List ℕ)
+    (sorted : ends.Pairwise (· ≤ ·)) (prev : ℕ)
+    (lower : ∀ e ∈ ends, prev ≤ e) :
+    coverage s width weight prev ends =
+      if prev ≤ s ∧ ∃ e ∈ ends, s < e ∧ e ≤ s + width then weight else 0 := by
+  induction ends generalizing prev with
+  | nil => simp [coverage]
+  | cons e tail ih =>
+    have bound := lower e (by simp)
+    obtain ⟨later, ordered⟩ := List.pairwise_cons.mp sorted
+    rw [coverage, ih ordered e later]
+    unfold interval
+    by_cases first : e ≤ s
+    · have l : max prev (e - width) ≤ s := by omega
+      simp [first, l, show prev ≤ s by omega, show ¬s < e by omega]
+    · by_cases far : s + width < e
+      · have missing : ¬ ∃ i ∈ e :: tail, s < i ∧ i ≤ s + width := by
+          rintro ⟨i, mem, _, hw⟩
+          rcases List.mem_cons.mp mem with he | ht
+          · omega
+          · have := later i ht
+            omega
+        simp only [missing, and_false, ite_false]
+        simp [first, show ¬max prev (e - width) ≤ s by omega]
+      · have present : ∃ i ∈ e :: tail, s < i ∧ i ≤ s + width :=
+          ⟨e, by simp, by omega, by omega⟩
+        simp only [present, and_true]
+        simp [first, show (max prev (e - width) ≤ s) ↔ prev ≤ s by omega]
+
+end Retrieval.Passage

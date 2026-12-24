@@ -114,6 +114,8 @@ mutant discard-previous-link previous_at_least 'p = links[p - 1];' 'p = 0;' neig
 mutant drop-old-positions record_bit '    mask | (1u16 << bucket)' '    1u16 << bucket' mask
 mutant count-carriage-return advance_line 'if bytes[i] == 10 {' 'if bytes[i] == 13 {' lines
 mutant misalign-mask align_starts 'doubled >> offset' 'doubled >> 1' mask
+mutant latest-tie best_prefix 'if sum > peak {' 'if sum >= peak {' coverage
+mutant repeated-credit new_coverage_start 'if previous > left' 'if previous < left' coverage
 mutant zero-gap-rejected push 'position < self.last' 'position <= self.last'
 mutant wrong-position-gap push 'position - self.last' 'position - self.first'
 mutant decoder-drops-final-gap positions 'while i < self.gaps.len()' 'while i + 1 < self.gaps.len()'

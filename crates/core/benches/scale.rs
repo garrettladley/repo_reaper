@@ -1,9 +1,14 @@
-use std::{env, hint::black_box, time::Duration};
+use std::{env, fs, hint::black_box, time::Duration};
 
 use criterion::{Criterion, SamplingMode, Throughput, criterion_group, criterion_main};
 use repo_reaper_core::{
-    config::Config, index::InvertedIndex, query::AnalyzedQuery, ranking::RankingAlgo,
-    regex_search::RegexSearchEngine, tokenizer::n_gram_transform,
+    config::Config,
+    index::InvertedIndex,
+    passages::{DEFAULT_LINES, PassageQuery},
+    query::AnalyzedQuery,
+    ranking::RankingAlgo,
+    regex_search::RegexSearchEngine,
+    tokenizer::{FieldAnalyzer, n_gram_transform},
 };
 use repo_reaper_workload::{SCALES, SEED, generate};
 use rust_stemmers::{Algorithm, Stemmer};
@@ -63,6 +68,20 @@ fn scale(c: &mut Criterion) {
             }
         }
         rank.finish();
+
+        let source_path = fixture.examples[0]["results"][0]["path"].as_str().unwrap();
+        let source = fs::read_to_string(root.join(source_path)).unwrap();
+        let query = AnalyzedQuery::new_code_search(rare, &config);
+        let plan = PassageQuery::new(&index, &query, &config);
+        let mut passages = c.benchmark_group(format!("passage/{size}"));
+        for copies in [1, 128] {
+            let text = source.repeat(copies);
+            passages.throughput(Throughput::Bytes(text.len() as u64));
+            passages.bench_function(format!("{copies}x"), |b| {
+                b.iter(|| plan.select(black_box(&text), FieldAnalyzer::Code, DEFAULT_LINES))
+            });
+        }
+        passages.finish();
 
         let engine = RegexSearchEngine::new(&root);
         let mut regex = c.benchmark_group(format!("regex/{size}"));

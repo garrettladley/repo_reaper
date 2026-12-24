@@ -9,6 +9,8 @@ macro_rules! proof {
     ($($step:tt)*) => {};
 }
 
+mod coverage;
+pub use coverage::{best_prefix, new_coverage_start};
 mod lines;
 pub use lines::advance_line;
 mod mask;

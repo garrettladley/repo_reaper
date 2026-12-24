@@ -69,25 +69,39 @@ impl FieldAnalyzer {
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.tokenize", level = "trace", skip_all, fields(bytes = text.len())))]
-    pub fn for_each_token(self, text: &str, config: &Config, emit: impl FnMut(&str)) {
-        self.analyze_words(lexemes(text), config, emit);
+    pub fn for_each_token(self, text: &str, config: &Config, mut emit: impl FnMut(&str)) {
+        self.analyze_words(lexemes(text), config, |_, token| emit(token));
+    }
+
+    /// Report normalized tokens together with their original lexeme's byte
+    /// offset. All components of a compound point to the same source word.
+    pub fn for_each_occurrence(
+        self,
+        text: &str,
+        config: &Config,
+        mut emit: impl FnMut(usize, &str),
+    ) {
+        self.analyze_words(lexemes(text), config, |raw, token| {
+            // lexemes returns subslices of text in source order.
+            emit(raw.as_ptr().addr() - text.as_ptr().addr(), token);
+        });
     }
 
     pub fn for_each_fragment<'a>(
         self,
         fragments: impl Iterator<Item = &'a str>,
         config: &Config,
-        emit: impl FnMut(&str),
+        mut emit: impl FnMut(&str),
     ) {
-        self.analyze_words(fragments.flat_map(lexemes), config, emit);
+        self.analyze_words(fragments.flat_map(lexemes), config, |_, token| emit(token));
     }
 
     /// The identifier field is a filtered view of the source.
-    pub fn identifiers(text: &str, config: &Config, emit: impl FnMut(&str)) {
+    pub fn identifiers(text: &str, config: &Config, mut emit: impl FnMut(&str)) {
         Self::Code.analyze_words(
             lexemes(text).filter(|w| has_identifier_shape(w)),
             config,
-            emit,
+            |_, token| emit(token),
         );
     }
 
@@ -95,10 +109,11 @@ impl FieldAnalyzer {
         self,
         words: impl Iterator<Item = &'a str>,
         config: &Config,
-        mut emit: impl FnMut(&str),
+        mut visit: impl FnMut(&'a str, &str),
     ) {
         let mut buffer = TokenBuffer::default();
         for word in words {
+            let mut emit = |token: &str| visit(word, token);
             let mut parts = component_ranges(word);
             let Some(first) = parts.next() else { continue };
             let normalized = if word.bytes().any(|b| b.is_ascii_uppercase()) {

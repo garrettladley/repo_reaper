@@ -1,5 +1,6 @@
 //! Re-exports of the search crates.
 
+pub use repo_reaper_passages as passages;
 pub use repo_reaper_query as query;
 
 pub mod code_intelligence {

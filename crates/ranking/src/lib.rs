@@ -15,6 +15,7 @@ pub mod tf_idf;
 pub use accumulator::ScoreAccumulator;
 pub use bm25::{BM25, BM25HyperParams};
 pub use bm25f::{BM25F, BM25FHyperParams};
+pub use code::{MAX_TERMS as MAX_PASSAGE_TERMS, passage_terms};
 pub use cosine_similarity::CosineSimilarity;
 pub use explanation::{
     FieldContribution, ScoreExplanation, ScoreWithExplanation, ScoredWithExplanations,
