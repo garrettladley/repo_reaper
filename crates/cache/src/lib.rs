@@ -8,6 +8,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 
 use repo_reaper_index::{
@@ -87,8 +88,10 @@ impl Tracker {
         if self.key.tokenizer != config_hash(config) {
             return Err(CacheError::Incompatible);
         }
-        let status = if let Some(delta) = changes(&self.corpus, &self.previous) {
+        let status = if let Some(delta) = changes(&self.corpus, std::mem::take(&mut self.previous))
+        {
             if delta.changed.is_empty() && delta.removed.is_empty() {
+                self.previous = delta.current;
                 return Ok(Status::Reused);
             }
             let status = Status::Updated {
@@ -162,40 +165,66 @@ struct Delta {
 }
 
 #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.cache.validate", skip_all, fields(files = previous.len())))]
-fn changes(source: &FileSystemIndexCorpus, previous: &Fingerprints) -> Option<Delta> {
-    let mut current = Fingerprints::with_capacity(previous.len());
-    let mut changed = Vec::new();
-    let mut pending_bytes = 0usize;
+fn changes(source: &FileSystemIndexCorpus, mut previous: Fingerprints) -> Option<Delta> {
     let max_files = (previous.len() / 8).clamp(8, 256);
-    source.process(
-        |doc| {
-            let hash = fingerprint(&doc);
-            let same = previous.get(&doc.path) == Some(&hash);
-            (doc.path.clone(), hash, (!same).then_some(doc))
-        },
-        |(path, hash, doc)| {
-            current.insert(path, hash);
-            if let Some(doc) = doc {
-                pending_bytes = pending_bytes.saturating_add(doc.content.len());
-                if pending_bytes <= 8 * 1024 * 1024 && changed.len() <= max_files {
-                    changed.push(doc);
-                }
-            }
-        },
-    );
-    if pending_bytes > 8 * 1024 * 1024 || changed.len() > max_files {
-        return None;
+    let pending = Mutex::new(Pending::default());
+    // On the common unchanged path only borrow a key from the previous map.
+    // The mutex is touched solely by workers that discovered a change.
+    let keys = source.try_map_files(|doc| {
+        let hash = fingerprint(&doc);
+        let old = previous.get_key_value(&doc.path);
+        if old.is_none_or(|(_, h)| h != &hash) {
+            pending.lock().ok()?.push(doc, hash, max_files)?;
+        }
+        Some(old.map(|(key, _)| key))
+    })?;
+    let removed: Vec<_> = if keys.iter().flatten().count() == previous.len() {
+        Vec::new()
+    } else {
+        let seen: HashSet<_> = keys.into_iter().flatten().collect();
+        previous
+            .keys()
+            .filter(|p| !seen.contains(*p))
+            .cloned()
+            .collect()
+    };
+    for path in &removed {
+        previous.remove(path);
     }
-    let removed = previous
-        .keys()
-        .filter(|p| !current.contains_key(*p))
-        .cloned()
+    let changed = pending
+        .into_inner()
+        .ok()?
+        .docs
+        .into_iter()
+        .map(|(doc, hash)| {
+            previous.insert(doc.path.clone(), hash);
+            doc
+        })
         .collect();
     Some(Delta {
         changed,
         removed,
-        current,
+        current: previous,
     })
+}
+
+#[derive(Default)]
+struct Pending {
+    bytes: usize,
+    docs: Vec<(IndexCorpusDocument, [u8; 32])>,
+}
+
+impl Pending {
+    /// Enforce the overlay limit before retaining a worker's source buffer.
+    fn push(&mut self, doc: IndexCorpusDocument, hash: [u8; 32], limit: usize) -> Option<()> {
+        let bytes = self.bytes.checked_add(doc.content.len())?;
+        if bytes > 8 * 1024 * 1024 || self.docs.len() >= limit {
+            return None;
+        }
+        self.bytes = bytes;
+        self.docs.push((doc, hash));
+        Some(())
+    }
 }
 
 fn build(
@@ -251,8 +280,8 @@ pub fn prepare(
     };
     if !reindex
         && let Some(dir) = &directory
-        && let Ok(snapshot) = format::Snapshot::open(dir, &key)
-        && let Some(delta) = changes(&corpus, &snapshot.fingerprints)
+        && let Ok(mut snapshot) = format::Snapshot::open(dir, &key)
+        && let Some(delta) = changes(&corpus, std::mem::take(&mut snapshot.fingerprints))
     {
         let clean = delta.changed.is_empty() && delta.removed.is_empty();
         if let Ok(mut index) = snapshot.read(if clean { selected } else { None }) {
@@ -300,4 +329,32 @@ pub fn prepare(
         status: Status::Built,
         tracker: selected.is_none().then_some(tracker),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlay_rejects_a_file_before_exceeding_either_limit() {
+        let file = || IndexCorpusDocument {
+            path: "file".into(),
+            content: "x".into(),
+            file_size_bytes: 1,
+        };
+        let limit = 8 * 1024 * 1024;
+        let mut pending = Pending {
+            bytes: limit - 1,
+            ..Default::default()
+        };
+        pending.push(file(), [0; 32], 8).unwrap();
+        assert!(pending.push(file(), [0; 32], 8).is_none());
+        assert_eq!(pending.docs.len(), 1);
+        assert_eq!(pending.bytes, limit);
+        let mut pending = Pending::default();
+        pending.push(file(), [0; 32], 1).unwrap();
+        assert!(pending.push(file(), [0; 32], 1).is_none());
+        assert_eq!(pending.docs.len(), 1);
+        assert_eq!(pending.bytes, 1);
+    }
 }

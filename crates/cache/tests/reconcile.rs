@@ -237,3 +237,49 @@ fn cache_retains_ranking_inputs_without_copies_of_source_captures() {
         }
     }
 }
+
+#[test]
+fn same_file_count_can_still_hide_removals_and_new_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cache = root.join("cache");
+    let config = config();
+    let load = || prepare(root, Some(&cache), &config, LAYOUT, false, None).unwrap();
+    for name in ["one.rb", "two.rb", "keep.rb", "update.rb"] {
+        fs::write(root.join(name), "oldTag").unwrap();
+    }
+    let mut live = load();
+    let kept = live.index.doc_id(Path::new("keep.rb")).unwrap();
+    let update = live.index.doc_id(Path::new("update.rb")).unwrap();
+    let mut tracker = live.tracker.take().unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            tracker.refresh(&mut live.index, &config).unwrap(),
+            Status::Reused
+        );
+    }
+    fs::remove_file(root.join("one.rb")).unwrap();
+    fs::write(root.join("two.rb"), b"binary\0content").unwrap();
+    for name in ["z.rb", "a.rb", "update.rb"] {
+        fs::write(root.join(name), "newTag").unwrap();
+    }
+    assert_eq!(
+        tracker.refresh(&mut live.index, &config).unwrap(),
+        Status::Updated {
+            changed: 3,
+            removed: 2
+        }
+    );
+    assert_eq!(live.index.num_docs(), 4);
+    assert_eq!(live.index.doc_id(Path::new("keep.rb")), Some(kept));
+    assert_eq!(live.index.doc_id(Path::new("update.rb")), Some(update));
+    assert!(live.index.doc_id(Path::new("one.rb")).is_none());
+    assert!(live.index.doc_id(Path::new("two.rb")).is_none());
+    assert!(
+        live.index.doc_id(Path::new("a.rb")).unwrap()
+            < live.index.doc_id(Path::new("z.rb")).unwrap()
+    );
+    let reopened = load();
+    assert_eq!(reopened.status, Status::Reused);
+    same_results(&reopened.index, &fresh(root, &cache, &config), &config);
+}

@@ -533,3 +533,27 @@ theorem drop_captures {State Captures Change : Type}
     apply ih
 
 end Retrieval
+
+namespace Retrieval
+
+/-- Count keys present in both manifests. Equal total file counts alone
+    would miss a simultaneous deletion and insertion. The walker visits
+    each key once within a fixed root. -/
+theorem no_removals {Path : Type} [DecidableEq Path] (old current : Finset Path) :
+    (old ∩ current).card = old.card ↔ old ⊆ current := by
+  constructor
+  · intro same
+    have h : old ∩ current = old :=
+      Finset.eq_of_subset_of_card_le Finset.inter_subset_left same.symm.le
+    exact Finset.inter_eq_left.mp h
+  · intro subset
+    rw [Finset.inter_eq_left.mpr subset]
+
+/-- Inserting the next changed document is within both budgets exactly
+    when its size fits the remaining space and a file slot remains. -/
+theorem overlay_budget (n bytes extra maxFiles maxBytes : ℕ)
+    (used : bytes ≤ maxBytes) :
+    (n + 1 ≤ maxFiles ∧ bytes + extra ≤ maxBytes) ↔
+      (n < maxFiles ∧ extra ≤ maxBytes - bytes) := by omega
+
+end Retrieval

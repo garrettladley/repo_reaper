@@ -127,6 +127,23 @@ impl FileSystemIndexCorpus {
             content,
         })
     }
+
+    /// Visit each readable file with no ordering guarantee. Returning None
+    /// cancels the scan. Keep outputs small: only the source buffers are
+    /// released as each worker advances to the next file.
+    pub fn try_map_files<T: Send>(
+        &self,
+        map: impl Fn(IndexCorpusDocument) -> Option<T> + Sync,
+    ) -> Option<Vec<T>> {
+        files_excluding(&self.root, self.respect_gitignore, self.excluded.clone())
+            .into_par_iter()
+            .filter_map(|entry| {
+                let path = entry.ok()?;
+                Self::read(&path, self.index_path(&path)).ok()
+            })
+            .map(&map)
+            .collect()
+    }
 }
 
 impl IndexCorpus for FileSystemIndexCorpus {
