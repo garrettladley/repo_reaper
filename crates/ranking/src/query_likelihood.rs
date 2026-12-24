@@ -38,28 +38,38 @@ impl QueryLikelihood {
     where
         I: RankedIndexReader,
     {
+        let terms: Vec<_> = query
+            .terms()
+            .map(|(term, info)| {
+                (
+                    info.weight,
+                    collection_probability(index, term),
+                    index.postings(term),
+                )
+            })
+            .collect();
         let scores = index
             .documents()
             .into_iter()
-            .map(|metadata| Score {
-                doc_path: metadata.path.clone(),
-                score: self.score_doc(index, query, metadata.id),
+            .map(|metadata| {
+                let length = metadata.token_length as f64;
+                let score = terms
+                    .iter()
+                    .map(|(weight, background, postings)| {
+                        let tf = postings
+                            .as_ref()
+                            .and_then(|list| list.get(metadata.id))
+                            .map_or(0.0, |posting| posting.term_freq as f64);
+                        weight * self.smooth(tf, length, *background).ln()
+                    })
+                    .sum();
+                Score {
+                    doc_path: metadata.path.clone(),
+                    score,
+                }
             })
             .collect();
-
         Scored(scores)
-    }
-
-    fn score_doc<I>(&self, index: &I, query: &AnalyzedQuery, doc_id: DocId) -> f64
-    where
-        I: RankedIndexReader,
-    {
-        query
-            .terms()
-            .map(|(term, query_term)| {
-                query_term.weight * self.smoothed_term_probability(index, doc_id, term).ln()
-            })
-            .sum()
     }
 
     pub fn smoothed_term_probability(
@@ -79,8 +89,10 @@ impl QueryLikelihood {
         let doc_len = index
             .document(doc_id)
             .map_or(0.0, |metadata| metadata.token_length as f64);
-        let collection_probability = collection_probability(index, term);
+        self.smooth(tf, doc_len, collection_probability(index, term))
+    }
 
+    fn smooth(&self, tf: f64, doc_len: f64, collection_probability: f64) -> f64 {
         match self.params.smoothing {
             QueryLikelihoodSmoothing::JelinekMercer { lambda } => {
                 let document_probability = if doc_len == 0.0 { 0.0 } else { tf / doc_len };
@@ -210,5 +222,34 @@ mod tests {
         let high = high_mu.smoothed_term_probability(&index, doc_id, &term);
 
         assert!(high > low);
+    }
+
+    #[test]
+    fn prepared_scores_match_individual_lookups_for_both_smoothers() {
+        let index = index();
+        let query = AnalyzedQuery::from_frequencies(
+            "rare common absent",
+            HashMap::from([
+                (Term("rare".into()), 2),
+                (Term("common".into()), 1),
+                (Term("absent".into()), 1),
+            ]),
+        );
+        for params in [
+            QueryLikelihoodParams::dirichlet_defaults(),
+            QueryLikelihoodParams::jelinek_mercer_defaults(),
+        ] {
+            let algo = QueryLikelihood { params };
+            for score in algo.score(&index, &query).0 {
+                let id = index.doc_id(&score.doc_path).unwrap();
+                let expected: f64 = query
+                    .terms()
+                    .map(|(term, info)| {
+                        info.weight * algo.smoothed_term_probability(&index, id, term).ln()
+                    })
+                    .sum();
+                assert_eq!(score.score, expected);
+            }
+        }
     }
 }

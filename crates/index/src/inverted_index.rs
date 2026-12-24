@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 use repo_reaper_documents::{
@@ -125,7 +126,9 @@ impl IndexBuildReport {
 pub struct InvertedIndex<R = DocumentRegistry> {
     postings: HashMap<Term, BTreeMap<DocId, TermDocument>>,
     documents: R,
-    document_norms: HashMap<DocId, f64>,
+    // Only cosine scoring needs a full pass over the postings.
+    #[serde(skip)]
+    document_norms: OnceLock<HashMap<DocId, f64>>,
 }
 
 #[derive(Debug)]
@@ -151,12 +154,10 @@ impl InvertedIndex<DocumentRegistry> {
         postings: HashMap<Term, BTreeMap<DocId, TermDocument>>,
         documents: DocumentRegistry,
     ) -> Self {
-        let document_norms = Self::compute_document_norms(&postings, documents.len());
-
         Self {
             postings,
             documents,
-            document_norms,
+            document_norms: OnceLock::new(),
         }
     }
 
@@ -192,12 +193,10 @@ impl InvertedIndex<DocumentRegistry> {
             }
         }
 
-        let document_norms = Self::compute_document_norms(&postings, documents.len());
-
         InvertedIndex {
             postings,
             documents,
-            document_norms,
+            document_norms: OnceLock::new(),
         }
     }
 
@@ -231,12 +230,10 @@ impl InvertedIndex<DocumentRegistry> {
             Self::insert_processed_document(&mut registry, &mut postings, document);
         }
 
-        let document_norms = Self::compute_document_norms(&postings, registry.len());
-
         let index = Self {
             postings,
             documents: registry,
-            document_norms,
+            document_norms: OnceLock::new(),
         };
         let report = IndexBuildReport {
             indexed_document_count: scan.indexed_document_count(),
@@ -273,12 +270,10 @@ impl InvertedIndex<DocumentRegistry> {
             Self::insert_processed_document(&mut registry, &mut postings, document);
         }
 
-        let document_norms = Self::compute_document_norms(&postings, registry.len());
-
         let index = Self {
             postings,
             documents: registry,
-            document_norms,
+            document_norms: OnceLock::new(),
         };
         let report = IndexBuildReport {
             indexed_document_count: scan.indexed_document_count(),
@@ -490,7 +485,10 @@ where
     }
 
     pub fn document_norm(&self, doc_id: DocId) -> Option<f64> {
-        self.document_norms.get(&doc_id).copied()
+        self.document_norms
+            .get_or_init(|| Self::compute_document_norms(&self.postings, self.documents.len()))
+            .get(&doc_id)
+            .copied()
     }
 
     pub fn num_docs(&self) -> usize {
@@ -575,6 +573,7 @@ where
     where
         F: Fn(&str) -> HashMap<Term, u32> + Sync,
     {
+        self.document_norms.take();
         if let Some(doc_id) = self.documents.doc_id(path) {
             self.remove_postings_for_doc(doc_id);
         }
@@ -590,16 +589,15 @@ where
                     transform_fn,
                 );
                 Self::insert_processed_document(&mut self.documents, &mut self.postings, document);
-                self.rebuild_document_norms();
             }
             Err(_) => {
                 self.documents.remove(path);
-                self.rebuild_document_norms();
             }
         }
     }
 
     pub fn update_fielded(&mut self, path: &Path, config: &Config) {
+        self.document_norms.take();
         if let Some(doc_id) = self.documents.doc_id(path) {
             self.remove_postings_for_doc(doc_id);
         }
@@ -615,11 +613,9 @@ where
                     config,
                 );
                 Self::insert_processed_document(&mut self.documents, &mut self.postings, document);
-                self.rebuild_document_norms();
             }
             Err(_) => {
                 self.documents.remove(path);
-                self.rebuild_document_norms();
             }
         }
     }
@@ -627,7 +623,7 @@ where
     pub fn remove_document(&mut self, path: &Path) {
         if let Some(metadata) = self.documents.remove(path) {
             self.remove_postings_for_doc(metadata.id);
-            self.rebuild_document_norms();
+            self.document_norms.take();
         }
     }
 
@@ -636,10 +632,6 @@ where
             documents.remove(&doc_id);
             !documents.is_empty()
         });
-    }
-
-    fn rebuild_document_norms(&mut self) {
-        self.document_norms = Self::compute_document_norms(&self.postings, self.documents.len());
     }
 
     fn compute_document_norms(

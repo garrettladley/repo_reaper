@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 use repo_reaper_types::{DocId, DocumentFeature, DocumentField, FileType};
@@ -97,6 +98,9 @@ pub struct DocumentRegistry {
     path_to_id: HashMap<PathBuf, DocId>,
     next_id: u32,
     total_token_length: u64,
+    // Derived data belongs to this version of the registry, never the snapshot.
+    #[serde(skip)]
+    field_averages: OnceLock<[f64; DocumentField::ALL.len()]>,
 }
 
 pub trait DocumentCatalog {
@@ -164,6 +168,7 @@ impl DocumentRegistry {
 
 impl DocumentCatalog for DocumentRegistry {
     fn insert_or_update_record(&mut self, update: DocumentMetadataUpdate) -> DocId {
+        self.field_averages.take();
         if let Some(&id) = self.path_to_id.get(&update.path) {
             if let Some(existing) = self.documents.get_mut(&id) {
                 self.total_token_length -= existing.token_length as u64;
@@ -185,6 +190,7 @@ impl DocumentCatalog for DocumentRegistry {
     fn remove(&mut self, path: &Path) -> Option<DocumentMetadata> {
         let id = self.path_to_id.remove(path)?;
         let metadata = self.documents.remove(&id)?;
+        self.field_averages.take();
         self.total_token_length -= metadata.token_length as u64;
         Some(metadata)
     }
@@ -228,17 +234,18 @@ impl DocumentCatalog for DocumentRegistry {
     }
 
     fn avg_field_length(&self, field: DocumentField) -> f64 {
-        if self.documents.is_empty() {
-            return 0.0;
-        }
-
-        let total = self
-            .documents
-            .values()
-            .map(|metadata| metadata.field_length(field))
-            .sum::<usize>();
-
-        total as f64 / self.documents.len() as f64
+        let averages = self.field_averages.get_or_init(|| {
+            // At most u32::MAX document IDs, each field length fits in usize.
+            let mut totals = [0u128; DocumentField::ALL.len()];
+            for metadata in self.documents.values() {
+                for (&key, &length) in &metadata.field_lengths {
+                    totals[key as usize] += length as u128;
+                }
+            }
+            let denominator = self.documents.len().max(1) as f64;
+            totals.map(|total| total as f64 / denominator)
+        });
+        averages[field as usize]
     }
 }
 
@@ -324,5 +331,27 @@ mod tests {
         );
         assert_eq!(registry.len(), 1);
         assert_eq!(registry.avg_doc_length(), 5.0);
+    }
+
+    #[test]
+    fn field_means_match_full_scans_after_each_edit() {
+        let mut registry = DocumentRegistry::new();
+        for step in 0..256 {
+            let path = PathBuf::from(format!("{}.rs", step * 17 % 23));
+            if step % 5 == 0 {
+                registry.remove(&path);
+            } else {
+                let mut record = DocumentMetadataUpdate::unknown_text(path, step, 0);
+                record
+                    .field_lengths
+                    .insert(DocumentField::ALL[step % DocumentField::ALL.len()], step);
+                registry.insert_or_update_record(record);
+            }
+            for field in DocumentField::ALL {
+                let sum: usize = registry.iter().map(|d| d.field_length(field)).sum();
+                let expected = sum as f64 / registry.len().max(1) as f64;
+                assert_eq!(registry.avg_field_length(field), expected);
+            }
+        }
     }
 }

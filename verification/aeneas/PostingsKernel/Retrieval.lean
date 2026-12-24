@@ -29,3 +29,28 @@ theorem f1_harmonic (hits k gold : ℚ) (hk : k ≠ 0) (hg : gold ≠ 0)
   ring
 
 end Retrieval
+
+namespace Retrieval
+
+/-- One pass over documents computes every field sum, including implicit zeros. -/
+theorem field_totals {Field : Type} (rows : List (Field → ℕ)) (initial : Field → ℕ)
+    (field : Field) :
+    rows.foldl (fun totals row f => totals f + row f) initial field =
+      initial field + (rows.map (fun row => row field)).sum := by
+  induction rows generalizing initial with
+  | nil => simp
+  | cons row rest ih =>
+    simp only [List.foldl_cons, List.map_cons, List.sum_cons]
+    rw [ih]
+    exact Nat.add_assoc _ _ _
+
+/-- Preparing the background probability once per term preserves the score list. -/
+theorem prepare_terms {Doc Term Weight Score : Type} (docs : List Doc)
+    (terms : List Term) (background : Term → Weight)
+    (score : Doc → Term → Weight → Score) :
+    let prepared := terms.map fun t => (t, background t)
+    docs.map (fun d => prepared.map fun p => score d p.1 p.2) =
+      docs.map (fun d => terms.map fun t => score d t (background t)) := by
+  simp [Function.comp_def]
+
+end Retrieval
