@@ -159,6 +159,8 @@ mutant offset-without-anchor adjacent_lines '(None, Some(_)) => false' '(None, S
 mutant join-skipped-lines adjacent_lines 'next - first != lines' 'next - first < lines' lines
 mutant split-touching-pieces covered_bytes 'next - first > length' 'next - first >= length' lines
 mutant unbounded-piece-prefix covered_bytes 'shared < incoming' 'shared > incoming' lines
+mutant duplicate-overlap literal_frontier 'available - through < width' 'available < width' literal
+mutant missed-split-literal literal_frontier 'available - width + 1' 'available - width + 2' literal
 mutant triple-closed-by-two closing_quote 's[i + 2] == quote' 's[i + 1] == quote' quote
 mutant miscount-slots hit_width '3 => Some(HitWidth(8))' '3 => Some(HitWidth(13))' hits
 mutant overwrite-field prepend_hit '(u64::from(last) << 4)' '(u64::from(last) << 3)' hits

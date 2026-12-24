@@ -5,6 +5,7 @@ mod candidate_mask;
 mod corpus;
 mod disk_postings;
 mod engine;
+mod literal;
 mod planner;
 mod sparse_ngram;
 mod trigram_index;
@@ -16,6 +17,8 @@ pub use batch::{RegexBatch, signature_admits};
 pub use corpus::{CorpusDocument, FileSystemCorpus, RegexCorpus};
 pub use disk_postings::MmapRegexPostings;
 pub use engine::RegexSearchEngine;
+#[cfg(feature = "test-support")]
+pub use literal::literal_offsets;
 pub use repo_reaper_regex_plan::{Plan as RegexCandidatePlan, Trigram, plan_pattern};
 use repo_reaper_search_kernel::advance_line;
 pub use trigram_index::{TrigramIndex, trigrams};

@@ -5,6 +5,7 @@ edition = "2024"
 license = "MIT"
 
 [features]
+test-support = []
 tracing = [
     "dep:tracing",
     "repo-reaper-documents/tracing",
@@ -26,6 +27,7 @@ repo-reaper-regex-plan.workspace = true
 repo-reaper-types.workspace = true
 repo-reaper-search-kernel.workspace = true
 memmap2 = "^0.9"
+memchr = "2.8"
 regex.workspace = true
 thiserror.workspace = true
 

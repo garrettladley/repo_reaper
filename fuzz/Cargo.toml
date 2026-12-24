@@ -21,7 +21,7 @@ repo-reaper-code-intelligence = { path = "../crates/code-intelligence", default-
 repo-reaper-types = { path = "../crates/types" }
 regex = "^1.12"
 regex-syntax = "^0.8"
-repo-reaper-regex-search = { path = "../crates/regex-search" }
+repo-reaper-regex-search = { path = "../crates/regex-search", features = ["test-support"] }
 repo-reaper-regex-plan = { path = "../crates/regex-plan", version = "0.1.0" }
 repo-reaper-search-kernel = { path = "../crates/search-kernel" }
 repo-reaper-rg-input = { path = "../crates/rg-input", features = ["test-support"] }
@@ -30,6 +30,13 @@ rust-stemmers = "^1.2"
 
 [profile.release]
 debug = 1
+
+[[bin]]
+name = "stream_matches"
+path = "fuzz_targets/stream_matches.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "passage_windows"

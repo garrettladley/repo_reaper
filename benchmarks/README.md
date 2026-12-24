@@ -247,6 +247,7 @@ For regex memory pressure, run the following from the workspace root.
 
 ```sh
 python3 benchmarks/measure_regex.py --baseline target/before-rr --runs 7
+python3 benchmarks/measure_regex.py --oversized --baseline target/before-rr --runs 9
 ```
 
 One tree has 48 files and 1,179,648 single-character matches. The other
@@ -254,6 +255,9 @@ has 32 files just over 1 MiB each and one match per file. The warm-up
 counts output rows and compares streaming digests over the same path names.
 Timed runs include formatting and writing to the null device. These tests
 exercise ordered output independently of the indexed candidate planner.
+The oversized workload places one hit across the 64 MiB boundary in each of
+two files. The first character is a split UTF-8 scalar. The two patterns
+cover an exact literal and a variable-length expression on the same bytes.
 
 To include pipe startup and observe the first output byte, add
 `--first-byte` to `measure.py`. It drains the rest of stdout and reports

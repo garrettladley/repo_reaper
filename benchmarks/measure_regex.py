@@ -21,21 +21,34 @@ def warmup(command):
     return count, digest.digest()
 
 
+def workloads(oversized):
+    if not oversized:
+        yield 'dense', '.', 48, (b'abc\n' * 8192,), 48 * 3 * 8192
+        yield 'large', 'needle', 32, (b'needle\n' + b'0123456789abcdef' * 65536,), 32
+        return
+    # One literal crosses a 64 MiB boundary inside its first Unicode scalar.
+    # Use bounded pieces so generating the workload also fits on small hosts.
+    block = b'0123456789abcde\n' * 65536
+    chunks = (block,) * 63 + (block[:-1] + b'\xce', b'\xb2needle\n')
+    yield 'oversized-literal', 'βneedle', 2, chunks, 2
+    yield 'oversized-regex', 'βne+dle', 2, chunks, 2
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', default='target/release/rr')
     parser.add_argument('--baseline')
     parser.add_argument('--runs', type=int, default=7)
+    parser.add_argument('--oversized', action='store_true',
+                        help='measure sparse matches past a 64 MiB read boundary')
     args = parser.parse_args()
     if args.runs < 1:
         parser.error('expected a positive run count')
-    for name, pattern, files, content, expected in [
-        ('dense', '.', 48, b'abc\n' * 8192, 48 * 3 * 8192),
-        ('large', 'needle', 32, b'needle\n' + b'0123456789abcdef' * 65536, 32),
-    ]:
+    for name, pattern, files, chunks, expected in workloads(args.oversized):
         with tempfile.TemporaryDirectory(dir='target') as directory:
             for index in range(files):
-                (Path(directory) / f'{index:02}.txt').write_bytes(content)
+                with (Path(directory) / f'{index:02}.txt').open('wb') as file:
+                    file.writelines(chunks)
             commands = [[binary, '-d', directory, 'regex', pattern]
                         for binary in [args.baseline, args.binary] if binary]
             responses = [warmup(command) for command in commands]
@@ -43,7 +56,7 @@ def main():
                 raise ValueError(f'unexpected result count or changed output on {name} corpus')
             for command, measures in zip(commands, interleave(commands, args.runs)):
                 print(json.dumps(dict(workload=name, binary=command[0], files=files,
-                                      bytes=files * len(content), matches=expected, **measures)))
+                                      bytes=files * sum(map(len, chunks)), matches=expected, **measures)))
 
 
 if __name__ == '__main__':

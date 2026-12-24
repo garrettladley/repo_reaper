@@ -177,4 +177,27 @@ theorem checkpoint (prior localBytes : Bytes) (row ordinal : ℕ)
   simp only [List.count_append, List.count_singleton_self]
   omega
 
+/-- After scanning complete windows from left to right, a start that
+    can still use new input must fit entirely in the retained suffix
+    followed by that input. Discarding settled starts preserves both the
+    bytes and the absolute offsets of all remaining windows. -/
+theorem literal_suffix (block more : Bytes) (through width i : ℕ)
+    (matched : through ≤ block.length) (positive : 0 < width) :
+    let cut := if block.length - through < width then through else block.length - width + 1
+    block.length - cut < width ∧ cut ≤ block.length ∧
+    (i < cut ↔ i < through ∨ i + width ≤ block.length) ∧
+    (cut ≤ i →
+      cut + (i - cut) = i ∧
+      ((block.drop cut ++ more).drop (i - cut)).take width =
+        ((block ++ more).drop i).take width) := by
+  intro cut
+  have bounds : cut ≤ block.length := by dsimp [cut]; split <;> omega
+  refine ⟨?_, bounds, ?_, ?_⟩
+  · dsimp [cut]; split <;> omega
+  · dsimp [cut]; split <;> omega
+  · intro eligible
+    have atStart : cut + (i - cut) = i := by omega
+    refine ⟨atStart, ?_⟩
+    rw [← List.drop_append_of_le_length bounds, List.drop_drop, atStart]
+
 end Retrieval.Source

@@ -22,6 +22,8 @@ mod record;
 pub use lines::{
     adjacent_lines, advance_line, checked_line_range, covered_bytes, line_in_block, newline_block,
 };
+mod literal;
+pub use literal::literal_frontier;
 pub use record::path_size;
 mod marker;
 pub use marker::{dotted_version, header_marker};

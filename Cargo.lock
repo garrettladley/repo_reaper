@@ -1266,6 +1266,7 @@ dependencies = [
 name = "repo-reaper-regex-search"
 version = "0.1.0"
 dependencies = [
+ "memchr",
  "memmap2",
  "quickcheck",
  "rayon",

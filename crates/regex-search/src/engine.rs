@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, File},
+    fs::File,
     io::{self, Read},
     ops::Range,
     path::{Path, PathBuf},
@@ -187,12 +187,41 @@ fn serial(
 ) -> io::Result<usize> {
     let mut count = 0;
     for path in paths {
-        if let Ok(content) = fs::read_to_string(path) {
-            path.observe(&content);
-            count += stream(path.as_ref(), &content, regex, emit)?;
+        if let Ok(file) = File::open(path) {
+            count += finish(path, file, Vec::new(), regex, emit)?;
         }
     }
     Ok(count)
+}
+
+/// Large files and files that grew after the length check run on the
+/// emitting thread. Never discard bytes already read from a growing file.
+fn finish(
+    path: &impl Source,
+    mut file: File,
+    mut bytes: Vec<u8>,
+    regex: &Regex,
+    emit: &mut impl FnMut(RegexMatchRef<'_>) -> io::Result<()>,
+) -> io::Result<usize> {
+    if bytes.is_empty()
+        && let Ok(meta) = file.metadata()
+    {
+        if meta.len() > MAX_BYTES && meta.is_file() {
+            if let Some(count) = super::literal::visit(&mut file, path.as_ref(), regex, emit)? {
+                return Ok(count);
+            }
+        } else if meta.len() <= MAX_BYTES {
+            bytes.reserve_exact(meta.len() as usize + 1);
+        }
+    }
+    if file.read_to_end(&mut bytes).is_ok()
+        && let Ok(content) = String::from_utf8(bytes)
+    {
+        path.observe(&content);
+        stream(path.as_ref(), &content, regex, emit)
+    } else {
+        Ok(0)
+    }
 }
 
 fn stream(
@@ -212,7 +241,7 @@ fn stream(
 
 const MAX_FILES: usize = 64;
 const MAX_BYTES: u64 = 6 << 20;
-const MAX_RANGES: usize = 2048;
+pub(super) const MAX_RANGES: usize = 2048;
 
 struct Job {
     file: Option<File>,
@@ -268,16 +297,7 @@ impl Scan {
                 Ok(count)
             }
             Self::Dense(content) => stream(path.as_ref(), &content, regex, emit),
-            Self::Deferred(mut file, mut prefix) => {
-                if file.read_to_end(&mut prefix).is_ok()
-                    && let Ok(content) = String::from_utf8(prefix)
-                {
-                    path.observe(&content);
-                    stream(path.as_ref(), &content, regex, emit)
-                } else {
-                    Ok(0)
-                }
-            }
+            Self::Deferred(file, prefix) => finish(path, file, prefix, regex, emit),
         }
     }
 }
@@ -308,6 +328,8 @@ fn scan_file(mut file: File, len: u64, regex: &Regex, observe: impl FnOnce(&str)
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
