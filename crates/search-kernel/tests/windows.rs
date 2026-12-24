@@ -11,7 +11,7 @@ fn check(mut lists: Vec<Vec<u32>>) {
         .iter()
         .map(|row| PositionList::from_positions(row).unwrap())
         .collect::<Vec<_>>();
-    let mut cursors = encoded.iter().map(Cursor::new).collect();
+    let mut cursors: Vec<_> = encoded.iter().map(Cursor::new).collect();
     let expected = lists
         .iter()
         .flatten()

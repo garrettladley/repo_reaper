@@ -90,7 +90,13 @@ path suffixes, so a checkout prefix can differ. A trace mentioning a test
 preserves its role weighting. Excerpt selection gives more relative weight
 to reproduction details in the body. Each stage keeps at most 128 matching terms by weighted
 inverse document frequency and uses a stable path tie-breaker. Quoted phrases
-in single-line searches get a bounded proximity bonus.
+in single-line searches get a bounded proximity bonus. For other searches
+the two strongest eligible heading words can boost the score by up to 25%
+when they appear within eight content positions. This needs at least one
+rare word (in at most one file or one eighth of files, whichever is larger).
+It never joins terms from separate input fragments. With `--stdin` only
+explicit phrases get a bonus because the supplied lines already center
+on matches.
 
 The default ranker uses lexical hints for declarations, imports, comments
 and strings across file types. Hints can miss unusual syntax or misclassify

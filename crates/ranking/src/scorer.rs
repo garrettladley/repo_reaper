@@ -368,6 +368,78 @@ mod tests {
     }
 
     #[test]
+    fn nearby_heading_words_use_content_and_respect_source_boundaries() {
+        use std::collections::BTreeMap;
+
+        use repo_reaper_index::IndexMode;
+        let mut config = test_config();
+        let mut index = InvertedIndex::from_documents(&[]);
+        let mut sources = BTreeMap::from([
+            (
+                PathBuf::from("close.dsl"),
+                vec!["quota worker x x x x x x x x"],
+            ),
+            (
+                PathBuf::from("edge.dsl"),
+                vec!["worker x x x x x x x quota x"],
+            ),
+            (
+                PathBuf::from("far.dsl"),
+                vec!["quota x x x x x x x x worker"],
+            ),
+            (PathBuf::from("separate.dsl"), vec!["quota", "worker"]),
+        ]);
+        sources
+            .extend((0..28).map(|i| (PathBuf::from(format!("extra{i}.dsl")), vec!["data only"])));
+        index.add_regions(&sources, &config, IndexMode::Lexical, None);
+        let search = |text, cfg: &Config| {
+            RankingAlgo::Code
+                .rank_with_explanations(&index, &AnalyzedQuery::new_code_search(text, cfg), 10)
+                .unwrap()
+                .results
+        };
+        for text in ["quota worker", "quota worker\nstack \"data only\""] {
+            let rows = search(text, &config);
+            for row in &rows {
+                let ex = &row.explanation;
+                let base = ex.terms.iter().map(|t| t.contribution).sum::<f64>();
+                let prior = ex
+                    .static_quality
+                    .iter()
+                    .map(|t| t.contribution)
+                    .sum::<f64>();
+                let expected = match row.score.doc_path.to_str().unwrap() {
+                    "close.dsl" => 4.0 / 17.0,
+                    "edge.dsl" => 4.0 / 24.0,
+                    _ => 0.0,
+                };
+                assert!((base * expected - ex.positional_bonus).abs() < 1e-9);
+                assert!((base + ex.positional_bonus + prior - row.score.score).abs() < 1e-9);
+            }
+            assert_eq!(rows[0].score.doc_path, Path::new("close.dsl"));
+            assert_eq!(rows[1].score.doc_path, Path::new("edge.dsl"));
+        }
+        let quoted = search("\"quota worker\"", &config);
+        assert_eq!(quoted[0].explanation.positional_bonus, 2.0);
+        assert!(
+            quoted[1..]
+                .iter()
+                .all(|r| r.explanation.positional_bonus == 0.0)
+        );
+        assert!(
+            search("data only", &config)
+                .iter()
+                .all(|r| r.explanation.positional_bonus == 0.0)
+        );
+        config.stop_words.insert("worker".to_owned());
+        assert!(
+            search("quota worker", &config)
+                .iter()
+                .all(|r| r.explanation.positional_bonus == 0.0)
+        );
+    }
+
+    #[test]
     fn code_term_budget_keeps_salient_terms_and_deterministic_ties() {
         let terms = (0..220).map(|i| format!("term_{i}")).collect::<Vec<_>>();
         let fields: Vec<_> = terms.iter().map(|term| (term.as_str(), 1)).collect();

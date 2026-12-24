@@ -16,7 +16,7 @@ fuzz_target!(|bytes: &[u8]| {
         .iter()
         .filter_map(|row| PositionList::from_positions(row))
         .collect();
-    let mut cursors = encoded.iter().map(Cursor::new).collect();
+    let mut cursors: Vec<_> = encoded.iter().map(Cursor::new).collect();
     let expected = lists
         .iter()
         .flatten()

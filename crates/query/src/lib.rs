@@ -18,6 +18,7 @@ pub struct AnalyzedQuery {
     original_text: String,
     hints: OnceLock<Arc<CodeHints>>,
     intent: QueryIntent,
+    implicit_proximity: bool,
     terms: BTreeMap<Term, QueryTerm>,
     phrases: Vec<QueryPhrase>,
 }
@@ -103,6 +104,10 @@ impl AnalyzedQuery {
                 content_tokens_for_query(profile, phrase, config)
             }),
         );
+        query.hints = OnceLock::from(Arc::new(CodeHints::with_stop_words(
+            &query.original_text,
+            Some(&config.stop_words),
+        )));
         if expansion.controlled && query.intent.allows_controlled_expansion() {
             let additions = controlled_expansions(query.terms.keys().map(|term| term.0.as_str()));
             query.add_weighted_terms(additions, QueryTermProvenance::ControlledExpansion);
@@ -162,6 +167,7 @@ impl AnalyzedQuery {
         Self {
             original_text: original_text.into(),
             hints: OnceLock::new(),
+            implicit_proximity: true,
             intent,
             terms,
             phrases,
@@ -200,6 +206,7 @@ impl AnalyzedQuery {
         Self {
             original_text: original_text.into(),
             hints: OnceLock::new(),
+            implicit_proximity: true,
             intent,
             terms,
             phrases: Vec::new(),
@@ -210,12 +217,22 @@ impl AnalyzedQuery {
         &self.original_text
     }
 
-    /// Lexical evidence depends only on the immutable original text.
+    /// Lexical evidence depends only on the original text and analysis configuration.
     /// Expanded queries can reuse it even when their term weights change.
     #[inline]
     pub fn code_hints(&self) -> &CodeHints {
         self.hints
             .get_or_init(|| Arc::new(CodeHints::parse(&self.original_text)))
+    }
+
+    /// Restrict proximity scoring to quoted phrases when an upstream search
+    /// has already selected short windows around each match.
+    pub fn restrict_to_explicit_phrases(&mut self) {
+        self.implicit_proximity = false;
+    }
+
+    pub fn allows_implicit_proximity(&self) -> bool {
+        self.implicit_proximity
     }
 
     pub fn intent(&self) -> QueryIntent {

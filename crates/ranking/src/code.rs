@@ -2,7 +2,8 @@
 
 use repo_reaper_documents::{DocumentMetadata, DocumentRole};
 use repo_reaper_index::{PostingList, RankedIndexReader, TermDocument, idf};
-use repo_reaper_query::{AnalyzedQuery, CodeHints, QueryTerm, QueryTermProvenance};
+use repo_reaper_query::{AnalyzedQuery, CodeHints, Mention, QueryTerm, QueryTermProvenance};
+use repo_reaper_search_kernel::{Cursor, REGION_GAP, minimum_span};
 use repo_reaper_types::{DocId, DocumentField, Term};
 
 use crate::{FieldContribution, ScoreAccumulator, TermExplanation, selection::Candidate};
@@ -42,7 +43,13 @@ pub fn passage_terms<'a>(
         })
 }
 
-fn importance(names: &CodeHints, term: &str, query_term: &QueryTerm, weights: Weights) -> f64 {
+fn importance(
+    names: &CodeHints,
+    term: &str,
+    mention: Option<&Mention>,
+    query_term: &QueryTerm,
+    weights: Weights,
+) -> f64 {
     if query_term.provenance != QueryTermProvenance::Original {
         return query_term.weight;
     }
@@ -54,7 +61,7 @@ fn importance(names: &CodeHints, term: &str, query_term: &QueryTerm, weights: We
     if quoted {
         weight *= weights.quoted;
     }
-    match names.exact.get(term).map(|m| m.symbol) {
+    match mention.map(|m| m.symbol) {
         Some(true) => weight *= 1.9,
         None => weight *= 0.55,
         Some(false) => {}
@@ -121,6 +128,7 @@ struct Evidence<'a> {
     term: &'a Term,
     provenance: QueryTermProvenance,
     heading: bool,
+    anchor: bool,
     df: usize,
     idf: f64,
     weight: f64,
@@ -159,13 +167,17 @@ impl<'a> Plan<'a> {
                 if df == 0 {
                     return None;
                 }
+                let mention = names.exact.get(&term.0);
                 Some(Evidence {
                     term,
                     provenance: info.provenance,
-                    heading: use_heading && names.exact.get(&term.0).is_some_and(|m| m.in_title),
+                    heading: use_heading && mention.is_some_and(|m| m.in_title),
+                    anchor: query.allows_implicit_proximity()
+                        && mention.is_some_and(|m| m.anchor)
+                        && info.provenance == QueryTermProvenance::Original,
                     df,
                     idf: idf(index.num_docs(), df).clamp(0.10, 7.0),
-                    weight: importance(names, &term.0, info, weights),
+                    weight: importance(names, &term.0, mention, info, weights),
                 })
             })
             .collect::<Vec<_>>();
@@ -185,6 +197,55 @@ impl<'a> Plan<'a> {
             average: index.avg_doc_length().max(1.0),
         }
     }
+
+    /// Start with the shorter list. Cap the number of documents that
+    /// need positional checks even for a pair of very common words.
+    fn anchors<'i, I: RankedIndexReader>(
+        &self,
+        index: &'i I,
+    ) -> Option<(I::Postings<'i>, I::Postings<'i>)> {
+        if self.names.exact.len() < 2 {
+            return None;
+        }
+        let (mut left, mut right) = strongest_pair(&self.terms)?;
+        if left.df > right.df {
+            std::mem::swap(&mut left, &mut right);
+        }
+        if left.df > (index.num_docs() / 8).max(1) {
+            return None;
+        }
+        Some((index.postings(left.term)?, index.postings(right.term)?))
+    }
+
+    pub(crate) fn local_bonus(&self, index: &impl RankedIndexReader, id: DocId) -> Option<f64> {
+        let (a, b) = self.anchors(index)?;
+        nearby(a.get(id)?, b.get(id)?)
+    }
+}
+
+/// The query plan is in term order. Prefer earlier terms on equal weight.
+fn strongest_pair<'a, 'q>(
+    terms: &'a [Evidence<'q>],
+) -> Option<(&'a Evidence<'q>, &'a Evidence<'q>)> {
+    let (mut first, mut second) = (None, None);
+    let (mut best, mut runner_up) = (0.0, 0.0);
+    for item in terms.iter().filter(|ev| ev.anchor) {
+        let strength = item.weight * item.idf;
+        if strength > best {
+            (second, runner_up) = (first, best);
+            (first, best) = (Some(item), strength);
+        } else if strength > runner_up {
+            (second, runner_up) = (Some(item), strength);
+        }
+    }
+    Some((first?, second?))
+}
+
+fn nearby(left: &TermDocument, right: &TermDocument) -> Option<f64> {
+    let a = left.field_positions(DocumentField::Content)?;
+    let b = right.field_positions(DocumentField::Content)?;
+    let width = minimum_span(&mut [Cursor::from_slice(a), Cursor::from_slice(b)])?;
+    (width <= REGION_GAP).then(|| 4.0 / (16.0 + f64::from(width)))
 }
 
 const STEM_BOOST: f64 = 4.0 / 3.0;
@@ -284,6 +345,17 @@ pub(crate) fn candidates<'a>(
     for id in named {
         scores.multiply(id, STEM_BOOST);
     }
+    if phrase_config(query).is_none()
+        && let Some((a, b)) = plan.anchors(index)
+    {
+        for (id, posting) in a.iter() {
+            if let Some(other) = b.get(id)
+                && let Some(extra) = nearby(posting, other)
+            {
+                scores.multiply(id, 1.0 + extra);
+            }
+        }
+    }
     scores
         .into_iter()
         .filter_map(|(id, raw)| {
@@ -368,6 +440,18 @@ mod tests {
     use super::*;
 
     quickcheck::quickcheck! {
+        fn two_anchors_match_stable_sort(input: Vec<(bool, u8, u8)>) -> bool {
+            let keys = (0..input.len()).map(|i| Term(i.to_string())).collect::<Vec<_>>();
+            let terms = input.into_iter().zip(&keys).map(|((anchor,weight,idf),term)| Evidence {
+                term, anchor, df:1, heading:false, provenance: QueryTermProvenance::Original,
+                weight:f64::from(weight%8), idf:f64::from(idf%8)
+            }).collect::<Vec<_>>();
+            let mut sorted = terms.iter().filter(|ev| ev.anchor && ev.weight * ev.idf > 0.0).collect::<Vec<_>>();
+            sorted.sort_by(|a,b| (b.weight*b.idf).total_cmp(&(a.weight*a.idf)));
+            strongest_pair(&terms).map(|(a,b)| (a.term,b.term))
+                == sorted.get(..2).map(|pair|(pair[0].term,pair[1].term))
+        }
+
         fn score_is_monotone_and_bounded(a: u16, b: u16, len: u32, avg: u32) -> bool {
             let score = |freq| saturation(freq, len as usize, f64::from(avg.max(1)));
             let low = score(usize::from(a.min(b)));
@@ -413,7 +497,8 @@ mod tests {
             weight: 1.0,
             provenance: QueryTermProvenance::Original,
         };
-        let weight = |term, weights| importance(&names, term, &info, weights);
+        let weight =
+            |term, weights| importance(&names, term, names.exact.get(term), &info, weights);
         assert!(weight("alpha", FILE) > weight("alpha", PASSAGE));
         assert!(weight("beta", FILE) > weight("gamma", PASSAGE));
         assert!(weight("gamma", PASSAGE) > weight("gamma", FILE));

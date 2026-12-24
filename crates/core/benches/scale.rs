@@ -142,7 +142,12 @@ fn scale(c: &mut Criterion) {
                 .collect::<String>()
         );
         let mut request = c.benchmark_group(format!("request/{size}"));
-        for (kind, text) in [("identifier", rare), ("issue", issue.as_str())] {
+        let nearby = format!("{rare} status");
+        for (kind, text) in [
+            ("identifier", rare),
+            ("issue", issue.as_str()),
+            ("cooccurrence", nearby.as_str()),
+        ] {
             request.bench_function(kind, |b| {
                 b.iter(|| {
                     let query = AnalyzedQuery::new_code_search(black_box(text), &config);

@@ -9,6 +9,8 @@ use repo_reaper_tokenizer::{lexemes, tokenize_identifier};
 pub struct Mention {
     pub in_title: bool,
     pub symbol: bool,
+    /// A heading word eligible for positional evidence.
+    pub anchor: bool,
 }
 
 /// Original spelling, title, path and document intent evidence.
@@ -37,6 +39,10 @@ fn named_symbol(word: &str) -> bool {
 
 impl CodeHints {
     pub fn parse(text: &str) -> Self {
+        Self::with_stop_words(text, None)
+    }
+
+    pub(crate) fn with_stop_words(text: &str, stop: Option<&HashSet<String>>) -> Self {
         let mut lines = text.lines().filter(|s| !s.trim().is_empty()).peekable();
         let first = lines.next().unwrap_or(text);
         let mut names = CodeHints {
@@ -50,7 +56,11 @@ impl CodeHints {
             if in_title {
                 names.note_title(word, &lower);
             }
+            let anchor = in_title
+                && lower.chars().nth(2).is_some()
+                && !stop.is_some_and(|words| words.contains(&lower));
             let entry = names.exact.entry(lower).or_default();
+            entry.anchor |= anchor;
             entry.in_title |= in_title;
             let symbol = named_symbol(word);
             names.named_symbol |= symbol;

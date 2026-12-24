@@ -1034,3 +1034,49 @@ theorem stream_counts {Word : Type} [DecidableEq Word] (cap : ℕ) (words : List
     · simp [eq, record]
 
 end Retrieval.Query
+
+namespace Retrieval.Nearby
+
+/-- Intersection by probing a second list visits exactly the same IDs
+    whichever list is shorter. No document can receive two boosts. -/
+theorem intersect_once {Id : Type} [DecidableEq Id] (a b : List Id)
+    (unique : a.Nodup) :
+    (a.filter (· ∈ b)).Nodup ∧
+    (a.filter (· ∈ b)).toFinset = (b.filter (· ∈ a)).toFinset := by
+  refine ⟨unique.filter _, ?_⟩
+  ext
+  simp [and_comm]
+
+def extra (gap width : ℕ) : ℚ :=
+  if width ≤ gap then 4 / (16 + width : ℚ) else 0
+
+theorem bounded (gap w : ℕ) : 0 ≤ extra gap w ∧ extra gap w ≤ 1 / 4 := by
+  unfold extra
+  split
+  · constructor
+    · exact div_nonneg (by norm_num) (by positivity)
+    · rw [div_le_div_iff₀ (by positivity : 0 < (16 + w : ℚ)) (by norm_num : (0:ℚ) < 4)]
+      linarith [(Nat.cast_nonneg w : (0:ℚ) ≤ w)]
+  · norm_num
+
+theorem narrower (gap a b : ℕ) (h : a ≤ b) : extra gap b ≤ extra gap a := by
+  by_cases fits : b ≤ gap
+  · simp only [extra, ite_eq_left fits, ite_eq_left (h.trans fits)]
+    exact div_le_div_of_nonneg_left (by norm_num) (by positivity) (by gcongr)
+  · simpa [extra, fits] using (bounded gap a).1
+
+/-- A missing range has a gap after the last indexed token.
+    Pairs straddling the break get zero extra weight. -/
+theorem no_crossing (gap used left right : ℕ) (l : left < used)
+    (r : used + gap ≤ right) : extra gap (right - left) = 0 := by
+  exact ite_eq_right (by omega : ¬right - left ≤ gap)
+
+theorem explained (gap w : ℕ) (terms : List ℚ) (stem role prior : ℚ) :
+    let parts := (terms.map ((stem * role) * ·)).sum
+    parts + extra gap w * parts + prior =
+      terms.sum * stem * (1 + extra gap w) * role + prior := by
+  dsimp
+  rw [Retrieval.sum_explanations]
+  ring
+
+end Retrieval.Nearby

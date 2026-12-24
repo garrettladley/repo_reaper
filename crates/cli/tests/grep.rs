@@ -152,6 +152,31 @@ fn locations_apply_only_within_the_supplied_blocks() {
 }
 
 #[test]
+fn preselected_windows_only_boost_explicit_phrases() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("a.py"), "quasar pulsar").unwrap();
+    let input = event("match", "a.py", 1, "quasar pulsar");
+    let bonus = |args: &[&str], data| {
+        hits(run(root, args, data))[0]["scores"]["positional_bonus"]
+            .as_f64()
+            .unwrap()
+    };
+    assert!(bonus(&["--json", "--explain", "quasar pulsar"], "") > 0.0);
+    assert_eq!(
+        bonus(&["--stdin", "--json", "--explain", "quasar pulsar"], &input),
+        0.0
+    );
+    assert_eq!(
+        bonus(
+            &["--stdin", "--json", "--explain", r#""quasar pulsar""#],
+            &input
+        ),
+        2.0
+    );
+}
+
+#[test]
 fn phrase_and_proximity_evidence_cannot_cross_omitted_lines() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

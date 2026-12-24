@@ -68,13 +68,17 @@ pub(crate) fn run(args: &Args, config: &ReaperConfig, text: &str) -> Result<bool
 }
 
 fn analyze(args: &Args, config: &ReaperConfig, text: &str) -> AnalyzedQuery {
-    analyze_query(
+    let mut query = analyze_query(
         config,
         &args.ranking_algorithm,
         text,
         args.query_expansion,
         args.feedback_expansion,
-    )
+    );
+    if args.stdin {
+        query.restrict_to_explicit_phrases();
+    }
+    query
 }
 
 fn lookup_terms(query: &AnalyzedQuery) -> impl Iterator<Item = &Term> {

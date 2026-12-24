@@ -451,14 +451,14 @@ fn extremes(rows: &[Cursor<'_>]) -> (usize, usize) {
 }
 
 /// Width of the narrowest interval containing a position from every list.
-/// The cursor vector is scratch space and is advanced in place.
+/// The cursor slice is scratch space and is advanced in place.
 #[cfg_attr(verus_only, verus_spec(span =>
     requires ready(old(rows)@),
     ensures
         old(rows).len() == 0 ==> span.is_none(),
         old(rows).len() > 0 ==> (span matches Some(width) && optimal(old(rows)@, width)),
 ))]
-pub fn minimum_span(rows: &mut Vec<Cursor<'_>>) -> Option<u32> {
+pub fn minimum_span(rows: &mut [Cursor<'_>]) -> Option<u32> {
     if rows.is_empty() {
         return None;
     }

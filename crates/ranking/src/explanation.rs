@@ -122,9 +122,17 @@ impl RankingAlgo {
         };
 
         let positional_bonus = match self {
-            Self::Code => crate::code::phrase_config(query).map_or(0.0, |config| {
-                crate::proximity::positional_bonus(index, query, doc_id, &config).min(4.0)
-            }),
+            Self::Code => {
+                if let Some(config) = crate::code::phrase_config(query) {
+                    crate::proximity::positional_bonus(index, query, doc_id, &config).min(4.0)
+                } else {
+                    code.expect("code query plan")
+                        .local_bonus(index, doc_id)
+                        .map_or(0.0, |factor| {
+                            factor * terms.iter().map(|t| t.contribution).sum::<f64>()
+                        })
+                }
+            }
             Self::BM25Proximity(_, config) => {
                 crate::proximity::positional_bonus(index, query, doc_id, config)
             }
