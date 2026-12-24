@@ -1,13 +1,19 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use repo_reaper_search_kernel::{Cursor, PositionList, PositionSlice, minimum_span, pack_run};
+use repo_reaper_search_kernel::{
+    Cursor, PositionList, PositionSlice, minimum_span, pack_run, phrase_and_span,
+};
 
 fuzz_target!(|bytes: &[u8]| {
     let mut lists: [Vec<u32>; 5] = Default::default();
     for pair in bytes.chunks_exact(2).take(96) {
         let multiplier = if pair[0] & 128 == 0 { 257 } else { 0x0101_0101 };
-        let value = u32::from(pair[1]) * multiplier;
+        let value = if pair[0] & 64 == 0 {
+            u32::from(pair[1]) * multiplier
+        } else {
+            u32::from(pair[1] & 15)
+        };
         lists[usize::from(pair[0]) % 5].push(value);
     }
     for row in &mut lists {
@@ -58,5 +64,19 @@ fuzz_target!(|bytes: &[u8]| {
             }
         })
         .collect();
+    for (rows, encoded_rows) in mixed.windows(2).zip(encoded.windows(2)) {
+        let a = encoded_rows[0].positions();
+        let b = encoded_rows[1].positions();
+        let hits = a
+            .iter()
+            .filter(|p| p.checked_add(1).is_some_and(|q| b.contains(&q)))
+            .count();
+        let span = a
+            .iter()
+            .flat_map(|&p| b.iter().map(move |&q| p.abs_diff(q)))
+            .min()
+            .unwrap();
+        assert_eq!(phrase_and_span(rows[0], rows[1]), (hits, span));
+    }
     assert_eq!(minimum_span(&mut mixed), expected);
 });

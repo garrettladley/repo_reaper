@@ -58,8 +58,36 @@ pub fn check(kind: u8, limit: usize, files: &[u8]) {
     let mut index = InvertedIndex::from_documents(&[]);
     index.add_regions(&sources, config, IndexMode::Lexical, None);
     let query = AnalyzedQuery::new_code_search(QUERIES[usize::from(kind) % QUERIES.len()], config);
-    let ranker = RankingAlgo::Code;
-    let mut full = ranker.score(&index, &query).0;
+    compare(&index, &query, RankingAlgo::Code, limit);
+    let text = [
+        r#""decode token""#,
+        r#""token decode""#,
+        r#""retry queue""#,
+        r#""token token""#,
+    ][usize::from(kind & 3)];
+    let phrase = AnalyzedQuery::new(
+        if kind & 64 != 0 {
+            text.trim_matches('"')
+        } else {
+            text
+        },
+        config,
+    );
+    let config = repo_reaper_ranking::ProximityConfig {
+        window: [1, 8, 97, u32::MAX][usize::from(kind >> 2 & 3)],
+        phrase_boost: if kind & 16 == 0 { 2.0 } else { 0.0 },
+        proximity_boost: if kind & 32 == 0 { 0.75 } else { 1.25 },
+    };
+    compare(
+        &index,
+        &phrase,
+        RankingAlgo::BM25Proximity(Default::default(), config),
+        limit,
+    );
+}
+
+fn compare(index: &InvertedIndex, query: &AnalyzedQuery, ranker: RankingAlgo, limit: usize) {
+    let mut full = ranker.score(index, query).0;
     for row in &mut full {
         let id = index.doc_id(&row.doc_path).unwrap();
         row.score += index.document(id).unwrap().quality_signals.prior_score();
@@ -70,7 +98,7 @@ pub fn check(kind: u8, limit: usize, files: &[u8]) {
             .then_with(|| a.doc_path.cmp(&b.doc_path))
     });
     for k in [1, limit] {
-        let actual = ranker.rank(&index, &query, k);
+        let actual = ranker.rank(index, query, k);
         let n = k.min(full.len());
         assert_eq!(actual.is_none(), n == 0);
         if let Some(actual) = actual {

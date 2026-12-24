@@ -1,7 +1,7 @@
 //! Differential tests against exhaustive interval enumeration.
 
 use hegel::{Hegel, Settings, TestCase, generators as gs};
-use repo_reaper_search_kernel::{Cursor, PositionList, minimum_span};
+use repo_reaper_search_kernel::{Cursor, PositionList, minimum_span, phrase_and_span};
 
 fn check(mut lists: Vec<Vec<u32>>) {
     for row in &mut lists {
@@ -28,6 +28,16 @@ fn check(mut lists: Vec<Vec<u32>>) {
         })
         .map(|(_, _, width)| width)
         .min();
+    if let [left, right] = &cursors[..] {
+        let hits = lists[0]
+            .iter()
+            .filter(|p| {
+                p.checked_add(1)
+                    .is_some_and(|next| lists[1].contains(&next))
+            })
+            .count();
+        assert_eq!(phrase_and_span(*left, *right), (hits, expected.unwrap()));
+    }
     assert_eq!(minimum_span(&mut cursors), expected);
     for (compressed, plain) in encoded.iter().zip(&lists) {
         let mut cursor = Cursor::new(compressed);
@@ -40,6 +50,11 @@ fn check(mut lists: Vec<Vec<u32>>) {
 #[test]
 fn extremes_duplicates_and_empty_input() {
     check(vec![]);
+    check(vec![
+        vec![0, 0, 3, u32::MAX - 1, u32::MAX],
+        vec![0, 1, 4, 4, u32::MAX],
+    ]);
+    check(vec![vec![0, u32::MAX], vec![1, u32::MAX - 1]]);
     check(vec![vec![0], vec![u32::MAX]]);
     check(vec![
         vec![u32::MAX, u32::MAX],

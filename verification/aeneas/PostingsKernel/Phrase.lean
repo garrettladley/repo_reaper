@@ -121,3 +121,46 @@ theorem preserve_matching_order (left right mass : ℚ) (a b : ℕ) :
   simp [phrase, budget, ← add_assoc]
 
 end Retrieval.Literal
+
+namespace Retrieval.PostingPair
+
+/-- A merge step takes the next ID from the left, right, or both.
+    Acceptance requires strictly increasing output even when an external
+    posting reader supplies unordered input. -/
+inductive Merge : List ℕ → List ℕ → List ℕ → Prop where
+  | done : Merge [] [] []
+  | takeLeft {x xs ys out} : Merge xs ys out → Merge (x :: xs) ys (x :: out)
+  | takeRight {x xs ys out} : Merge xs ys out → Merge xs (x :: ys) (x :: out)
+  | takeBoth {x xs ys out} : Merge xs ys out → Merge (x :: xs) (x :: ys) (x :: out)
+
+theorem members {xs ys out : List ℕ} (h : Merge xs ys out) (i : ℕ) :
+    i ∈ out ↔ i ∈ xs ∨ i ∈ ys := by
+  induction h <;> simp_all <;> tauto
+
+/-- A single-sided row has no matching row left on the other side.
+    This makes zero positional credit exact for that document. -/
+theorem single_sided {x : ℕ} {xs ys out : List ℕ} (tail : Merge xs ys out)
+    (ok : (x :: out).Pairwise (· < ·)) : x ∉ xs ∧ x ∉ ys := by
+  have absent : x ∉ out := fun mem => lt_irrefl _ ((List.pairwise_cons.mp ok).1 x mem)
+  exact not_or.mp (absent ∘ (members tail x).mpr)
+
+theorem complete {xs ys out : List ℕ} (merged : Merge xs ys out)
+    (ok : out.Pairwise (· < ·)) : out.Nodup ∧ out.toFinset = xs.toFinset ∪ ys.toFinset := by
+  refine ⟨ok.imp (fun lt => ne_of_lt lt), ?_⟩
+  ext i
+  simp [members merged]
+
+/-- The exact-rational ceiling for a two-term phrase uses one possible
+    hit per left position and the smallest possible distance, zero. -/
+theorem bonus_bound {count hits span window : ℕ} {phrase proximity : ℚ}
+    (h : hits ≤ count) (p : 0 ≤ phrase) (q : 0 ≤ proximity) :
+    (hits : ℚ) * phrase +
+        (if span ≤ window then proximity * ((↑(window - span) : ℚ) + 1) / window else 0) ≤
+      (count : ℚ) * phrase + proximity * ((window : ℚ) + 1) / window := by
+  refine add_le_add (mul_le_mul_of_nonneg_right (by exact_mod_cast h) p) ?_
+  split
+  · refine div_le_div_of_nonneg_right (mul_le_mul_of_nonneg_left ?_ q) (by positivity)
+    exact add_le_add_left (by exact_mod_cast Nat.sub_le window span) _
+  · exact div_nonneg (mul_nonneg q (by positivity)) (by positivity)
+
+end Retrieval.PostingPair

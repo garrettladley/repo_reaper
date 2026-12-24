@@ -1,3 +1,5 @@
+mod pair;
+pub(crate) use pair::ranked_pair;
 use repo_reaper_index::{PostingList, RankedIndexReader, TermDocument};
 use repo_reaper_query::{AnalyzedQuery, QueryPhrase};
 use repo_reaper_search_kernel::{Cursor, minimum_span};
@@ -16,6 +18,17 @@ impl Default for ProximityConfig {
             window: repo_reaper_search_kernel::REGION_GAP,
             phrase_boost: 2.0,
             proximity_boost: 0.75,
+        }
+    }
+}
+
+impl ProximityConfig {
+    #[inline]
+    fn distance_bonus(&self, span: u32) -> f64 {
+        if span <= self.window {
+            self.proximity_boost * (f64::from(self.window - span) + 1.0) / f64::from(self.window)
+        } else {
+            0.0
         }
     }
 }
@@ -105,10 +118,8 @@ impl<P: PostingList> Prepared<P> {
         }
         let proximity = if scratch.content()
             && let Some(span) = minimum_span(&mut scratch.cursors)
-            && span <= config.window
         {
-            config.proximity_boost * (f64::from(config.window - span) + 1.0)
-                / f64::from(config.window)
+            config.distance_bonus(span)
         } else {
             0.0
         };

@@ -135,13 +135,16 @@ impl RankingAlgo {
                 query,
             ),
             Self::BM25Proximity(params, config) => {
-                let mut scores = score_with(
-                    BM25 {
-                        hyper_params: params.clone(),
-                    },
-                    index,
-                    query,
-                );
+                let bm = BM25 {
+                    hyper_params: params.clone(),
+                };
+                if let Some(k) = top_n
+                    && let Some(selected) =
+                        crate::proximity::ranked_pair(index, query, &bm, config, k)
+                {
+                    return selected;
+                }
+                let mut scores = score_with(bm, index, query);
                 if scores.is_empty() {
                     return selection::finish(scores, top_n);
                 }

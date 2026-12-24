@@ -61,7 +61,7 @@ pub use vbyte::{Word, posting_range, read_vbyte, short_posting, vbyte_head};
 mod window;
 pub use ordered::{lower_bound, next_common, remove, upsert};
 pub use segment::{component_end, join_shortens, may_split, unicode_flags};
-pub use window::{Cursor, PositionSlice, minimum_span};
+pub use window::{Cursor, PositionSlice, minimum_span, phrase_and_span};
 
 /// A singleton needs no heap allocation. The most recent position makes append constant-time.
 #[cfg_attr(not(verus_only), derive(Debug, Clone, PartialEq, Eq, serde::Serialize))]

@@ -66,6 +66,9 @@ verus! {
     }
 
     impl<'a> Cursor<'a> {
+        pub closed spec fn follows(&self, before: Cursor) -> bool {
+            self.list == before.list && self.offset == before.offset + 1
+        }
         pub closed spec fn value(&self) -> u32 { self.current }
         pub closed spec fn left(&self) -> int {
             self.list.deltas().len() - self.offset
@@ -339,6 +342,8 @@ impl<'a> Cursor<'a> {
         ensures
             final(self).valid(),
             advanced ==> final(self).left() == old(self).left() - 1,
+            advanced ==> final(self).follows(*old(self)),
+            !advanced ==> old(self).left() == 0,
             !advanced ==> *old(self) == *final(self),
             forall|lo: u32, hi: u32| #[trigger] old(self).hits(lo, hi) <==>
                 (lo <= old(self).value() <= hi || (advanced && final(self).hits(lo,hi))),
@@ -593,6 +598,178 @@ pub fn minimum_span(rows: &mut [Cursor<'_>]) -> Option<u32> {
         }
         proof! { reduce(rows@, first as int, next); }
         rows[first] = next;
+    }
+}
+
+#[cfg(verus_only)]
+verus! {
+    /// One match per left position including duplicates. The right occurrence
+    /// can serve multiple left positions, just as in an exact phrase search.
+    spec fn adjacent(xs: Seq<u32>, i: int, b: Cursor) -> nat
+        decreases xs.len() - i when 0 <= i
+    {
+        if i >= xs.len() { 0 } else {
+            let target = (xs[i] + 1) as u32;
+            (if xs[i] < u32::MAX && b.hits(target,target) { 1nat } else { 0nat })
+                + adjacent(xs, i + 1, b)
+        }
+    }
+
+    impl<'a> Cursor<'a> {
+        spec fn decoded(&self) -> Seq<u32> {
+            choose|xs: Seq<u32>| self.list.represents(xs)
+        }
+        pub closed spec fn phrase_hits(&self, b: Cursor) -> nat {
+            adjacent(self.decoded(), self.offset as int, b)
+        }
+        proof fn bound(&self, b: Cursor, i: int)
+            requires self.valid(), self.offset <= i <= self.decoded().len(),
+            ensures adjacent(self.decoded(),i,b) <= self.decoded().len() - i,
+            decreases self.decoded().len() - i,
+        {
+            if i < self.decoded().len() { self.bound(b, i + 1); }
+        }
+
+        // Once the right head is no greater than the left head it cannot
+        // be the successor of any left position still in play.
+        proof fn discard_right(&self, i: int, b: Cursor, next: Cursor, advanced: bool)
+            requires
+                self.valid(), self.offset <= i <= self.decoded().len(),
+                b.current <= self.current,
+                forall|lo: u32, hi: u32| #[trigger] b.hits(lo,hi) <==>
+                    (lo <= b.current <= hi || (advanced && next.hits(lo,hi))),
+            ensures adjacent(self.decoded(),i,b) ==
+                (if advanced { adjacent(self.decoded(),i,next) } else { 0nat }),
+            decreases self.decoded().len() - i,
+        {
+            let xs = self.decoded();
+            if i < xs.len() {
+                assert(self.list.represents(xs));
+                self.monotone(xs,i);
+                if xs[i] < u32::MAX {
+                    let t = (xs[i] + 1) as u32;
+                    assert(b.hits(t,t) <==> advanced && next.hits(t,t));
+                }
+                self.discard_right(i + 1,b,next,advanced);
+            }
+        }
+    }
+
+    proof fn step_pair(orig: Seq<Cursor>, rows: Seq<Cursor>, best: u32,
+        first: int, width: u32, updated: u32, next: Cursor, advanced: bool)
+        requires
+            rows.len() == 2, rows[0].valid(), rows[1].valid(), 0 <= first < 2,
+            preserves(orig,rows,best), feasible(orig,best),
+            width == rows[1-first].current - rows[first].current,
+            updated == if width < best { width } else { best },
+            forall|lo: u32, hi: u32| #[trigger] rows[first].hits(lo,hi) <==>
+                (lo <= rows[first].current <= hi || (advanced && next.hits(lo,hi))),
+        ensures
+            feasible(orig,updated),
+            advanced ==> preserves(orig,rows.update(first,next),updated),
+            !advanced ==> optimal(orig,updated),
+    {
+        assert(ready(rows)) by {
+            assert forall|j: int| 0 <= j < 2 implies #[trigger] rows[j].valid() by {
+                if j == 0 {} else { assert(j == 1); }
+            }
+        }
+        assert forall|j: int| 0 <= j < 2 implies
+            rows[first].current <= #[trigger] rows[j].current <= rows[1-first].current by {
+            if j == first {} else { assert(j == 1-first); }
+        }
+        if updated < best {
+            viable(rows,first,1-first);
+            assert(covers(orig,rows[first].current,rows[1-first].current));
+        }
+        eliminate(orig,rows,updated,first,1-first,next,advanced);
+    }
+}
+
+/// Count adjacent pairs and find the closest pair in a single forward pass.
+/// Both lists may contain duplicates. An overflowing gap ends its list.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(out =>
+    requires left.valid(), right.valid(), left.left() < usize::MAX,
+    ensures out.0 == left.phrase_hits(right),
+        out.0 <= left.left() + 1,
+        optimal(seq![left,right],out.1),
+))]
+pub fn phrase_and_span(left: Cursor<'_>, right: Cursor<'_>) -> (usize, u32) {
+    let mut a = left;
+    let mut b = right;
+    let mut hits = 0;
+    let mut best = u32::MAX;
+    proof! {
+        let rows = seq![left,right];
+        left.head_hits(0,u32::MAX);
+        right.head_hits(0,u32::MAX);
+        assert forall|j: int| 0 <= j < rows.len() implies #[trigger] rows[j].hits(0,u32::MAX) by {
+            if j == 0 {} else { assert(j == 1); }
+        }
+        assert(covers(rows,0,u32::MAX));
+        assert(left.list.represents(left.decoded()));
+        left.bound(right,left.offset as int);
+    }
+    #[cfg_attr(verus_only, verus_spec(
+        invariant
+            a.valid(), b.valid(),
+            hits + a.phrase_hits(b) == left.phrase_hits(right),
+            left.phrase_hits(right) <= left.left() + 1 <= usize::MAX,
+            preserves(seq![left,right],seq![a,b],best),
+            feasible(seq![left,right],best),
+        decreases a.left() + b.left(),
+    ))]
+    loop {
+        let x = a.position();
+        let y = b.position();
+        if y <= x {
+            let width = x - y;
+            let updated = if width < best { width } else { best };
+            let mut next = b;
+            let advanced = next.advance();
+            proof! {
+                a.discard_right(a.offset as int,b,next,advanced);
+                step_pair(seq![left,right],seq![a,b],best,1,width,updated,next,advanced);
+                assert(seq![a,b].update(1,next) =~= seq![a,next]);
+            }
+            if !advanced {
+                return (hits, updated);
+            }
+            best = updated;
+            b = next;
+        } else {
+            let width = y - x;
+            let updated = if width < best { width } else { best };
+            let mut next = a;
+            let advanced = next.advance();
+            proof! {
+                step_pair(seq![left,right],seq![a,b],best,0,width,updated,next,advanced);
+                assert(seq![a,b].update(0,next) =~= seq![next,b]);
+                let xs = a.decoded();
+                assert(a.list.represents(xs));
+                assert(xs[a.offset as int] == x);
+                let t = (x + 1) as u32;
+                if width == 1 { b.head_hits(t,t); }
+                else if b.hits(t,t) { b.head_below(t,t); }
+                if advanced {
+                    assert(next.decoded() == xs);
+                } else {
+                    assert(a.offset + 1 == xs.len());
+                    assert(adjacent(xs,a.offset+1,b) == 0);
+                }
+                assert(a.phrase_hits(b) == (if width == 1 { 1nat } else { 0nat })
+                    + (if advanced { next.phrase_hits(b) } else { 0nat }));
+            }
+            if width == 1 {
+                hits += 1;
+            }
+            if !advanced {
+                return (hits, updated);
+            }
+            best = updated;
+            a = next;
+        }
     }
 }
 
