@@ -1,5 +1,6 @@
 use std::{
     collections::HashSet,
+    io::{self, BufWriter, Write},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -124,34 +125,36 @@ impl Args {
 pub fn run_cli() -> Result<()> {
     let args = Args::parse();
 
-    let config = Arc::new(ReaperConfig {
-        n_grams: args.n_grams,
-        stemmer: Stemmer::create(Algorithm::English),
-        stop_words: stop_words::get(stop_words::LANGUAGE::English)
-            .par_iter()
-            .map(|word| word.to_string())
-            .collect::<HashSet<String>>(),
-    });
+    let config = || {
+        Arc::new(ReaperConfig {
+            n_grams: args.n_grams,
+            stemmer: Stemmer::create(Algorithm::English),
+            stop_words: stop_words::get(stop_words::LANGUAGE::English)
+                .par_iter()
+                .map(|word| word.to_string())
+                .collect::<HashSet<String>>(),
+        })
+    };
 
     match args.mode() {
         CliMode::Regex { pattern } => {
             run_regex_search(&args.directory, pattern, args.respect_gitignore)
         }
-        CliMode::Evaluate => evaluate_training(&args, &config),
+        CliMode::Evaluate => evaluate_training(&args, &config()),
         CliMode::Stats => {
-            print_directory_stats(&args.directory, &config, args.respect_gitignore);
+            print_directory_stats(&args.directory, &config(), args.respect_gitignore);
             Ok(())
         }
         CliMode::RankedOneShot { query } => live_search::run_once(
             args.directory.clone(),
-            config,
+            config(),
             args.ranking_algorithm.clone(),
             live_search_options(&args),
             query,
         ),
         CliMode::Live => live_search::run(
             args.directory.clone(),
-            config,
+            config(),
             args.ranking_algorithm.clone(),
             live_search_options(&args),
         ),
@@ -201,23 +204,18 @@ fn print_corpus_stats(stats: &CorpusStats) {
 }
 
 fn run_regex_search(directory: &Path, pattern: &str, respect_gitignore: bool) -> Result<()> {
-    let matches = RegexSearchEngine::new(directory)
+    let mut output = BufWriter::new(io::stdout().lock());
+    let count = RegexSearchEngine::new(directory)
         .with_respect_gitignore(respect_gitignore)
-        .search(pattern)?;
-
-    if matches.is_empty() {
-        println!("No regex matches found");
-        return Ok(());
+        .visit(pattern, |row| print_regex_match(&mut output, &row))?;
+    if count == 0 {
+        writeln!(output, "No regex matches found")?;
     }
-
-    for match_ in &matches {
-        print_regex_match(match_);
-    }
-
+    output.flush()?;
     Ok(())
 }
 
-fn print_regex_match(match_: &RegexSearchMatch) {
+fn print_regex_match(output: &mut impl Write, match_: &RegexSearchMatch) -> io::Result<()> {
     let line_start = match_.line_range.start();
     let line_end = match_.line_range.end();
     let matched_text = match_
@@ -226,12 +224,13 @@ fn print_regex_match(match_: &RegexSearchMatch) {
         .flat_map(char::escape_debug)
         .collect::<String>();
 
-    println!(
+    writeln!(
+        output,
         "{path}:bytes {byte_start}..{byte_end}:lines {line_start}..{line_end}: {matched_text}",
         path = match_.path.display(),
         byte_start = match_.byte_range.start,
         byte_end = match_.byte_range.end,
-    );
+    )
 }
 
 #[cfg(test)]

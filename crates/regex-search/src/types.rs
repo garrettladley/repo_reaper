@@ -10,6 +10,8 @@ use super::Trigram;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RegexSearchError {
+    #[error("could not write regex results")]
+    Output(#[from] std::io::Error),
     #[error("invalid regex pattern")]
     InvalidPattern(#[source] regex::Error),
 }
@@ -33,10 +35,12 @@ pub struct RegexSearchMatch {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LiteralSearchResult {
+pub struct RegexSearchResult {
     pub candidate_count: usize,
     pub matches: Vec<RegexSearchMatch>,
 }
+
+pub type LiteralSearchResult = RegexSearchResult;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExperimentalSparseNgramComparison {

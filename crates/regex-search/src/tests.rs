@@ -426,7 +426,7 @@ fn literal_search_verifies_candidates_and_reports_candidate_count() {
     ]))
     .search_literal("abcdef");
 
-    assert_eq!(result.candidate_count, 2);
+    assert_eq!(result.candidate_count, 1);
     assert_eq!(result.matches.len(), 1);
     assert_eq!(result.matches[0].path, matching);
     assert_eq!(result.matches[0].byte_range, 2..8);
@@ -892,4 +892,57 @@ fn old_mapping_survives_replacement() {
     let key = Trigram(['a', 'l', 'p']);
     assert_eq!(old.postings(&key).unwrap(), original.postings(&key));
     assert!(new.postings(&key).unwrap().is_none());
+}
+
+#[test]
+fn repeated_indexed_regex_and_scan_preserve_exact_ranges() {
+    let root = tempfile::tempdir().unwrap();
+    for i in 0..55 {
+        write_file(
+            root.path(),
+            &format!("f{i}"),
+            "αβγ\r\nalpha42\nbeta\nalpha\n",
+        )
+        .unwrap();
+    }
+    let scan = RegexSearchEngine::new(root.path());
+    let index = TrigramIndex::new(root.path());
+    for pattern in [
+        "",
+        "alpha",
+        "αβγ",
+        r"alpha\d+\nbeta",
+        "^x$",
+        "(?m)^",
+        "(?i)ALPHA|βγ",
+        "zzz",
+        r"\r?\n",
+    ] {
+        let reference = scan.search(pattern).unwrap();
+        let found = index.search_regex(pattern).unwrap();
+        assert_eq!(reference, found.matches, "{pattern:?}");
+        let text = "αβγ\r\nalpha42\nbeta\nalpha\n";
+        let line = |offset| {
+            1 + text.as_bytes()[..offset]
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count()
+        };
+        for row in reference {
+            assert_eq!(
+                row.line_range,
+                line(row.byte_range.start)..=line(row.byte_range.end)
+            );
+        }
+    }
+    assert!(index.search_regex("[").is_err());
+    let mut attempts = 0;
+    assert!(
+        scan.visit("alpha", |_| {
+            attempts += 1;
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        })
+        .is_err()
+    );
+    assert_eq!(attempts, 1);
 }

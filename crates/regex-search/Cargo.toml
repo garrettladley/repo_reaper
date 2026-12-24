@@ -8,6 +8,7 @@ license = "MIT"
 workspace = true
 
 [dependencies]
+rayon.workspace = true
 tempfile.workspace = true
 repo-reaper-documents.workspace = true
 repo-reaper-fs-walk.workspace = true

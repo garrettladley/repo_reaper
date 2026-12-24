@@ -1,12 +1,14 @@
 use std::{
-    fs,
+    fs, io,
+    ops::Range,
     path::{Path, PathBuf},
 };
 
+use rayon::prelude::*;
 use regex::Regex;
 use repo_reaper_fs_walk::filesystem_files;
 
-use super::{RegexSearchError, RegexSearchMatch, line_range_for_match};
+use super::{RegexSearchError, RegexSearchMatch, matches_from_ranges};
 
 #[derive(Debug, Clone)]
 pub struct RegexSearchEngine {
@@ -28,18 +30,54 @@ impl RegexSearchEngine {
     }
 
     pub fn search(&self, pattern: &str) -> Result<Vec<RegexSearchMatch>, RegexSearchError> {
-        let regex = Regex::new(pattern).map_err(RegexSearchError::InvalidPattern)?;
         let mut matches = Vec::new();
-
-        for path in self.candidate_files() {
-            let Ok(content) = fs::read_to_string(&path) else {
-                continue;
-            };
-
-            matches.extend(verified_matches(&path, &content, &regex));
-        }
-
+        self.visit(pattern, |row| {
+            matches.push(row);
+            Ok(())
+        })?;
         Ok(matches)
+    }
+
+    /// Inspect files concurrently, then emit results in path and byte order.
+    /// Only the current batch of hits is kept live. Output errors stop the scan.
+    pub fn visit(
+        &self,
+        pattern: &str,
+        mut emit: impl FnMut(RegexSearchMatch) -> io::Result<()>,
+    ) -> Result<usize, RegexSearchError> {
+        let regex = Regex::new(pattern).map_err(RegexSearchError::InvalidPattern)?;
+        let paths = self.candidate_files();
+        let mut count = 0;
+        // Stream a single large file without materializing all of its ranges.
+        if paths.len() < 8 || rayon::current_num_threads() == 1 {
+            for path in &paths {
+                if let Ok(content) = fs::read_to_string(path) {
+                    let ranges = regex.find_iter(&content).map(|m| m.range());
+                    for hit in matches_from_ranges(path, &content, ranges) {
+                        emit(hit)?;
+                        count += 1;
+                    }
+                }
+            }
+            return Ok(count);
+        }
+        let batch_size = (rayon::current_num_threads() * 16).min(96);
+        for batch in paths.chunks(batch_size) {
+            let results = batch
+                .par_iter()
+                .with_min_len(4)
+                .map_init(|| regex.clone(), |worker, path| scan_file(path, worker))
+                .collect::<Vec<_>>();
+            for (path, result) in batch.iter().zip(results) {
+                if let Some((content, ranges)) = result {
+                    for hit in matches_from_ranges(path, &content, ranges.into_iter()) {
+                        emit(hit)?;
+                        count += 1;
+                    }
+                }
+            }
+        }
+        Ok(count)
     }
 
     fn candidate_files(&self) -> Vec<PathBuf> {
@@ -47,23 +85,16 @@ impl RegexSearchEngine {
             .into_iter()
             .filter_map(Result::ok)
             .collect::<Vec<_>>();
-
-        files.sort();
+        files.sort_unstable();
         files
     }
 }
 
-fn verified_matches(path: &Path, content: &str, regex: &Regex) -> Vec<RegexSearchMatch> {
-    regex
-        .find_iter(content)
-        .map(|match_| {
-            let byte_range = match_.start()..match_.end();
-            RegexSearchMatch {
-                path: path.to_path_buf(),
-                line_range: line_range_for_match(content, byte_range.clone()),
-                matched_text: match_.as_str().to_string(),
-                byte_range,
-            }
-        })
-        .collect()
+fn scan_file(path: &Path, regex: &Regex) -> Option<(String, Vec<Range<usize>>)> {
+    let content = fs::read_to_string(path).ok()?;
+    let ranges = regex
+        .find_iter(&content)
+        .map(|m| m.range())
+        .collect::<Vec<_>>();
+    (!ranges.is_empty()).then_some((content, ranges))
 }

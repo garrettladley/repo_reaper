@@ -1116,6 +1116,7 @@ version = "0.1.0"
 dependencies = [
  "memmap2",
  "quickcheck",
+ "rayon",
  "regex",
  "repo-reaper-documents",
  "repo-reaper-fs-walk",

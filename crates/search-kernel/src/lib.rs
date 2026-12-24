@@ -9,6 +9,8 @@ macro_rules! proof {
     ($($step:tt)*) => {};
 }
 
+mod lines;
+pub use lines::advance_line;
 mod mask;
 pub use mask::{align_starts, record_bit};
 mod neighbors;

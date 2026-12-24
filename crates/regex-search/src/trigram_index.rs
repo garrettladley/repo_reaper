@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeSet, HashMap},
-    ops::Range,
     path::Path,
     sync::OnceLock,
 };
@@ -11,10 +10,10 @@ use repo_reaper_types::DocId;
 
 use super::{
     ExperimentalSparseNgramComparison, FileSystemCorpus, LiteralSearchResult, MmapRegexPostings,
-    RegexCandidatePlan, RegexCandidateSelection, RegexCorpus, RegexPostingsError, RegexSearchMatch,
-    Trigram,
+    RegexCandidatePlan, RegexCandidateSelection, RegexCorpus, RegexPostingsError, RegexSearchError,
+    RegexSearchMatch, RegexSearchResult, Trigram,
     candidate_mask::{self, Postings},
-    line_range_for_match, plan_pattern, planner,
+    matches_from_ranges, plan_pattern, planner,
     sparse_ngram::{SparseNgram, sparse_covering_ngrams, sparse_ngrams},
 };
 
@@ -215,23 +214,46 @@ where
             };
         }
 
-        let candidate_ids = self.candidates_for_literal(literal);
-        let candidate_count = candidate_ids.len();
-        let mut candidate_paths = candidate_ids
-            .iter()
-            .filter_map(|&doc_id| self.document(doc_id).map(|document| document.path.clone()))
+        let candidates = self.experimental_masked_candidates_for_literal(literal);
+        self.verify(candidates, |path, content, out| {
+            let ranges = content
+                .match_indices(literal)
+                .map(|(start, text)| start..start + text.len());
+            out.extend(matches_from_ranges(path, content, ranges));
+        })
+    }
+
+    /// Use the conservative plan for general patterns and positional hints for
+    /// exact literals. Every retained document still goes through the matcher.
+    pub fn search_regex(&self, pattern: &str) -> Result<RegexSearchResult, RegexSearchError> {
+        let regex = regex::Regex::new(pattern).map_err(RegexSearchError::InvalidPattern)?;
+        let candidates = match literal_pattern(pattern) {
+            Some(literal) => self.experimental_masked_candidates_for_literal(&literal),
+            None => self.candidates_for_regex(pattern),
+        };
+        Ok(self.verify(candidates, |path, content, out| {
+            let ranges = regex.find_iter(content).map(|m| m.range());
+            out.extend(matches_from_ranges(path, content, ranges));
+        }))
+    }
+
+    fn verify(
+        &self,
+        candidates: BTreeSet<DocId>,
+        verify: impl Fn(&Path, &str, &mut Vec<RegexSearchMatch>),
+    ) -> LiteralSearchResult {
+        let candidate_count = candidates.len();
+        let mut paths = candidates
+            .into_iter()
+            .filter_map(|id| self.document(id).map(|doc| doc.path.as_path()))
             .collect::<Vec<_>>();
-        candidate_paths.sort();
-
+        paths.sort_unstable();
         let mut matches = Vec::new();
-        for path in candidate_paths {
-            let Some(content) = self.corpus.read_document(&path) else {
-                continue;
-            };
-
-            matches.extend(verified_literal_matches(&path, &content, literal));
+        for path in paths {
+            if let Some(content) = self.corpus.read_document(path) {
+                verify(path, &content, &mut matches);
+            }
         }
-
         LiteralSearchResult {
             candidate_count,
             matches,
@@ -307,22 +329,4 @@ fn candidates_for_sparse_ngrams(
     }
 
     candidates
-}
-
-fn verified_literal_matches(path: &Path, content: &str, literal: &str) -> Vec<RegexSearchMatch> {
-    content
-        .match_indices(literal)
-        .map(|(start, matched_text)| {
-            literal_match(path, content, start..start + matched_text.len())
-        })
-        .collect()
-}
-
-fn literal_match(path: &Path, content: &str, byte_range: Range<usize>) -> RegexSearchMatch {
-    RegexSearchMatch {
-        path: path.to_path_buf(),
-        line_range: line_range_for_match(content, byte_range.clone()),
-        matched_text: content[byte_range.clone()].to_string(),
-        byte_range,
-    }
 }
