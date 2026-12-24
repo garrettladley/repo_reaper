@@ -58,6 +58,15 @@ pub(crate) fn prepare<'a, I: RankedIndexReader>(
 }
 
 impl<P: PostingList> Prepared<P> {
+    // All matches for a single phrase must occur in its smallest list.
+    // Keep the lists in phrase order for the actual adjacency check.
+    pub(crate) fn phrase_pivot(&self) -> Option<&P> {
+        match self.phrases.as_slice() {
+            [lists] if self.terms.is_empty() => lists.iter().min_by_key(|list| list.len()),
+            _ => None,
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.terms.is_empty() && self.phrases.is_empty()
     }

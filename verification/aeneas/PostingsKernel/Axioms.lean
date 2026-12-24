@@ -6,6 +6,7 @@ import PostingsKernel.Overlay
 import PostingsKernel.Hits
 import PostingsKernel.Regex
 import PostingsKernel.TopK
+import PostingsKernel.Phrase
 import PostingsKernel.Proofs
 
 /-! Fails the build on `sorry` or any non-standard axiom. -/

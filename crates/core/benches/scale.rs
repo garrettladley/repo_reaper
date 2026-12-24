@@ -337,6 +337,8 @@ fn scale(c: &mut Criterion) {
             ("identifier", rare),
             ("common", "order status job"),
             ("phrase", "\"status 42\""),
+            ("phrase-missing", "\"status zqxnohit\""),
+            ("phrase-common", "\"for job\""),
             ("absent", "qzxnonexistent"),
         ] {
             let query = AnalyzedQuery::new_code_search(text, &config);

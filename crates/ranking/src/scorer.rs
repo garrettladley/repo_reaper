@@ -115,19 +115,7 @@ impl RankingAlgo {
         query: &AnalyzedQuery,
     ) -> Vec<Candidate<'a>> {
         match self {
-            Self::Code => {
-                let mut scores = crate::code::candidates(index, query);
-                if let Some(config) = crate::code::phrase_config(query) {
-                    let prepared = crate::proximity::prepare(index, query, &config);
-                    let mut scratch = crate::proximity::Scratch::default();
-                    for row in &mut scores {
-                        row.score += prepared
-                            .bonus(row.metadata.id, &config, &mut scratch)
-                            .min(4.0);
-                    }
-                }
-                scores
-            }
+            Self::Code => crate::code::candidates(index, query),
             Self::CosineSimilarity => {
                 score_with(CosineSimilarity::prepare(index, query), index, query)
             }
@@ -276,6 +264,43 @@ mod tests {
     use super::{BM25FHyperParams, BM25HyperParams, ProximityConfig, RankingAlgo};
 
     quickcheck::quickcheck! {
+        fn phrase_score_matches_per_file_explanation(samples: Vec<u8>, variant: u8) -> bool {
+            use std::{collections::BTreeMap, sync::OnceLock};
+            use repo_reaper_index::IndexMode;
+            static CONFIG: OnceLock<Config> = OnceLock::new();
+            let config = CONFIG.get_or_init(test_config);
+            let phrases: &[&[&str]] = &[
+                &["red blue red blue"], &["blue red"], &["red"], &["blue"],
+                &["red", "blue"], &["red red red"], &["red green blue"], &["green"],
+            ];
+            let sources = samples.iter().take(16).enumerate().map(|(i,&s)| {
+                let text = phrases[usize::from(s) % phrases.len()];
+                (PathBuf::from(format!("{i}.text")), text.to_vec())
+            }).collect::<BTreeMap<_,_>>();
+            let mut index = InvertedIndex::from_documents(&[]);
+            index.add_regions(&sources, config, IndexMode::Lexical, None);
+            let cases = [
+                r#"green "red blue""#, r#"green "blue red""#, r#"green "red red""#,
+                r#""green missing" "red blue""#, r#""blue red" "red blue""#,
+                r#""red green blue""#, r#""red blue""#, r#""blue missing""#,
+            ];
+            let query = AnalyzedQuery::new_code_search(cases[usize::from(variant) % cases.len()], config);
+            let mut expected = HashSet::new();
+            for (term, _) in query.terms() {
+                if let Some(list) = RankedIndexReader::postings(&index, term) {
+                    expected.extend(list.iter().map(|(id, _)| id));
+                }
+            }
+            let Some(ranked) = RankingAlgo::Code.rank_with_explanations(&index, &query, 16)
+                else { return expected.is_empty() };
+            ranked.results.len() == expected.len() && ranked.results.iter().all(|row| {
+                let ex = &row.explanation;
+                let base = ex.terms.iter().map(|t| t.contribution).sum::<f64>();
+                let prior = ex.static_quality.iter().map(|t| t.contribution).sum::<f64>();
+                (row.score.score - base - prior - ex.positional_bonus).abs() < 1e-9
+            })
+        }
+
         fn selection_matches_full_sort(raw: Vec<u8>, cutoff: u8) -> bool {
             use super::RankingAlgorithm;
 
@@ -600,6 +625,60 @@ mod tests {
                 (Term("code".to_string()), code),
             ]),
         )
+    }
+
+    #[test]
+    fn deleted_metadata_does_not_shift_phrase_credit() {
+        let config = test_config();
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in [
+            ("a.dsl", "alpha"),
+            ("b.dsl", "alpha token"),
+            ("c.dsl", "alpha beta"),
+        ] {
+            write_temp_file(dir.path(), name, text);
+        }
+        let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
+        let query = AnalyzedQuery::new_code_search(r#"token "alpha beta""#, &config);
+        let postings = query
+            .terms()
+            .filter_map(|(term, _)| {
+                let list = RankedIndexReader::postings(&index, term)?;
+                Some((
+                    term.clone(),
+                    list.iter().map(|(id, p)| (id, p.clone())).collect(),
+                ))
+            })
+            .collect();
+        let documents = RankedIndexReader::documents(&index)
+            .into_iter()
+            .filter(|doc| doc.path != Path::new("a.dsl"))
+            .map(|doc| (doc.id, doc.clone()))
+            .collect();
+        let reader = OwnedPostingsReader {
+            postings,
+            documents,
+        };
+        let rows = RankingAlgo::Code
+            .rank_with_explanations(&reader, &query, 10)
+            .unwrap()
+            .results;
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            let expected = if row.score.doc_path == Path::new("c.dsl") {
+                2.0
+            } else {
+                0.0
+            };
+            let ex = row.explanation;
+            let base = ex.terms.iter().map(|t| t.contribution).sum::<f64>();
+            let prior = ex
+                .static_quality
+                .iter()
+                .map(|t| t.contribution)
+                .sum::<f64>();
+            assert!((row.score.score - base - prior - expected).abs() < 1e-9);
+        }
     }
 
     fn bm25() -> RankingAlgo {

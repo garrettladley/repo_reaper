@@ -444,9 +444,41 @@ pub(crate) fn candidates<'a>(
     } else {
         accumulate::<false>(index, &plan)
     };
-    if phrase_config(query).is_none()
-        && let Some((a, b)) = plan.anchors(index)
-    {
+    let candidate = |(id, raw)| {
+        let metadata = index.document(id)?;
+        Some(Candidate {
+            metadata,
+            score: raw * context_weight(plan.names, metadata),
+        })
+    };
+    if let Some(config) = phrase_config(query) {
+        let (raw, slots) = scores.into_parts();
+        let count = raw.len();
+        let mut rows = raw.into_iter().filter_map(candidate).collect::<Vec<_>>();
+        let prepared = crate::proximity::prepare(index, query, &config);
+        if rows.is_empty() || prepared.is_empty() {
+            return rows;
+        }
+        let mut scratch = crate::proximity::Scratch::default();
+        let mut bonus = |id| prepared.bonus(id, &config, &mut scratch).min(4.0);
+        // Slots remain valid only if every scored row had metadata.
+        if rows.len() == count
+            && let Some(pivot) = prepared.phrase_pivot()
+            && pivot.len() < count
+        {
+            for (id, _) in pivot.iter() {
+                if let Some(slot) = slots.get(&id) {
+                    rows[slot].score += bonus(id);
+                }
+            }
+        } else {
+            for row in &mut rows {
+                row.score += bonus(row.metadata.id);
+            }
+        }
+        return rows;
+    }
+    if let Some((a, b)) = plan.anchors(index) {
         for (id, posting) in a.iter() {
             if let Some(other) = b.get(id)
                 && let Some(extra) = nearby(posting, other)
@@ -455,16 +487,7 @@ pub(crate) fn candidates<'a>(
             }
         }
     }
-    scores
-        .into_iter()
-        .filter_map(|(id, raw)| {
-            let metadata = index.document(id)?;
-            Some(Candidate {
-                metadata,
-                score: raw * context_weight(plan.names, metadata),
-            })
-        })
-        .collect()
+    scores.into_iter().filter_map(candidate).collect()
 }
 
 pub(crate) fn explain(

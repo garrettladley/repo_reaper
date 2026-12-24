@@ -7,6 +7,11 @@ use repo_reaper_types::DocId;
 #[derive(Default)]
 pub struct ScoreAccumulator {
     rows: Vec<(DocId, f64)>,
+    slots: Slots,
+}
+
+#[derive(Default)]
+pub(crate) struct Slots {
     dense: Vec<usize>,
     sparse: HashMap<DocId, usize>,
 }
@@ -22,16 +27,18 @@ impl ScoreAccumulator {
         };
         Self {
             rows: Vec::with_capacity(longest_list.min(documents)),
-            dense,
-            sparse: HashMap::new(),
+            slots: Slots {
+                dense,
+                sparse: HashMap::new(),
+            },
         }
     }
 
     #[inline]
     pub fn add(&mut self, id: DocId, contribution: f64) {
-        let slot = match self.dense.get_mut(id.as_u32() as usize) {
+        let slot = match self.slots.dense.get_mut(id.as_u32() as usize) {
             Some(slot) => slot,
-            None => self.sparse.entry(id).or_insert(usize::MAX),
+            None => self.slots.sparse.entry(id).or_insert(usize::MAX),
         };
         if *slot == usize::MAX {
             *slot = self.rows.len();
@@ -42,16 +49,22 @@ impl ScoreAccumulator {
     }
 
     pub(crate) fn multiply(&mut self, id: DocId, factor: f64) {
-        if let Some(i) = self.slot(&id) {
+        if let Some(i) = self.slots.get(&id) {
             self.rows[i].1 *= factor;
         }
     }
 
     pub fn get(&self, id: &DocId) -> Option<&f64> {
-        self.slot(id).map(|i| &self.rows[i].1)
+        self.slots.get(id).map(|i| &self.rows[i].1)
     }
 
-    fn slot(&self, id: &DocId) -> Option<usize> {
+    pub(crate) fn into_parts(self) -> (Vec<(DocId, f64)>, Slots) {
+        (self.rows, self.slots)
+    }
+}
+
+impl Slots {
+    pub(crate) fn get(&self, id: &DocId) -> Option<usize> {
         let slot = self
             .dense
             .get(id.as_u32() as usize)
