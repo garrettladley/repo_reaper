@@ -16,6 +16,7 @@ members = [
     "crates/regex-search",
     "crates/tokenizer",
     "crates/types",
+    "crates/workload",
 ]
 exclude = ["fuzz"]
 resolver = "3"

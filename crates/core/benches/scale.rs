@@ -1,0 +1,83 @@
+use std::{env, hint::black_box, time::Duration};
+
+use criterion::{Criterion, SamplingMode, Throughput, criterion_group, criterion_main};
+use repo_reaper_core::{
+    config::Config, index::InvertedIndex, query::AnalyzedQuery, ranking::RankingAlgo,
+    regex_search::RegexSearchEngine, tokenizer::n_gram_transform,
+};
+use repo_reaper_workload::{SCALES, SEED, generate};
+use rust_stemmers::{Algorithm, Stemmer};
+
+fn scale(c: &mut Criterion) {
+    let config = Config {
+        n_grams: 1,
+        stemmer: Stemmer::create(Algorithm::English),
+        stop_words: stop_words::get(stop_words::LANGUAGE::English)
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+    };
+    let selected = env::var("RR_SCALE").unwrap_or_else(|_| "micro,small".into());
+    let seed = env::var("RR_SEED").map_or(SEED, |s| s.parse().expect("RR_SEED must be a u64"));
+    for size in selected.split(',') {
+        let (_, docs) = SCALES
+            .iter()
+            .find(|(name, _)| size == *name)
+            .expect("unknown RR_SCALE");
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("tree");
+        let fixture = generate(&root, *docs, seed).unwrap();
+        let mut build = c.benchmark_group(format!("build/{size}"));
+        build.sampling_mode(SamplingMode::Flat);
+        build.throughput(Throughput::Bytes(fixture.bytes));
+        build.bench_function("unfielded", |b| {
+            b.iter(|| {
+                InvertedIndex::new(
+                    &root,
+                    |s| n_gram_transform(black_box(s), &config),
+                    Some(&root),
+                )
+            })
+        });
+        build.bench_function("fielded", |b| {
+            b.iter(|| InvertedIndex::new_fielded(&root, black_box(&config), Some(&root)))
+        });
+        build.finish();
+
+        let index = InvertedIndex::new_fielded(&root, &config, Some(&root));
+        assert_eq!(index.num_docs(), *docs);
+        let mut rank = c.benchmark_group(format!("rank/{size}"));
+        let rare = fixture.examples[0]["query"].as_str().unwrap();
+        for (kind, text) in [
+            ("identifier", rare),
+            ("common", "order status job"),
+            ("phrase", "\"status 42\""),
+            ("absent", "qzxnonexistent"),
+        ] {
+            let query = AnalyzedQuery::new_code_search(text, &config);
+            for algo in ["bm25-proximity", "bm25f"] {
+                let ranker = algo.parse::<RankingAlgo>().unwrap();
+                rank.bench_function(format!("{algo}/{kind}"), |b| {
+                    b.iter(|| ranker.rank(black_box(&index), black_box(&query), 10))
+                });
+            }
+        }
+        rank.finish();
+
+        let engine = RegexSearchEngine::new(&root);
+        let mut regex = c.benchmark_group(format!("regex/{size}"));
+        regex.throughput(Throughput::Bytes(fixture.bytes));
+        regex.bench_function("scan", |b| {
+            b.iter(|| engine.search(black_box(r"status 42\b")).unwrap())
+        });
+        regex.finish();
+    }
+}
+
+criterion_group! {
+    name = benches;
+    config = Criterion::default().sample_size(15).warm_up_time(Duration::from_secs(1))
+        .measurement_time(Duration::from_secs(3));
+    targets = scale
+}
+criterion_main!(benches);

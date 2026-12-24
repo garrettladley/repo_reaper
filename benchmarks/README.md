@@ -67,3 +67,31 @@ Reserve `--split test` for evaluating a fixed design.
 * Each timing in a task row includes process startup, building one fresh index,
   three searches and JSON output. It excludes fixture preparation and ripgrep.
   Use separate repeated timing runs for latency and peak memory comparisons.
+
+## Timings and memory
+
+`just bench-scale` runs Criterion on micro and small by default. Set a
+comma-separated scale list to opt into larger trees. The generator streams one
+file at a time using a fixed 64-bit recurrence and sixteen source templates.
+The five sizes are 16, 128, 1,024, 4,096 and 16,384 files. Set `RR_SEED` to
+an unsigned decimal value to change the default 1592642302. Files are generated
+before timing. Build benchmarks include filesystem reads, analysis and drop.
+Rank benchmarks reuse the index and the analyzed query. A filtered run can
+still build the fixture and index once.
+
+```sh
+export RAYON_NUM_THREADS=3
+just bench-scale medium 'rank/medium/bm25-proximity/common' --noplot
+just corpus target/example medium 1592642302
+target/release/rr --evaluate --eval-data target/example/eval.json
+python3 benchmarks/measure.py --runs 7 target/release/rr -d target/example/tree 'order status job'
+```
+
+The generator's declaration labels check plumbing and scale. They are not
+evidence of real-world relevance. For paired CLI measurements, add
+`--baseline path/to/original-rr` before the candidate binary. The runner
+discards a warm-up, alternates binary order, suppresses stdout, and reports
+wall time and CPU milliseconds plus peak RSS per child in MiB via wait4 on
+macOS or Linux. The file cache is warm. Unless a cache directory is provided
+each process builds an index from scratch. Keep cache directories separate
+when comparing binaries with different snapshot schemas.

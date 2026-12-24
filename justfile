@@ -139,3 +139,13 @@ verify-mutants:
 fuzz target="plan_soundness" seconds="60":
     mkdir -p fuzz/corpus/{{target}} fuzz/seeds/{{target}}
     cargo +nightly fuzz run {{target}} fuzz/corpus/{{target}} fuzz/seeds/{{target}} -- -max_total_time={{seconds}} -dict=fuzz/regex.dict
+
+# Benchmark fielded and flat indexing, ranked lookup, and regex at selected scales
+[group("dev")]
+bench-scale scales="micro,small" *ARGS:
+    RR_SCALE="{{scales}}" cargo bench -p repo-reaper-core --bench scale -- {{ARGS}}
+
+# Generate a fresh standalone source tree and evaluation JSON
+[group("dev")]
+corpus dir scale="medium" seed="1592642302":
+    cargo run --release -p repo-reaper-workload -- "{{dir}}" "{{scale}}" "{{seed}}"

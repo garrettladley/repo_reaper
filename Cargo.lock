@@ -1009,6 +1009,7 @@ dependencies = [
  "repo-reaper-regex-search",
  "repo-reaper-tokenizer",
  "repo-reaper-types",
+ "repo-reaper-workload",
  "rust-stemmers",
  "stop-words",
  "tempfile",
@@ -1159,6 +1160,14 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "repo-reaper-workload"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
