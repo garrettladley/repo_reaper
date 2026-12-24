@@ -1009,3 +1009,28 @@ theorem reuse_analysis {Text Hints Weights Output : Type}
     exact congrArg₂ List.cons (by rw [fresh]) tail
 
 end Retrieval.Query
+
+namespace Retrieval.Query
+
+/-- Streaming bounded counts of normalized tokens. It suffices to own
+    the first copy of a key. Lookups need only agree on key equality. -/
+def record {Word : Type} [DecidableEq Word] (cap : ℕ) (counts : Word → ℕ)
+    (seen target : Word) : ℕ :=
+  if seen = target then min cap (counts target + 1) else counts target
+
+theorem stream_counts {Word : Type} [DecidableEq Word] (cap : ℕ) (words : List Word)
+    (target : Word) (start : Word → ℕ) (bounded : start target ≤ cap) :
+    words.foldl (record cap) start target = min cap (start target + words.count target) := by
+  induction words generalizing start with
+  | nil => simp [min_eq_right bounded]
+  | cons first rest ih =>
+    have next : record cap start first target ≤ cap := by
+      unfold record
+      split <;> omega
+    rw [List.foldl_cons, ih _ next, List.count_cons]
+    by_cases eq : first = target
+    · simp [eq, record]
+      omega
+    · simp [eq, record]
+
+end Retrieval.Query

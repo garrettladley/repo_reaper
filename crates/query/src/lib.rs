@@ -84,12 +84,15 @@ impl AnalyzedQuery {
     ) -> Self {
         let intent = classify_query_intent(query);
         let profile = AnalyzerProfile::code_search();
-        let frequencies = profile
-            .analyze(AnalyzerField::Content, query, config)
-            .into_iter()
-            .fold(HashMap::new(), |mut acc, token| {
-                *acc.entry(Term(token)).or_insert(0) += 1;
-                acc
+        let mut frequencies = HashMap::<Term, u32>::with_capacity((query.len() / 16).clamp(4, 256));
+        profile
+            .analyzer_for(AnalyzerField::Content)
+            .for_each_token(query, config, |word| {
+                if let Some(n) = frequencies.get_mut(word) {
+                    *n = n.saturating_add(1);
+                } else {
+                    frequencies.insert(Term(word.to_owned()), 1);
+                }
             });
 
         let mut query = Self::from_frequencies_and_phrases_with_intent(
@@ -431,6 +434,28 @@ mod tests {
                 .par_iter()
                 .map(|word| word.to_string())
                 .collect::<HashSet<String>>(),
+        }
+    }
+
+    quickcheck::quickcheck! {
+        fn borrowed_terms_match_the_materialized_token_stream(chunk:String, extra:String, repeats:u8) -> bool {
+            let text = format!("{chunk} ").repeat(usize::from(repeats%16)) + &extra;
+            let config = Config {
+                stemmer: Stemmer::create(Algorithm::English),
+                stop_words: HashSet::new(),
+                n_grams:1,
+            };
+            let tokens=repo_reaper_tokenizer::AnalyzerProfile::code_search()
+                .analyze(repo_reaper_types::AnalyzerField::Content,&text,&config);
+            let mut expected=std::collections::BTreeMap::<Term,u32>::new();
+            for token in tokens {
+                *expected.entry(Term(token)).or_default()+=1;
+            }
+            let query=AnalyzedQuery::new_code_search(&text,&config);
+            query.len()==expected.len() &&
+                query.terms().all(|(term,row)| expected.get(term)==Some(&row.frequency)
+                    && row.weight==f64::from(row.frequency)
+                    && row.provenance==super::QueryTermProvenance::Original)
         }
     }
 
