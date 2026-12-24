@@ -44,3 +44,44 @@ theorem parallel_eq [LinearOrder Key] (serial : List Key) (chunks : List (List K
   simp only [show ∀ k, (bounded k).getD (encode k) = encode k from congrFun same]
 
 end Retrieval.Snapshot
+
+namespace Retrieval.Dictionary
+
+structure Page (Key : Type) where
+  last : Key
+  keys : List Key
+
+variable {Key : Type} [LinearOrder Key]
+
+/-- The boundary found by partitioning the upper bounds at `(< query)`. -/
+def candidate (query : Key) : List (Page Key) → List Key
+  | [] => []
+  | p :: rest => if p.last < query then candidate query rest else p.keys
+
+/-- Checking membership on the candidate page is exact, including gaps,
+    an empty directory and any size of the final page. -/
+theorem lookup (pages : List (Page Key)) (q : Key)
+    (upper : ∀ p ∈ pages, ∀ k ∈ p.keys, k ≤ p.last)
+    (ordered : pages.Pairwise (fun a b => ∀ k ∈ b.keys, a.last < k)) :
+    q ∈ candidate q pages ↔ q ∈ pages.flatMap Page.keys := by
+  induction pages with
+  | nil => simp [candidate]
+  | cons p rest ih =>
+    rw [List.pairwise_cons] at ordered
+    have restUpper : ∀ b ∈ rest, ∀ k ∈ b.keys, k ≤ b.last :=
+      fun b member => upper b (List.mem_cons_of_mem p member)
+    rw [candidate, List.flatMap_cons, List.mem_append]
+    split
+    next before =>
+      have absent : q ∉ p.keys :=
+        fun h => (not_le.mpr before) (upper p (by simp) q h)
+      simp only [absent, false_or]
+      exact ih restUpper ordered.2
+    next atOrAfter =>
+      have absent : q ∉ rest.flatMap Page.keys := by
+        intro h
+        obtain ⟨b, member, found⟩ := List.mem_flatMap.mp h
+        exact atOrAfter (ordered.1 b member q found)
+      simp [absent]
+
+end Retrieval.Dictionary

@@ -168,7 +168,10 @@ is streamed. Temporary files are renamed over a single checksummed snapshot. Con
 edits can still race a scan, so consistent measurements require a stable tree.
 
 One-shot and batch searches read only the requested term blocks when the
-ranker supports it. Small edits also apply in memory, up to 256 changed
+ranker supports it. A sorted directory locates dictionary pages of at most
+128 terms. Readers check each requested page and posting list on first use.
+Damage in an unrelated page can go undetected until it is needed.
+Small edits also apply in memory, up to 256 changed
 or removed files and 512 KiB of changed text. For smaller repositories
 the scanner caps new or modified files at one eighth of the previous file
 count, with a minimum of eight. Small edits leave the base snapshot

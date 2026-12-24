@@ -150,6 +150,8 @@ pub(crate) fn write(
     let mut file = BufWriter::with_capacity(64 * 1024, temporary.as_file_mut());
     file.write_all(MAGIC)?;
     let blocks = write_blocks(&mut file, index.postings_iter().collect())?;
+    let pages = super::dictionary::write(&mut file, &blocks)?;
+    drop(blocks);
     let mut documents = Vec::with_capacity(index.num_docs());
     for doc in index.documents() {
         let hash = *fingerprints.get(&doc.path).ok_or(CacheError::Invalid)?;
@@ -161,7 +163,7 @@ pub(crate) fn write(
         &Catalog {
             key,
             documents,
-            blocks,
+            pages,
         },
     )?;
     file.flush()?;

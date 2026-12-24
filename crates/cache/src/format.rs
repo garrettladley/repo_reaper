@@ -1,7 +1,8 @@
-//! A snapshot contains term blocks, a catalog, then the catalog length and checksum.
+//! A snapshot contains term blocks, dictionary pages, a catalog, then the catalog length and checksum.
 //! A reader keeps one open file handle across lookup and decoding. Writers replace
 //! the file as a unit, so a concurrent reader can finish on its original version.
 
+mod dictionary;
 mod writer;
 
 use std::{
@@ -11,6 +12,7 @@ use std::{
     path::Path,
 };
 
+use dictionary::{Dictionary, Page};
 use repo_reaper_documents::{DocumentMetadata, DocumentRegistry};
 use repo_reaper_index::{IndexMode, InvertedIndex, OwnedPostingList, PostingOverlay};
 use repo_reaper_tokenizer::Config;
@@ -21,7 +23,7 @@ pub(super) use writer::write;
 use super::{CacheError, Delta, Fingerprints, Key};
 
 const NAME: &str = "ranked.rr";
-const MAGIC: &[u8; 8] = b"RRIDX007";
+const MAGIC: &[u8; 8] = b"RRIDX008";
 const FOOTER: u64 = 8 + 32;
 type Result<T> = std::result::Result<T, CacheError>;
 
@@ -36,12 +38,12 @@ struct Block<T> {
 struct Catalog<D, T> {
     key: Key,
     documents: Vec<(D, [u8; 32])>,
-    blocks: Vec<Block<T>>,
+    pages: Vec<Page<T>>,
 }
 
 pub(super) struct Snapshot {
     reader: BufReader<File>,
-    blocks: Vec<Block<Term>>,
+    dictionary: Dictionary,
     documents: DocumentRegistry,
     pub fingerprints: Fingerprints,
 }
@@ -103,18 +105,7 @@ impl Snapshot {
         if catalog.key != *expected {
             return Err(CacheError::Incompatible);
         }
-        let mut end = MAGIC.len() as u64;
-        let mut previous = None;
-        for block in &catalog.blocks {
-            if block.end <= end || previous.is_some_and(|term| term >= &block.term) {
-                return Err(CacheError::Invalid);
-            }
-            end = block.end;
-            previous = Some(&block.term);
-        }
-        if end != start {
-            return Err(CacheError::Invalid);
-        }
+        let dictionary = Dictionary::new(catalog.pages, start)?;
         let mut fingerprints = Fingerprints::with_capacity(catalog.documents.len());
         let documents =
             DocumentRegistry::from_records(catalog.documents.into_iter().map(|(doc, hash)| {
@@ -124,7 +115,7 @@ impl Snapshot {
             .ok_or(CacheError::Invalid)?;
         Ok(Self {
             reader: BufReader::new(file),
-            blocks: catalog.blocks,
+            dictionary,
             documents,
             fingerprints,
         })
@@ -148,7 +139,7 @@ impl Snapshot {
         );
         let mut projection = Projection {
             reader: self.reader,
-            blocks: self.blocks,
+            dictionary: self.dictionary,
             buffer: Vec::new(),
             overlay,
         };
@@ -156,19 +147,24 @@ impl Snapshot {
         Ok((index, projection))
     }
 
-    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.cache.read", skip_all, fields(available = self.blocks.len())))]
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.cache.read", skip_all, fields(pages = self.dictionary.page_count())))]
     pub fn read(mut self) -> Result<InvertedIndex> {
-        let mut index =
-            InvertedIndex::from_parts(HashMap::with_capacity(self.blocks.len()), self.documents);
+        let mut index = InvertedIndex::from_parts(
+            HashMap::with_capacity(self.dictionary.capacity()),
+            self.documents,
+        );
         let mut buffer = Vec::new();
         let mut start = MAGIC.len() as u64;
-        self.reader.seek(SeekFrom::Start(start))?;
-        for block in self.blocks {
-            let list = read_list(&mut self.reader, &mut buffer, &block, start)?;
-            if !index.load_term(block.term, list) {
-                return Err(CacheError::Invalid);
+        for n in 0..self.dictionary.page_count() {
+            let blocks = self.dictionary.read(n, &mut self.reader, &mut buffer)?;
+            self.reader.seek(SeekFrom::Start(start))?;
+            for block in blocks {
+                let list = read_list(&mut self.reader, &mut buffer, &block, start)?;
+                if !index.load_term(block.term, list) {
+                    return Err(CacheError::Invalid);
+                }
+                start = block.end;
             }
-            start = block.end;
         }
         Ok(index)
     }
@@ -193,7 +189,7 @@ fn read_list(
 
 pub(super) struct Projection {
     reader: BufReader<File>,
-    blocks: Vec<Block<Term>>,
+    dictionary: Dictionary,
     buffer: Vec<u8>,
     overlay: PostingOverlay,
 }
@@ -214,19 +210,12 @@ impl Projection {
             if index.get_postings(term).is_some() {
                 continue;
             }
-            let base = if let Ok(i) = self.blocks.binary_search_by(|b| b.term.cmp(term)) {
-                let start = if i == 0 {
-                    MAGIC.len() as u64
-                } else {
-                    self.blocks[i - 1].end
-                };
+            let base = if let Some((start, block)) =
+                self.dictionary
+                    .lookup(term, &mut self.reader, &mut self.buffer)?
+            {
                 self.reader.seek(SeekFrom::Start(start))?;
-                Some(read_list(
-                    &mut self.reader,
-                    &mut self.buffer,
-                    &self.blocks[i],
-                    start,
-                )?)
+                Some(read_list(&mut self.reader, &mut self.buffer, block, start)?)
             } else {
                 None
             };
