@@ -564,9 +564,9 @@ pub(crate) fn candidates<'a>(
             a.for_each_common(b, |id, left, right| {
                 let hits = crate::proximity::count_pair::<PHRASE_LIMIT>(left, right);
                 if hits > 0
-                    && let Some(slot) = slots.get(&id)
+                    && let Some(row) = slots.get_mut(id, &mut rows)
                 {
-                    rows[slot].score += plan.phrase_bonus(hits as f64 * config.phrase_boost);
+                    row.score += plan.phrase_bonus(hits as f64 * config.phrase_boost);
                 }
             });
             return crate::selection::finish(rows, top_n);
@@ -578,8 +578,8 @@ pub(crate) fn candidates<'a>(
             && pivot.len() < count
         {
             for (id, _) in pivot.iter() {
-                if let Some(slot) = slots.get(&id) {
-                    rows[slot].score += bonus(id);
+                if let Some(row) = slots.get_mut(id, &mut rows) {
+                    row.score += bonus(id);
                 }
             }
         } else {

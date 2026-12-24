@@ -131,3 +131,33 @@ theorem single_list {Row Key : Type} (key : Row → Key)
     · simpa using unique
 
 end Retrieval.TopK
+
+namespace Retrieval.ScoreSlots
+
+/-- A table with a word-sized key has at most `max` entries if any key
+    is absent. Therefore appending that key still fits a word-sized row
+    index and the unused-slot marker is out of bounds when read. -/
+theorem vacant {max : ℕ} (ids : List (Fin (max + 1))) (id : Fin (max + 1))
+    (unique : ids.Nodup) (missing : id ∉ ids) :
+    ids.length ≤ max ∧ ids[max]? = none := by
+  have distinct : (id :: ids).Nodup := List.nodup_cons.mpr ⟨missing, unique⟩
+  have le := Finset.card_le_univ (id :: ids).toFinset
+  rw [List.toFinset_card_of_nodup distinct, Fintype.card_fin, List.length_cons] at le
+  have bound : ids.length ≤ max := by omega
+  exact ⟨bound, List.getElem?_eq_none bound⟩
+
+/-- Once the final possible ID has been inserted, even the last row
+    remains addressable. A checked access distinguishes presence from
+    absence without subtracting a key from the usable ID space. -/
+theorem lookup {max : ℕ} (ids : List (Fin (max + 1))) (id : Fin (max + 1))
+    (unique : ids.Nodup) (slot : ℕ)
+    (empty : id ∉ ids → slot = max)
+    (present : id ∈ ids → ids[slot]? = some id) :
+    ids[slot]? = if id ∈ ids then some id else none := by
+  split
+  · exact present ‹_›
+  · rename_i missing
+    rw [empty missing]
+    exact (vacant ids id unique missing).2
+
+end Retrieval.ScoreSlots
