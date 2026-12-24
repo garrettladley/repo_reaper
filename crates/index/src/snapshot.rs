@@ -260,12 +260,16 @@ pub fn bm25_score() {
         let index = InvertedIndex::new_fielded(source.path(), &config, Some(source.path()));
         let doc_id = index.doc_id(Path::new("a.rs")).unwrap();
         let original = index.document(doc_id).unwrap();
+        let (field, text) = if crate::HAS_SYNTAX_PARSER {
+            (DocumentField::Symbol, "bm25_score")
+        } else {
+            (DocumentField::StringLiteral, "BM25 score")
+        };
         assert!(
             original
                 .features
                 .iter()
-                .any(|feature| feature.field == DocumentField::Symbol
-                    && feature.text == "bm25_score")
+                .any(|feature| feature.field == field && feature.text == text)
         );
 
         write_snapshot(&index, index_dir.path(), source.path(), &config).unwrap();
