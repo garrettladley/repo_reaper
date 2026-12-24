@@ -241,6 +241,31 @@ fn scale(c: &mut Criterion) {
         });
     }
     lexical.finish();
+    let mut hints = c.benchmark_group("hints");
+    for (label, text) in [
+        (
+            "declarations",
+            "pub fn fetchOrder2(customer_id: OrderID) { process_job(customer_id); }\n".repeat(512),
+        ),
+        (
+            "mixed",
+            "  def 取得_注文(識別子):\n    return fetch(識別子, \"注文\")  # 顧客\n".repeat(512),
+        ),
+        (
+            "dense",
+            "x='a';y=\"t\";/* b */v=`界`; // note\n".repeat(1024),
+        ),
+        (
+            "single-line",
+            "field + (customer_id * item_count);".repeat(8192),
+        ),
+    ] {
+        hints.throughput(Throughput::Bytes(text.len() as u64));
+        hints.bench_function(label, |b| {
+            b.iter(|| repo_reaper_code_intelligence::Hints::scan(black_box(&text)))
+        });
+    }
+    hints.finish();
     let mut filters = c.benchmark_group("regex-filter");
     for (label, text) in [
         (

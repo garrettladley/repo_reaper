@@ -15,6 +15,8 @@ mod context;
 pub use context::context_share;
 mod coverage;
 pub use coverage::{best_prefix, coverage_event, display_start, new_coverage_start};
+mod delimiters;
+pub use delimiters::{keyword_end, next_delimiter};
 mod hits;
 pub use hits::{HitWidth, hit_width, pop_hit, prepend_hit};
 mod lines;

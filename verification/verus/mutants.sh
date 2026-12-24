@@ -158,6 +158,10 @@ mutant accept-zero-count narrow_counts 'frequency == 0' 'frequency == 1' packed
 mutant swapped-counts narrow_counts 'length as u32, frequency as u32' 'frequency as u32, length as u32' packed
 mutant narrow-region-gap next_region 'Some(used + REGION_GAP as usize)' 'Some(used + REGION_GAP as usize - 1)' packed
 mutant escape-consumes-one closing_quote 'i += 2;' 'i += 1;' quote
+mutant skip-next-byte next_delimiter 'i += 8;' 'i += 9;' delimiters
+mutant drop-low-hit detect 'hits != 0' 'hits > 0x80' delimiters
+mutant keep-assignment keyword_end "b'=' => return None" "b'=' => return Some(i)" delimiters
+mutant discard-last-lane possible 'let word = u64::from_le_bytes(block);' 'block[7] = block[6]; let word = u64::from_le_bytes(block);' delimiters
 mutant offset-without-anchor adjacent_lines '(None, Some(_)) => false' '(None, Some(_)) => true' lines
 mutant join-skipped-lines adjacent_lines 'next - first != lines' 'next - first < lines' lines
 mutant split-touching-pieces covered_bytes 'next - first > length' 'next - first >= length' lines

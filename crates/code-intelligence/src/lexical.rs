@@ -1,7 +1,7 @@
 //! Lightweight, language-independent ranking hints. Only the content
 //! analyzer determines which source tokens can be retrieved.
 
-use repo_reaper_search_kernel::closing_quote;
+use repo_reaper_search_kernel::{closing_quote, keyword_end, next_delimiter};
 use repo_reaper_types::DocumentField;
 
 #[derive(Default)]
@@ -28,10 +28,15 @@ impl<'a> Hints<'a> {
             if line.is_empty() {
                 continue;
             }
-            if continued.is_none() {
+            let start = if continued.is_none() {
                 hints.declaration(line);
+                next_delimiter(line.as_bytes(), 0)
+            } else {
+                0
+            };
+            if start < line.len() {
+                hints.scan_line(line, start, &mut continued);
             }
-            hints.scan_line(line, &mut continued);
         }
         hints
     }
@@ -48,8 +53,9 @@ impl<'a> Hints<'a> {
 
     fn declaration(&mut self, line: &'a str) {
         let mut tail = line;
-        while let Some((word, rest)) = tail.split_once([' ', '\t']) {
-            tail = rest.trim_ascii_start();
+        while let Some(end) = keyword_end(tail.as_bytes()) {
+            let word = &tail[..end];
+            tail = tail[end + 1..].trim_ascii_start();
             match word {
                 "use" | "import" | "from" | "#include" | "require" => {
                     self.imports.push(line);
@@ -77,9 +83,8 @@ impl<'a> Hints<'a> {
         }
     }
 
-    fn scan_line(&mut self, line: &'a str, continued: &mut Option<Continued>) {
+    fn scan_line(&mut self, line: &'a str, mut cursor: usize, continued: &mut Option<Continued>) {
         let bytes = line.as_bytes();
-        let mut cursor = 0;
         while cursor < bytes.len() {
             match *continued {
                 Some(Continued::Comment) => {
@@ -231,5 +236,21 @@ mod tests {
         let hints = Hints::scan("\"unterminated\\\nfn next() {}\n/* dangling");
         assert_eq!(hints.fragments(Symbol), ["next"]);
         assert_eq!(hints.fragments(Comment), [" dangling"]);
+    }
+
+    #[test]
+    fn a_skipped_prefix_still_supplies_context_at_every_alignment() {
+        for offset in 0..16 {
+            let pad = "x".repeat(16 + offset);
+            let text = format!(
+                "α{pad}'s field // note\n{pad}--\n{pad} -- sql\n\
+                 {pad}&val = \"響\"\n{pad}/* start\n{pad}*/fn hidden() {{}}\n\
+                 pub\tfn\tvisible() {{}}\nfn=not_a_symbol name"
+            );
+            let hints = Hints::scan(&text);
+            assert_eq!(hints.fragments(Symbol), ["visible"]);
+            assert_eq!(hints.fragments(Comment), [" note", " sql", " start", &pad]);
+            assert_eq!(hints.fragments(StringLiteral), ["響"]);
+        }
     }
 }

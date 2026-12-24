@@ -7,6 +7,24 @@ namespace Retrieval.Source
 
 abbrev Bytes := List UInt8
 
+/-- Advancing past a block without an opener preserves the absolute
+    position of the first candidate. This includes the one-past-end
+    sentinel and a candidate that needs the preceding byte for context. -/
+theorem skip_ordinary (opens : UInt8 → Bool) (block rest : Bytes)
+    (ordinary : ∀ b ∈ block, opens b = false) :
+    (block ++ rest).findIdx opens = block.length + rest.findIdx opens ∧
+      (block ++ rest).drop ((block ++ rest).findIdx opens) =
+        rest.drop (rest.findIdx opens) := by
+  have same : (block ++ rest).findIdx opens = block.length + rest.findIdx opens := by
+    induction block with
+    | nil => simp
+    | cons b bs ih =>
+      have tail := ih (fun c h => ordinary c (by simp [h]))
+      simp [List.findIdx_cons, ordinary b (by simp), tail, Nat.add_right_comm]
+  refine ⟨same, ?_⟩
+  rw [same, ← List.drop_drop]
+  simp
+
 def extend (prior : Option Bytes) (block : Bytes) : Option Bytes :=
   if 0 ∈ block then none else prior.map (· ++ block)
 
