@@ -41,8 +41,8 @@ fn check(input: &[u8]) {
         total += length as u128;
         frequency += count as u128;
     }
-    assert!(total <= row.length as u128);
-    assert_eq!(frequency, row.term_freq as u128);
+    assert!(total <= row.length() as u128);
+    assert_eq!(frequency, row.term_freq() as u128);
 }
 
 fuzz_target!(|input: &[u8]| {

@@ -117,7 +117,7 @@ impl BM25F {
         I: RankedIndexReader,
     {
         if !term_doc.is_fielded() {
-            return term_doc.term_freq as f64;
+            return term_doc.term_freq() as f64;
         }
 
         term_doc
@@ -269,6 +269,6 @@ mod tests {
         }
         .weighted_term_frequency(&index, term_doc, QueryIntent::Identifier);
 
-        assert!(weighted_tf > term_doc.term_freq as f64);
+        assert!(weighted_tf > term_doc.term_freq() as f64);
     }
 }

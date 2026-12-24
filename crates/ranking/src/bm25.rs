@@ -39,8 +39,8 @@ impl Scorer for BM25 {
         let idf = idf(num_docs, documents.len());
 
         documents.iter().for_each(|(doc_id, term_doc)| {
-            let tf = term_doc.term_freq as f64;
-            let doc_length = term_doc.length as f64;
+            let tf = term_doc.term_freq() as f64;
+            let doc_length = term_doc.length() as f64;
             let score = self.score_term(query_term.weight, idf, tf, doc_length, avgdl);
 
             scores.add(doc_id, score);

@@ -137,6 +137,8 @@ mutant repeated-credit new_coverage_start 'if previous > left' 'if previous < le
 mutant zero-gap-rejected push 'position < self.last' 'position <= self.last'
 mutant wrong-position-gap push 'position - self.last' 'position - self.first'
 mutant pack-field-overlap inline_field 'last * 16 + field' 'last * 15 + field' packed
+mutant accept-zero-count narrow_counts 'frequency == 0' 'frequency == 1' packed
+mutant swapped-counts narrow_counts 'length as u32, frequency as u32' 'frequency as u32, length as u32' packed
 mutant narrow-region-gap next_region 'Some(used + REGION_GAP as usize)' 'Some(used + REGION_GAP as usize - 1)' packed
 mutant escape-consumes-one closing_quote 'i += 2;' 'i += 1;' quote
 mutant offset-without-anchor adjacent_lines '(None, Some(_)) => false' '(None, Some(_)) => true' lines

@@ -89,7 +89,7 @@ where
             }
 
             let accumulator = candidates.entry(term.clone()).or_default();
-            accumulator.weight += field_weight * term_doc.term_freq as f64;
+            accumulator.weight += field_weight * term_doc.term_freq() as f64;
             accumulator.source_documents.insert(*doc_id);
             for field in DocumentField::ALL {
                 if term_doc.field_term_freq(field) > 0 && high_signal_field(field) > 0.0 {

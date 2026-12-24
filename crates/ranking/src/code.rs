@@ -278,28 +278,32 @@ fn field_weight(field: DocumentField) -> f64 {
     }
 }
 
-fn saturation(tf: usize, length: usize, average: f64) -> f64 {
-    let frequency = tf as f64;
-    2.6 * frequency / (frequency + 1.6 * (0.82 + 0.18 * length as f64 / average))
+fn length_norm(length: usize, average: f64) -> f64 {
+    1.6 * (0.82 + 0.18 * length as f64 / average)
 }
 
-fn field_impact(field: DocumentField, tf: usize, length: usize, average: f64) -> f64 {
+fn saturation(tf: usize, norm: f64) -> f64 {
+    let frequency = tf as f64;
+    2.6 * frequency / (frequency + norm)
+}
+
+fn field_impact(field: DocumentField, tf: usize, norm: f64) -> f64 {
     let value = match field {
         DocumentField::FileName | DocumentField::RelativePath | DocumentField::Extension => 1.0,
-        _ => saturation(tf, length, average),
+        _ => saturation(tf, norm),
     };
     field_weight(field) * value
 }
 
 // Inline in the posting loop so the compiler can reuse scoring constants.
 #[inline(always)]
-fn impact(posting: &TermDocument, average: f64) -> f64 {
+fn impact(posting: &TermDocument, norm: f64) -> f64 {
     if !posting.is_fielded() {
-        return saturation(posting.term_freq, posting.length, average);
+        return saturation(posting.term_freq(), norm);
     }
     posting
         .matched_fields()
-        .map(|(field, tf, _)| field_impact(field, tf, posting.length, average))
+        .map(|(field, tf, _)| field_impact(field, tf, norm))
         .sum()
 }
 
@@ -328,7 +332,7 @@ pub(crate) fn candidates<'a>(
         };
         let weight = evidence.weight * evidence.idf;
         for (id, posting) in postings.iter() {
-            let total = impact(posting, plan.average);
+            let total = impact(posting, length_norm(posting.length(), plan.average));
             scores.add(id, weight * evidence_scale(total, plan.broad) * total);
             if evidence.heading
                 && posting.in_file_name()
@@ -396,7 +400,8 @@ pub(crate) fn explain(
         .filter_map(|ev| {
             let list = index.postings(ev.term)?;
             let posting = list.get(id)?;
-            let total = impact(posting, plan.average);
+            let norm = length_norm(posting.length(), plan.average);
+            let total = impact(posting, norm);
             let scale = ev.weight * ev.idf * context * evidence_scale(total, plan.broad);
             let matched_fields = posting
                 .matched_fields()
@@ -405,14 +410,14 @@ pub(crate) fn explain(
                     term_frequency: tf,
                     field_length: length,
                     field_weight: field_weight(field),
-                    contribution: scale * field_impact(field, tf, posting.length, plan.average),
+                    contribution: scale * field_impact(field, tf, norm),
                 })
                 .collect();
             Some(TermExplanation {
                 term: ev.term.0.clone(),
                 provenance: ev.provenance.as_str().to_owned(),
                 query_weight: ev.weight,
-                term_frequency: posting.term_freq,
+                term_frequency: posting.term_freq(),
                 document_frequency: ev.df,
                 idf: ev.idf,
                 matched_fields,
@@ -453,11 +458,18 @@ mod tests {
         }
 
         fn score_is_monotone_and_bounded(a: u16, b: u16, len: u32, avg: u32) -> bool {
-            let score = |freq| saturation(freq, len as usize, f64::from(avg.max(1)));
+            let score = |freq| saturation(freq, length_norm(len as usize, f64::from(avg.max(1))));
             let low = score(usize::from(a.min(b)));
             let high = score(usize::from(a.max(b)));
             low >= 0.0 && low <= high && high <= 2.6 + f64::EPSILON
                 && evidence_scale(low, true)*low <= evidence_scale(high, true)*high + 1e-12
+        }
+
+        fn hoisted_norm_preserves_score_bits(tf: usize, len: usize, avg: u32) -> bool {
+            let average = f64::from(avg.max(1)) / 3.0;
+            let freq = tf as f64;
+            let expected = 2.6 * freq / (freq + 1.6 * (0.82 + 0.18 * len as f64 / average));
+            saturation(tf, length_norm(len, average)).to_bits() == expected.to_bits()
         }
     }
 

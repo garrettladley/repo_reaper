@@ -29,8 +29,8 @@ mod ordered;
 mod packed;
 mod quote;
 pub use packed::{
-    REGION_GAP, extend_header, field_words, header_parts, inline_field, next_region, short_header,
-    valid_positions,
+    REGION_GAP, extend_header, field_words, header_parts, inline_field, narrow_counts, next_region,
+    short_header, valid_positions,
 };
 pub use quote::closing_quote;
 mod segment;

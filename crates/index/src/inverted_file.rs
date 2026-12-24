@@ -72,7 +72,7 @@ impl InvertedFileLayout {
                 .into_iter()
                 .map(|(doc_id, term_document)| DecodedPosting {
                     doc_id,
-                    term_freq: term_document.term_freq as u32,
+                    term_freq: term_document.term_freq() as u32,
                     positions: Vec::new(),
                 })
                 .collect::<Vec<_>>();
@@ -89,7 +89,10 @@ impl InvertedFileLayout {
                 offset,
                 byte_len: compressed.bytes().len() as u64,
                 document_frequency: documents.len(),
-                collection_frequency: documents.values().map(|document| document.term_freq).sum(),
+                collection_frequency: documents
+                    .values()
+                    .map(|document| document.term_freq())
+                    .sum(),
             });
         }
 
@@ -207,7 +210,7 @@ pub fn materialize_compressed_postings(
                 .into_iter()
                 .map(|(doc_id, term_document)| DecodedPosting {
                     doc_id,
-                    term_freq: term_document.term_freq as u32,
+                    term_freq: term_document.term_freq() as u32,
                     positions: Vec::new(),
                 })
                 .collect::<Vec<_>>();

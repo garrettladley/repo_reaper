@@ -386,7 +386,7 @@ where
             .iter()
             .map(|(term, documents)| TermFrequencySummary {
                 term: term.0.clone(),
-                collection_frequency: documents.values().map(|doc| doc.term_freq).sum(),
+                collection_frequency: documents.values().map(|doc| doc.term_freq()).sum(),
                 document_frequency: documents.len(),
             })
             .collect();
@@ -424,7 +424,7 @@ where
 
     pub fn collection_frequency(&self, term: &Term) -> usize {
         self.postings.get(term).map_or(0, |documents| {
-            documents.values().map(|doc| doc.term_freq).sum()
+            documents.values().map(|doc| doc.term_freq()).sum()
         })
     }
 
@@ -619,7 +619,7 @@ where
             let term_idf = idf(num_docs, doc_map.len());
 
             for (doc_id, term_doc) in doc_map {
-                let tf = term_doc.term_freq as f64;
+                let tf = term_doc.term_freq() as f64;
                 let weight = tf * term_idf;
                 let sum = match dense.get_mut(doc_id.as_u32() as usize) {
                     Some(slot) => slot.get_or_insert(0.0),
@@ -691,8 +691,8 @@ mod tests {
             .next()
             .unwrap();
 
-        assert_eq!(get_term_doc(&result, "rust", doc_id).term_freq, 3);
-        assert_eq!(get_term_doc(&result, "system", doc_id).term_freq, 1);
+        assert_eq!(get_term_doc(&result, "rust", doc_id).term_freq(), 3);
+        assert_eq!(get_term_doc(&result, "system", doc_id).term_freq(), 1);
     }
 
     #[test]
@@ -708,7 +708,7 @@ mod tests {
             .next()
             .unwrap();
 
-        assert_eq!(get_term_doc(&result, "rust", doc_id).length, 4);
+        assert_eq!(get_term_doc(&result, "rust", doc_id).length(), 4);
     }
 
     #[test]
@@ -727,7 +727,7 @@ mod tests {
         let lengths: Vec<usize> = result
             .values()
             .filter_map(|docs| docs.get(&doc_id))
-            .map(|td| td.length)
+            .map(|td| td.length())
             .collect();
 
         assert!(lengths.iter().all(|&l| l == 5));
@@ -1216,8 +1216,8 @@ impl Scorer for BM25 {
 
         let shared_docs = index.get_postings(&Term("shared".to_string())).unwrap();
         let shared = shared_docs.get(&updated_doc_id).unwrap();
-        assert_eq!(shared.length, 3);
-        assert_eq!(shared.term_freq, 2);
+        assert_eq!(shared.length(), 3);
+        assert_eq!(shared.term_freq(), 2);
         assert_eq!(index.num_docs(), 1);
         assert_eq!(index.avg_doc_length(), 3.0);
     }

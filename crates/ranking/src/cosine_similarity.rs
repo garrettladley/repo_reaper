@@ -70,7 +70,7 @@ impl Scorer for PreparedCosine {
         documents.iter().for_each(|(doc_id, term_doc)| {
             if let Some(norm) = index.document_norm(doc_id)
                 && let Some(score) =
-                    self.contribution(query_term.weight, term_doc.term_freq, term_idf, norm)
+                    self.contribution(query_term.weight, term_doc.term_freq(), term_idf, norm)
             {
                 scores.add(doc_id, score);
             }

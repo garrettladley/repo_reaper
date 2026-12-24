@@ -305,7 +305,7 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert_eq!(doc_ids, vec![DocId::from_u32(2), DocId::from_u32(9)]);
-        assert_eq!(postings.get(&DocId::from_u32(2)).unwrap().term_freq, 2);
+        assert_eq!(postings.get(&DocId::from_u32(2)).unwrap().term_freq(), 2);
     }
 
     #[test]

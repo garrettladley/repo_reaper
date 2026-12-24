@@ -3,6 +3,22 @@
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
+/// Common posting counts fit in two words. Zero frequency is reserved
+/// for the out-of-line representation, including empty synthetic rows.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures
+        out.is_some() <==> (length <= u32::MAX && 0 < frequency <= u32::MAX),
+        out matches Some(pair) ==> (pair.0 == length && pair.1 == frequency && pair.1 > 0),
+))]
+pub fn narrow_counts(length: usize, frequency: usize) -> Option<(u32, u32)> {
+    if length > u32::MAX as usize || frequency > u32::MAX as usize || frequency == 0 {
+        None
+    } else {
+        Some((length as u32, frequency as u32))
+    }
+}
+
 /// Leave unindexed positions between disconnected source regions. A
 /// proximity window up to this width cannot span an omitted interval.
 pub const REGION_GAP: u32 = 8;
@@ -169,6 +185,10 @@ mod tests {
     }
 
     quickcheck::quickcheck! {
+        fn counts_match_checked_conversions(n: usize, f: usize) -> bool {
+            narrow_counts(n,f) == u32::try_from(n).ok()
+                .zip(u32::try_from(f).ok().filter(|v|*v!=0))
+        }
         fn checked_positions_match_wide_arithmetic(first: u32, gaps: Vec<u32>, last: u32) -> bool {
             let end = gaps.iter().fold(u128::from(first), |n,&g| n + u128::from(g));
             valid_positions(first,&gaps,last) == (!gaps.contains(&0) && end <= u128::from(last))

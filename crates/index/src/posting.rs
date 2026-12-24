@@ -3,18 +3,42 @@
 //! [key, first, gaps...] or [field, last, gap count, first, gaps...].
 //! A short key stores the field, occurrence count and last possible position.
 
+use std::num::NonZeroU32;
+
 use repo_reaper_search_kernel::{
-    HitWidth, PositionSlice, extend_header, header_parts, hit_width, pop_hit, prepend_hit,
-    short_header, valid_positions,
+    HitWidth, PositionSlice, extend_header, header_parts, hit_width, narrow_counts, pop_hit,
+    prepend_hit, short_header, valid_positions,
 };
 use repo_reaper_types::DocumentField;
 use serde::{Deserialize, Serialize, de::Error};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct TermDocument {
-    pub length: usize,
-    pub term_freq: usize,
-    fields: FieldRows,
+/// A posting preserves the full machine-word counts on disk and through
+/// its accessors. Positive counts normally fit alongside the field data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TermDocument(Storage);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Storage {
+    Compact {
+        length: u32,
+        term_freq: NonZeroU32,
+        fields: FieldRows,
+    },
+    Wide(Box<Record<FieldRows>>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename = "TermDocument")]
+struct Record<F> {
+    length: usize,
+    term_freq: usize,
+    fields: F,
+}
+
+impl Serialize for TermDocument {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.record().serialize(serializer)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,7 +117,7 @@ impl Iterator for Summaries<'_> {
             .next()
             .map(|row| (row.field, row.positions.gaps().len() + 1, row.length))
     }
-    #[inline]
+    #[inline(always)]
     fn fold<B, F: FnMut(B, Self::Item) -> B>(self, mut total: B, mut visit: F) -> B {
         match self.0 {
             Rows::Inline {
@@ -158,28 +182,17 @@ impl FieldRows {
 
 impl<'de> Deserialize<'de> for TermDocument {
     fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        struct Encoded {
-            length: usize,
-            term_freq: usize,
-            fields: FieldRows,
-        }
-        let Encoded {
+        let Record {
             length,
             term_freq,
             fields,
-        } = Encoded::deserialize(reader)?;
+        } = Record::<FieldRows>::deserialize(reader)?;
         if let FieldRows::Inline(word) = fields
             && hit_width((word >> 60) as u32).is_none()
         {
             return Err(D::Error::custom("invalid inline field count"));
         }
-        let doc = Self {
-            length,
-            term_freq,
-            fields,
-        };
-        let mut rows = doc.fields.iter();
+        let mut rows = fields.iter();
         if !rows.is_empty() {
             let mut previous = None;
             let mut remaining = term_freq;
@@ -205,33 +218,77 @@ impl<'de> Deserialize<'de> for TermDocument {
                 return Err(D::Error::custom("inconsistent posting frequency"));
             }
         }
-        Ok(doc)
+        Ok(Self::new(length, term_freq, fields))
     }
 }
 
 impl TermDocument {
-    pub fn unfielded(length: usize, term_freq: usize) -> Self {
-        Self {
-            length,
-            term_freq,
-            fields: FieldRows::Packed(Box::default()),
+    #[inline]
+    fn new(length: usize, term_freq: usize, fields: FieldRows) -> Self {
+        if let Some((length, tf)) = narrow_counts(length, term_freq)
+            && let Some(term_freq) = NonZeroU32::new(tf)
+        {
+            Self(Storage::Compact {
+                length,
+                term_freq,
+                fields,
+            })
+        } else {
+            Self(Storage::Wide(Box::new(Record {
+                length,
+                term_freq,
+                fields,
+            })))
         }
     }
 
     #[inline]
+    fn record(&self) -> Record<&FieldRows> {
+        match &self.0 {
+            Storage::Compact {
+                length,
+                term_freq,
+                fields,
+            } => Record {
+                length: *length as usize,
+                term_freq: term_freq.get() as usize,
+                fields,
+            },
+            Storage::Wide(row) => Record {
+                length: row.length,
+                term_freq: row.term_freq,
+                fields: &row.fields,
+            },
+        }
+    }
+
+    #[inline]
+    pub fn length(&self) -> usize {
+        self.record().length
+    }
+    #[inline]
+    pub fn term_freq(&self) -> usize {
+        self.record().term_freq
+    }
+
+    pub fn unfielded(length: usize, term_freq: usize) -> Self {
+        Self::new(length, term_freq, FieldRows::Packed(Box::default()))
+    }
+
+    #[inline]
     pub fn is_fielded(&self) -> bool {
-        !matches!(&self.fields,FieldRows::Packed(data) if data.is_empty())
+        !matches!(self.record().fields,FieldRows::Packed(data) if data.is_empty())
     }
 
     #[inline]
     pub fn matched_fields(&self) -> impl Iterator<Item = (DocumentField, usize, usize)> + '_ {
-        Summaries(self.fields.iter())
+        Summaries(self.record().fields.iter())
     }
 
     /// The file name precedes every other field. Inspect its ID without decoding positions.
     #[inline]
     pub fn in_file_name(&self) -> bool {
-        match &self.fields {
+        match self.record().fields {
             FieldRows::Inline(word) => word & 15 == DocumentField::FileName as u64,
             FieldRows::Packed(data) => data
                 .first()
@@ -246,7 +303,8 @@ impl TermDocument {
 
     /// Length in a matched field. Consult document metadata for unmatched fields.
     pub fn field_length(&self, field: DocumentField) -> usize {
-        self.fields
+        self.record()
+            .fields
             .iter()
             .find(|p| p.field == field)
             .map_or(0, |p| p.length)
@@ -254,7 +312,8 @@ impl TermDocument {
 
     #[inline]
     pub fn field_positions(&self, field: DocumentField) -> Option<PositionSlice<'_>> {
-        self.fields
+        self.record()
+            .fields
             .iter()
             .find(|p| p.field == field)
             .map(|p| p.positions)
@@ -361,11 +420,7 @@ impl TermBuilder {
                             prepend_hit(width, id, last(id), pos, tail)
                         })
                 {
-                    return TermDocument {
-                        length,
-                        term_freq,
-                        fields: FieldRows::Inline(word),
-                    };
+                    return TermDocument::new(length, term_freq, FieldRows::Inline(word));
                 }
                 expand(hits, 0)
             }
@@ -390,11 +445,11 @@ impl TermBuilder {
                 at += 1 + count as usize;
             }
         }
-        TermDocument {
+        TermDocument::new(
             length,
             term_freq,
-            fields: FieldRows::Packed(words.into_boxed_slice()),
-        }
+            FieldRows::Packed(words.into_boxed_slice()),
+        )
     }
 }
 
@@ -403,10 +458,50 @@ mod tests {
     use repo_reaper_types::DocumentField;
     use serde_json::json;
 
-    use super::{FieldRows, TermBuilder, TermDocument};
+    use super::{FieldRows, Storage, TermBuilder, TermDocument};
+
+    #[test]
+    fn counts_retain_machine_width_and_the_wire_format() {
+        let edge = u32::MAX as usize;
+        for length in [0, 1, edge, edge.saturating_add(1), usize::MAX] {
+            for frequency in [0, 1, edge, edge.saturating_add(1), usize::MAX] {
+                let row = TermDocument::unfielded(length, frequency);
+                assert_eq!((row.length(), row.term_freq()), (length, frequency));
+                assert_eq!(
+                    matches!(row.0, Storage::Compact { .. }),
+                    length <= edge && (1..=edge).contains(&frequency)
+                );
+                let wire = json!({"length":length, "term_freq":frequency,"fields":{"Packed":[]}});
+                assert_eq!(serde_json::to_value(&row).unwrap(), wire);
+                assert_eq!(serde_json::from_value::<TermDocument>(wire).unwrap(), row);
+            }
+        }
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn large_document_counts_preserve_packed_positions() {
+        let mut builder = TermBuilder::default();
+        let mut lengths = [0; DocumentField::ALL.len()];
+        let length = u32::MAX as usize + 1;
+        lengths[DocumentField::Content as usize] = length;
+        builder.record(DocumentField::Content, length - 1);
+        let row = builder.finish(length, &lengths);
+        assert_eq!(row.length(), length);
+        assert_eq!(row.term_freq(), 1);
+        assert_eq!(
+            row.field_positions(DocumentField::Content).unwrap().first(),
+            u32::MAX
+        );
+        assert_eq!(
+            serde_json::from_slice::<TermDocument>(&serde_json::to_vec(&row).unwrap()).unwrap(),
+            row
+        );
+    }
 
     fn check_summary(row: &TermDocument) {
         let expected = row
+            .record()
             .fields
             .iter()
             .map(|item| (item.field, item.positions.positions().len(), item.length))
@@ -443,11 +538,11 @@ mod tests {
             }
         }
         let row = builder.finish(lengths.iter().sum(), &lengths);
-        let FieldRows::Packed(ref words) = row.fields else {
+        let FieldRows::Packed(words) = row.record().fields else {
             panic!("wide row")
         };
         // Three compact keys, three escaped headers, all original positions.
-        assert_eq!(words.len(), row.term_freq + 3 + 3 * 3);
+        assert_eq!(words.len(), row.term_freq() + 3 + 3 * 3);
         let bytes = serde_json::to_vec(&row).unwrap();
         let decoded: TermDocument = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(row, decoded);
@@ -472,7 +567,7 @@ mod tests {
             let field = DocumentField::Frontmatter;
             builder.record(field, len - 1);
             let row = builder.finish(len, &[len; DocumentField::ALL.len()]);
-            assert_eq!(matches!(row.fields, FieldRows::Inline(_)), inline);
+            assert_eq!(matches!(row.record().fields, FieldRows::Inline(_)), inline);
             assert_eq!(
                 row.field_positions(field).unwrap().positions(),
                 [(len - 1) as u32]
@@ -504,7 +599,10 @@ mod tests {
                     length * mask.count_ones() as usize,
                     &[length; DocumentField::ALL.len()],
                 );
-                assert_eq!(matches!(row.fields, FieldRows::Inline(_)), length <= limit);
+                assert_eq!(
+                    matches!(row.record().fields, FieldRows::Inline(_)),
+                    length <= limit
+                );
                 assert_eq!(row.in_file_name(), mask & 1 != 0);
                 let decoded: TermDocument =
                     serde_json::from_slice(&serde_json::to_vec(&row).unwrap()).unwrap();
@@ -623,9 +721,9 @@ mod tests {
                 }
             }
             let posting = builder.finish(length, &std::array::from_fn(|i| i + 4));
-            assert_eq!(posting.length, length);
+            assert_eq!(posting.length(), length);
             assert_eq!(posting.in_file_name(), mask & 1 != 0);
-            assert_eq!(posting.term_freq, (mask as u32).count_ones() as usize * 3);
+            assert_eq!(posting.term_freq(), (mask as u32).count_ones() as usize * 3);
             for (i, field) in DocumentField::ALL.into_iter().enumerate() {
                 if mask & (1 << i) != 0 {
                     assert_eq!(posting.field_term_freq(field), 3);

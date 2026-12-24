@@ -104,7 +104,7 @@ impl RankingAlgo {
                 let scorer = CosineSimilarity::prepare(index, query);
                 let norm = index.document_norm(doc_id).unwrap_or_default();
                 explain_scalar(index, query, doc_id, |_, weight, hit, idf| {
-                    scorer.contribution(weight, hit?.term_freq, idf, norm)
+                    scorer.contribution(weight, hit?.term_freq(), idf, norm)
                 })
             }
             Self::TFIDF => explain_scalar(index, query, doc_id, |_, weight, hit, idf| {
@@ -172,8 +172,8 @@ where
             let contribution = scorer.score_term(
                 query_term.weight,
                 term_idf,
-                term_doc.term_freq as f64,
-                term_doc.length as f64,
+                term_doc.term_freq() as f64,
+                term_doc.length() as f64,
                 avgdl,
             );
 
@@ -181,7 +181,7 @@ where
                 term: term.0.clone(),
                 provenance: query_term.provenance.as_str().to_string(),
                 query_weight: query_term.weight,
-                term_frequency: term_doc.term_freq,
+                term_frequency: term_doc.term_freq(),
                 document_frequency: documents.len(),
                 idf: term_idf,
                 matched_fields: field_contributions(term_doc, contribution),
@@ -209,7 +209,7 @@ fn explain_scalar(
                 term: term.0.clone(),
                 provenance: info.provenance.as_str().to_owned(),
                 query_weight: info.weight,
-                term_frequency: hit.map_or(0, |hit| hit.term_freq),
+                term_frequency: hit.map_or(0, |hit| hit.term_freq()),
                 document_frequency: df,
                 idf,
                 matched_fields: hit
@@ -247,7 +247,7 @@ where
                 term: term.0.clone(),
                 provenance: query_term.provenance.as_str().to_string(),
                 query_weight: query_term.weight,
-                term_frequency: term_doc.term_freq,
+                term_frequency: term_doc.term_freq(),
                 document_frequency: documents.len(),
                 idf: term_idf,
                 matched_fields: term_doc
@@ -280,10 +280,10 @@ fn field_contributions(doc: &TermDocument, contribution: f64) -> Vec<FieldContri
             term_frequency: tf,
             field_length: length,
             field_weight: 1.0,
-            contribution: if doc.term_freq == 0 {
+            contribution: if doc.term_freq() == 0 {
                 0.0
             } else {
-                contribution * tf as f64 / doc.term_freq as f64
+                contribution * tf as f64 / doc.term_freq() as f64
             },
         })
         .collect()

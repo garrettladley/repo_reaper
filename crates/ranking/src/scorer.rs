@@ -531,7 +531,7 @@ mod tests {
             self.postings.get(term).map_or(0, |postings| {
                 postings
                     .iter()
-                    .map(|(_, term_doc)| term_doc.term_freq)
+                    .map(|(_, term_doc)| term_doc.term_freq())
                     .sum()
             })
         }

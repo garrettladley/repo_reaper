@@ -13,7 +13,7 @@ impl TFIDF {
         posting: &repo_reaper_index::TermDocument,
         idf: f64,
     ) -> f64 {
-        let tf = posting.term_freq as f64 / posting.length as f64;
+        let tf = posting.term_freq() as f64 / posting.length() as f64;
         weight * tf * idf
     }
 }

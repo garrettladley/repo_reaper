@@ -227,3 +227,9 @@ ranker. Evaluation shares a projection across its known queries. Supplying
 a filter to `InvertedIndex::with_terms` produces a partial vocabulary unsuitable for
 corpus statistics, feedback, cosine norms or a persistent full index.
 An uncached batch accepts future queries and therefore keeps all terms.
+
+Rust callers can read a posting's counts with `TermDocument::length()` and
+`TermDocument::term_freq()`. These accessors replace the public fields.
+Both return `usize`. The in-memory representation stores common counts in
+32 bits and keeps wider counts out of line. The ranked snapshot format is
+unchanged.

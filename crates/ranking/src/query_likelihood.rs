@@ -72,7 +72,7 @@ impl QueryLikelihood {
                         let tf = postings
                             .as_ref()
                             .and_then(|list| list.get(metadata.id))
-                            .map_or(0.0, |posting| posting.term_freq as f64);
+                            .map_or(0.0, |posting| posting.term_freq() as f64);
                         weight * self.smooth(tf, length, *background).ln()
                     })
                     .sum();
@@ -92,7 +92,7 @@ impl QueryLikelihood {
             .and_then(|documents| {
                 documents
                     .get(doc_id)
-                    .map(|term_doc| term_doc.term_freq as f64)
+                    .map(|term_doc| term_doc.term_freq() as f64)
             })
             .unwrap_or(0.0);
         let doc_len = index
