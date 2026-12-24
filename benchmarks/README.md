@@ -275,6 +275,34 @@ Extensions are filename suffixes. They do not identify a language reliably.
 
 ## Timings and memory
 
+### Replay the same queries in memory
+
+Use the evaluation JSON from either generator. The following run times
+one complete top-ten pass over the mixed fixture per Criterion iteration.
+
+```sh
+RR_REPLAY="$PWD/target/mixture/eval.json" RAYON_NUM_THREADS=1 \
+  cargo bench --locked -p repo-reaper-core --bench replay -- '/all/'
+```
+
+Use `/plain/` for queries without parsed phrases and `/phrase/` for
+queries with them. Omitting the filter runs all three groups. The two
+slices overlap the full pass. Each benchmark name includes the number
+of indexed files and queries in the pass. Report elapsed time **per pass**
+or queries per second. One iteration visits every query in input order.
+Large fixtures need at least ten passes per group, plus warm-up.
+
+The benchmark analyzes queries and builds the default code index once
+using the union of query terms. It accepts a materialized `local_root`,
+disables Git ignores and rejects skipped files. Each timed iteration
+includes scoring, selection, result paths and dropping the results.
+Traversal, indexing, query analysis, excerpt selection and writing JSON
+are outside the timing. Use the CLI for peak RSS and end-to-end latency.
+Keep both binaries on the same fixture and record its digest from
+`mix.json` when available.
+
+### Procedural scales
+
 `just bench-scale` runs Criterion on micro and small by default. Set a
 comma-separated scale list to opt into larger trees. The generator streams one
 file at a time using a fixed 64-bit recurrence and sixteen source templates.

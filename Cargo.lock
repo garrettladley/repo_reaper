@@ -1111,6 +1111,7 @@ dependencies = [
  "repo-reaper-types",
  "repo-reaper-workload",
  "rust-stemmers",
+ "serde_json",
  "stop-words",
  "tempfile",
 ]

@@ -46,6 +46,7 @@ repo-reaper-workload = { path = "../workload", version = "0.1.0" }
 criterion = "^0.5"
 rayon.workspace = true
 rust-stemmers.workspace = true
+serde_json.workspace = true
 stop-words.workspace = true
 tempfile.workspace = true
 
@@ -55,4 +56,8 @@ harness = false
 
 [[bench]]
 name = "scale"
+harness = false
+
+[[bench]]
+name = "replay"
 harness = false
