@@ -15,6 +15,7 @@ arbitrary = { version = "^1.4", features = ["derive"] }
 libfuzzer-sys = "^0.4"
 regex = "^1.12"
 regex-syntax = "^0.8"
+repo-reaper-regex-search = { path = "../crates/regex-search" }
 repo-reaper-regex-plan = { path = "../crates/regex-plan", version = "0.1.0" }
 repo-reaper-search-kernel = { path = "../crates/search-kernel" }
 
@@ -45,6 +46,13 @@ bench = false
 [[bin]]
 name = "position_windows"
 path = "fuzz_targets/position_windows.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "indexed_matches"
+path = "fuzz_targets/indexed_matches.rs"
 test = false
 doc = false
 bench = false
