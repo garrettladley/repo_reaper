@@ -105,7 +105,28 @@ fn quote_factor(idf: f64) -> f64 {
     (idf / 3.0).clamp(0.5, 2.0)
 }
 
-#[inline]
+const MAX_ROLE: f64 = 1.15;
+const QUALIFIED_PATH: f64 = 1.8;
+
+// A path in the body multiplies the role. A path requested on its own
+// replaces it. Include the possibility that the path misses entirely.
+fn context_bound(names: &CodeHints) -> f64 {
+    let role =
+        if names.wants_tests || names.wants_config || names.wants_resources || names.wants_docs {
+            MAX_ROLE
+        } else {
+            1.0
+        };
+    if names.paths.is_empty() {
+        role
+    } else if names.has_body() {
+        role * QUALIFIED_PATH
+    } else {
+        QUALIFIED_PATH
+    }
+}
+
+#[inline(always)]
 fn context_weight(names: &CodeHints, metadata: &DocumentMetadata) -> f64 {
     let base = role_weight(names, metadata);
     if names.paths.is_empty() {
@@ -124,7 +145,7 @@ fn path_weight(names: &CodeHints, path: &std::path::Path, base: f64) -> f64 {
                 || (path.components().nth(1).is_some()
                     && std::path::Path::new(reference).ends_with(path)))
     });
-    let boost = if qualified { 1.8 } else { 1.15 };
+    let boost = if qualified { QUALIFIED_PATH } else { 1.15 };
     if names.has_body() {
         base * boost
     } else {
@@ -156,11 +177,11 @@ fn role_weight(names: &CodeHints, metadata: &DocumentMetadata) -> f64 {
         return 0.25;
     }
     if flags.test {
-        return if names.wants_tests { 1.15 } else { 0.30 };
+        return if names.wants_tests { MAX_ROLE } else { 0.30 };
     }
     match flags.role {
         DocumentRole::History => return if names.wants_docs { 1.0 } else { 0.18 },
-        DocumentRole::Documentation => return if names.wants_docs { 1.15 } else { 0.30 },
+        DocumentRole::Documentation => return if names.wants_docs { MAX_ROLE } else { 0.30 },
         DocumentRole::Example => return 0.55,
         DocumentRole::Resource => return if names.wants_resources { 1.1 } else { 0.18 },
         DocumentRole::Source => {}
@@ -430,6 +451,16 @@ fn opening_credit(enabled: bool, posting: &TermDocument) -> f64 {
     }
 }
 
+impl Plan<'_> {
+    #[inline(always)]
+    fn contribution(&self, posting: &TermDocument, weight: f64, opening: bool) -> f64 {
+        let norm = self.fields.length_norm(posting.length(), self.average);
+        let credit = opening_credit(opening, posting);
+        let total = self.fields.impact(posting, norm) + credit;
+        weight * evidence_scale(total, self.broad) * total
+    }
+}
+
 // Choose this once per request. Short queries can skip the opening
 // flag and extra addition in the innermost loop.
 fn accumulate<const OPENING: bool>(
@@ -445,10 +476,7 @@ fn accumulate<const OPENING: bool>(
         };
         let weight = evidence.weight * evidence.idf;
         for (id, posting) in postings.iter() {
-            let norm = plan.fields.length_norm(posting.length(), plan.average);
-            let credit = opening_credit(OPENING, posting);
-            let total = plan.fields.impact(posting, norm) + credit;
-            scores.add(id, weight * evidence_scale(total, plan.broad) * total);
+            scores.add(id, plan.contribution(posting, weight, OPENING));
             if evidence.heading
                 && posting.in_file_name()
                 && index
@@ -480,10 +508,33 @@ fn accumulate<const OPENING: bool>(
 pub(crate) fn candidates<'a>(
     index: &'a impl RankedIndexReader,
     query: &AnalyzedQuery,
+    top_n: Option<usize>,
 ) -> Vec<Candidate<'a>> {
     let plan = Plan::new(index, query);
     if plan.terms.is_empty() {
-        return Vec::new();
+        return crate::selection::finish(Vec::new(), top_n);
+    }
+    // With one contribution per document there is nothing to merge.
+    // Names, headings and phrases can update the same score again.
+    if let [term] = plan.terms.as_slice()
+        && !term.heading
+        && term.whole_name == 0.0
+        && phrase_config(query).is_none()
+    {
+        let weight = term.weight * term.idf;
+        let mut rows = Vec::with_capacity(term.df);
+        if let Some(postings) = index.postings(term.term) {
+            for (id, posting) in postings.iter() {
+                if let Some(metadata) = index.document(id) {
+                    let raw = plan.contribution(posting, weight, plan.opening);
+                    rows.push(Candidate {
+                        metadata,
+                        score: raw * context_weight(plan.names, metadata),
+                    });
+                }
+            }
+        }
+        return crate::selection::finish(rows, top_n);
     }
     let mut scores = if plan.opening {
         accumulate::<true>(index, &plan)
@@ -503,7 +554,7 @@ pub(crate) fn candidates<'a>(
         let mut rows = raw.into_iter().filter_map(candidate).collect::<Vec<_>>();
         let prepared = crate::proximity::prepare(index, query, &config);
         if rows.is_empty() || prepared.is_empty() {
-            return rows;
+            return crate::selection::finish(rows, top_n);
         }
         // Saved slots are valid only if every scored row had metadata.
         let phrase = prepared.single_phrase().filter(|_| rows.len() == count);
@@ -518,7 +569,7 @@ pub(crate) fn candidates<'a>(
                     rows[slot].score += plan.phrase_bonus(hits as f64 * config.phrase_boost);
                 }
             });
-            return rows;
+            return crate::selection::finish(rows, top_n);
         }
         let mut scratch = crate::proximity::Scratch::default();
         let mut bonus = |id| plan.phrase_bonus(prepared.bonus(id, &config, &mut scratch));
@@ -536,7 +587,7 @@ pub(crate) fn candidates<'a>(
                 row.score += bonus(row.metadata.id);
             }
         }
-        return rows;
+        return crate::selection::finish(rows, top_n);
     }
     if let Some((a, b)) = plan.anchors(index) {
         a.for_each_common(&b, |id, posting, other| {
@@ -545,7 +596,18 @@ pub(crate) fn candidates<'a>(
             }
         });
     }
-    scores.into_iter().filter_map(candidate).collect()
+    // For incidental paths we would have to allow both the role and the
+    // qualified path boost. Resolve these rows in bulk before selection.
+    if plan.names.has_body() && !plan.names.paths.is_empty() {
+        return crate::selection::finish(scores.into_iter().filter_map(candidate).collect(), top_n);
+    }
+    let factor = context_bound(plan.names);
+    crate::selection::finish_by(
+        scores.into_iter(),
+        top_n,
+        |&(_, s)| if s < 0.0 { f64::INFINITY } else { s * factor },
+        candidate,
+    )
 }
 
 pub(crate) fn explain(
@@ -630,7 +692,76 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn every_role_and_path_boost_fits_the_query_bound() {
+        use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
+        let mut docs = DocumentRegistry::new();
+        let id = docs.insert_or_update(Path::new("lib/core.z").into(), 0, 0);
+        let mut doc = docs.get(id).unwrap().clone();
+        for request in ["", "core.z", "lib/core.z", "miss/core.z", "other.z"] {
+            for bits in 0_u16..512 {
+                let mut hints = CodeHints::parse(request);
+                hints.multiline = bits & 1 != 0;
+                hints.wants_tests = bits & 2 != 0;
+                hints.wants_docs = bits & 4 != 0;
+                hints.wants_resources = bits & 8 != 0;
+                hints.wants_config = bits & 16 != 0;
+                doc.quality_signals.generated = bits & 32 != 0;
+                doc.quality_signals.vendor = bits & 64 != 0;
+                doc.quality_signals.test = bits & 128 != 0;
+                doc.quality_signals.config_or_manifest = bits & 256 != 0;
+                for role in [
+                    DocumentRole::Source,
+                    DocumentRole::Documentation,
+                    DocumentRole::History,
+                    DocumentRole::Example,
+                    DocumentRole::Resource,
+                ] {
+                    doc.quality_signals.role = role;
+                    let weight = context_weight(&hints, &doc);
+                    assert!(weight > 0.0 && weight <= context_bound(&hints));
+                }
+            }
+        }
+    }
+
     quickcheck::quickcheck! {
+        fn selective_ranking_matches_accumulation_and_sort(
+            input: Vec<(u8, u8)>, variant: u8, k: u8
+        ) -> bool {
+            use repo_reaper_index::InvertedIndex;
+            use std::collections::HashMap;
+            let docs = input.iter().enumerate().map(|(i, &(a, b))| {
+                let path = format!("lib/{i}/core.z");
+                let terms = [("core", u32::from(a) + 1), ("speed", u32::from(b) + 1)];
+                (path, terms)
+            }).collect::<Vec<_>>();
+            let data = docs.iter().map(|(p,t)| (p.as_str(), t.as_slice())).collect::<Vec<_>>();
+            let index = InvertedIndex::from_documents(&data);
+            let text = ["core", "core speed", "lib/0/core.z", "tests for speed\nlib/1/core.z",
+                "speed\ncore", "core.z", "core_speed"][usize::from(variant) % 7];
+            let mut terms = HashMap::from([(Term("core".into()), 1)]);
+            if text.contains("speed") { terms.insert(Term("speed".into()), 1); }
+            let query = AnalyzedQuery::from_frequencies(text, terms);
+            let plan = Plan::new(&index, &query);
+            let scores = if plan.opening {
+                accumulate::<true>(&index, &plan)
+            } else {
+                accumulate::<false>(&index, &plan)
+            };
+            let mut expected = scores.into_iter().map(|(id, mut raw)| {
+                let metadata = index.document(id).unwrap();
+                if let Some(extra) = plan.local_bonus(&index, id) {raw *= 1.0 + extra;}
+                Candidate { metadata, score: raw * context_weight(plan.names, metadata) }
+            }).collect::<Vec<_>>();
+            if candidates(&index, &query, None) != expected { return false; }
+            for row in &mut expected { row.score += row.metadata.quality_signals.prior_score(); }
+            expected.sort_unstable();
+            [1, 3, 10, usize::from(k)].into_iter().all(|limit| {
+                candidates(&index, &query, Some(limit)) == expected[..limit.min(expected.len())]
+            })
+        }
+
         fn short_hint_lists_match_native_basename_lookup(prefix: String, word: String, kind: u8) -> bool {
             let file = format!("{word}.ß");
             let mut hints = CodeHints::parse("file.ß src/afile.ß");

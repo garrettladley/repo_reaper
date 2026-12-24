@@ -71,7 +71,7 @@ pub trait Scorer: Send + Sync {
 impl RankingAlgorithm for RankingAlgo {
     fn score<I: RankedIndexReader + Sync>(&self, index: &I, query: &AnalyzedQuery) -> Scored {
         Scored(
-            self.candidates(index, query)
+            self.candidates(index, query, None)
                 .into_iter()
                 .map(Candidate::into_score)
                 .collect(),
@@ -113,9 +113,10 @@ impl RankingAlgo {
         &self,
         index: &'a I,
         query: &AnalyzedQuery,
+        top_n: Option<usize>,
     ) -> Vec<Candidate<'a>> {
-        match self {
-            Self::Code => crate::code::candidates(index, query),
+        let rows = match self {
+            Self::Code => return crate::code::candidates(index, query, top_n),
             Self::CosineSimilarity => {
                 score_with(CosineSimilarity::prepare(index, query), index, query)
             }
@@ -142,7 +143,7 @@ impl RankingAlgo {
                     query,
                 );
                 if scores.is_empty() {
-                    return scores;
+                    return selection::finish(scores, top_n);
                 }
                 let prepared = crate::proximity::prepare(index, query, config);
                 if !prepared.is_empty() {
@@ -159,7 +160,8 @@ impl RankingAlgo {
             }
             .candidates(index, query),
             Self::TFIDF => score_with(TFIDF, index, query),
-        }
+        };
+        selection::finish(rows, top_n)
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.rank", level = "info", skip_all, fields(terms = query.len(), documents = index.num_docs(), top_n = top_n)))]
@@ -172,17 +174,10 @@ impl RankingAlgo {
         if query.is_empty() || top_n == 0 {
             return None;
         }
-        let candidates = self.candidates(index, query);
-        #[cfg(feature = "tracing")]
-        tracing::info!(
-            candidates = candidates.len(),
-            returned = top_n.min(candidates.len()),
-            "ranked files"
-        );
+        let candidates = self.candidates(index, query, Some(top_n));
         if candidates.is_empty() {
             return None;
         }
-        let candidates = selection::best(candidates, top_n);
         Some(Scored(
             candidates.into_iter().map(Candidate::into_score).collect(),
         ))

@@ -12,6 +12,7 @@ pub(crate) struct Candidate<'a> {
 }
 
 impl Candidate<'_> {
+    #[inline(always)]
     fn add_prior(&mut self) {
         self.score += self.metadata.quality_signals.prior_score();
     }
@@ -25,6 +26,7 @@ impl Candidate<'_> {
 }
 
 impl Ord for Candidate<'_> {
+    #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
         other
             .score
@@ -34,6 +36,7 @@ impl Ord for Candidate<'_> {
 }
 
 impl PartialOrd for Candidate<'_> {
+    #[inline]
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
@@ -47,29 +50,67 @@ impl PartialEq for Candidate<'_> {
 
 impl Eq for Candidate<'_> {}
 
-/// The max-heap root is the worst retained file, including the path tie-break.
-/// For large cutoffs partition once instead of maintaining a large heap.
-pub(crate) fn best(mut rows: Vec<Candidate<'_>>, k: usize) -> Vec<Candidate<'_>> {
-    if k <= 32 && k * 4 < rows.len() {
+pub(crate) fn finish<'a>(rows: Vec<Candidate<'a>>, top_n: Option<usize>) -> Vec<Candidate<'a>> {
+    finish_by(rows.into_iter(), top_n, |c| c.score, Some)
+}
+
+/// Without a limit, preserve unadjusted scores and encounter order. For
+/// selective limits, skip metadata only when even the greatest possible
+/// adjusted score loses. Resolve ties and unordered values in full.
+/// `upper` bounds the resolved score before the static prior.
+pub(crate) fn finish_by<'a, T>(
+    rows: impl ExactSizeIterator<Item = T>,
+    top_n: Option<usize>,
+    upper: impl Fn(&T) -> f64,
+    resolve: impl Fn(T) -> Option<Candidate<'a>>,
+) -> Vec<Candidate<'a>> {
+    let Some(k) = top_n else {
+        return rows.filter_map(resolve).collect();
+    };
+    #[cfg(feature = "tracing")]
+    let count = rows.len();
+    #[cfg(feature = "tracing")]
+    let mut pruned = 0;
+    let selected = if k <= 32 && k * 4 < rows.len() {
         let mut heap = BinaryHeap::<Candidate<'_>>::with_capacity(k);
-        for mut row in rows {
+        for item in rows {
             if heap.len() < k {
-                row.add_prior();
-                heap.push(row);
+                if let Some(mut row) = resolve(item) {
+                    row.add_prior();
+                    heap.push(row);
+                }
             } else if let Some(mut worst) = heap.peek_mut() {
-                // Keep ties for the path comparison. Unordered values fall
-                // through to the same total order as a full sort.
-                if row.score + StaticQualitySignals::MAX_PRIOR < worst.score {
+                if upper(&item) + StaticQualitySignals::MAX_PRIOR < worst.score {
+                    #[cfg(feature = "tracing")]
+                    {
+                        pruned += 1;
+                    }
                     continue;
                 }
+                let Some(mut row) = resolve(item) else {
+                    continue;
+                };
                 row.add_prior();
                 if row < *worst {
                     *worst = row;
                 }
             }
         }
-        return heap.into_sorted_vec();
-    }
+        heap.into_sorted_vec()
+    } else {
+        partition(rows.filter_map(resolve).collect(), k)
+    };
+    #[cfg(feature = "tracing")]
+    tracing::info!(
+        candidates = count,
+        pruned,
+        returned = selected.len(),
+        "ranked files"
+    );
+    selected
+}
+
+fn partition(mut rows: Vec<Candidate<'_>>, k: usize) -> Vec<Candidate<'_>> {
     for row in &mut rows {
         row.add_prior();
     }
@@ -139,7 +180,7 @@ mod tests {
                 .then(a.metadata.path.cmp(&b.metadata.path))
         });
         limits.iter().all(|&k| {
-            let actual = best(rows(), k);
+            let actual = finish(rows(), Some(k));
             actual.len() == k.min(scores.len())
                 && actual.iter().zip(&reference).all(|(a, b)| {
                     a.metadata.id == b.metadata.id && a.score.to_bits() == b.score.to_bits()
@@ -176,6 +217,27 @@ mod tests {
     }
 
     quickcheck::quickcheck! {
+        fn missing_rows_and_loose_bounds_match_full_sort(input: Vec<(u64,u8)>, k:u8) -> bool {
+            let mut docs = DocumentRegistry::new();
+            let raw = input.iter().enumerate().map(|(index,&(value,bits))| {
+                let id=docs.insert_or_update(PathBuf::from(format!("a{index}")), 1, 40);
+                (id, f64::from_bits(value), bits)
+            }).collect::<Vec<_>>();
+            let resolve=|(id,score,flags): (_,_,u8)| (flags & 1 == 0).then(|| Candidate {
+                metadata: docs.get(id).unwrap(), score
+            });
+            let upper=|&(_,score,flags): &(_,f64,u8)| score+f64::from(flags);
+            let rows=raw.iter().copied();
+            let mut reference=rows.clone().filter_map(resolve).collect::<Vec<_>>();
+            if finish_by(rows.clone(),None,upper,resolve) != reference {return false;}
+            for row in &mut reference { row.add_prior(); }
+            reference.sort_unstable();
+            [0,1,3,10,32,33,usize::from(k)].into_iter().all(|limit| {
+                let actual=finish_by(rows.clone(), Some(limit), upper, resolve);
+                actual == reference[..limit.min(reference.len())]
+            })
+        }
+
         fn bounded_priors_match_full_sort(input: Vec<(i8, u8)>) -> bool {
             let (scores,flags): (Vec<_>,Vec<_>) = input.iter().map(|&(value, bits)| (f64::from(value)/32.0, bits)).unzip();
             check_with_flags(&scores, &[1, 3, 10], &flags)

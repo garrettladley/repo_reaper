@@ -79,4 +79,55 @@ theorem skip {β : Type} [LinearOrder β] {k : ℕ}
   simpa only [max_eq_left later] using
     insert h worst x (root :: rest) (by rw [min_eq_right later])
 
+/-- Resolving metadata and offering the row immediately to selection
+    produces the same state as materializing all available rows first.
+    This includes readers with missing metadata. -/
+theorem stream {Raw Row State : Type} (resolve : Raw → Option Row)
+    (offer : State → Row → State) (rows : List Raw) (state : State) :
+    rows.foldl (fun s x => match resolve x with
+      | some row => offer s row
+      | none => s) state = (rows.filterMap resolve).foldl offer state := by
+  induction rows generalizing state with
+  | nil => rfl
+  | cons x xs ih =>
+    cases h : resolve x <;> simp [h, ih]
+
+/-- A context that is absent, incidental in the body, or explicitly
+    requested never exceeds the corresponding per-query bound. -/
+theorem context_bound {role cap boost : ℚ}
+    (r : role ≤ cap) (lower : 1 ≤ cap) (upper : cap ≤ 115/100)
+    (lo : 0 ≤ boost) (hi : boost ≤ 18/10)
+    (path body hit : Bool) :
+    (if path && hit then (if body then role * boost else boost) else role) ≤
+      (if path then (if body then cap * (18/10) else 18/10) else cap) := by
+  have rb := (mul_le_mul_of_nonneg_right r lo).trans
+    (mul_le_mul_of_nonneg_left hi (show 0 ≤ cap by linarith))
+  cases path <;> cases body <;> cases hit <;> simp <;> linarith
+
+/-- Choose a strict cutoff before resolving metadata. The floating-point
+    implementation additionally keeps unordered and negative inputs. -/
+theorem raw_bound {raw context cap prior : ℚ}
+    (nonnegative : 0 ≤ raw) (h : context ≤ cap) (p : prior ≤ 11/10) :
+    raw * context + prior ≤ raw * cap + 11/10 :=
+  add_le_add (mul_le_mul_of_nonneg_left h nonnegative) p
+
+/-- For one posting list with distinct document IDs, the accumulator
+    takes only the append branch. Mapping each score directly keeps the
+    same order, even when some rows are later dropped by the reader. -/
+theorem single_list {Row Key : Type} (key : Row → Key)
+    (add : List Row → Row → List Row)
+    (fresh : ∀ l r, key r ∉ l.map key → add l r = l ++ [r])
+    (rows seen : List Row)
+    (unique : ((seen ++ rows).map key).Nodup) :
+    rows.foldl add seen = seen ++ rows := by
+  induction rows generalizing seen with
+  | nil => simp
+  | cons x xs ih =>
+    have dis := List.disjoint_of_nodup_append (List.map_append ▸ unique :
+      (seen.map key ++ (x :: xs).map key).Nodup)
+    have h : key x ∉ seen.map key := fun hx => dis hx (by simp)
+    rw [List.foldl_cons, fresh seen x h, ih]
+    · simp
+    · simpa using unique
+
 end Retrieval.TopK
