@@ -12,7 +12,7 @@ macro_rules! proof {
 mod coverage;
 pub use coverage::{best_prefix, new_coverage_start};
 mod lines;
-pub use lines::{advance_line, checked_line_range};
+pub use lines::{advance_line, checked_line_range, line_in_block};
 mod mask;
 pub use mask::{align_starts, record_bit};
 mod neighbors;

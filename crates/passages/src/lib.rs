@@ -3,8 +3,10 @@
 //! Each distinct query term earns its weight once in a focus window. The
 //! display budget favors following context, such as a declaration's body.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, path::Path};
 
+mod locations;
+use locations::Location;
 use repo_reaper_index::RankedIndexReader;
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::{MAX_PASSAGE_TERMS, passage_terms};
@@ -23,13 +25,14 @@ pub struct Passage<'s> {
     pub start_byte: usize,
     pub end_byte: usize,
     pub content: &'s str,
-    /// Weighted distinct-term score of the focus window before byte clipping.
+    /// Distinct term and source-location evidence before byte clipping.
     pub coverage: i32,
 }
 
 pub struct PassageQuery<'a> {
     terms: HashMap<&'a str, (usize, u16)>,
     config: &'a Config,
+    locations: Vec<Location<'a>>,
 }
 
 impl<'a> PassageQuery<'a> {
@@ -42,13 +45,31 @@ impl<'a> PassageQuery<'a> {
             .enumerate()
             .map(|(id, (word, weight))| (word, (id, weight)))
             .collect();
-        Self { terms, config }
+        Self {
+            terms,
+            config,
+            locations: Location::parse(query.original_text()),
+        }
     }
 
     /// Select the earliest maximum. A path-only match falls back to the header.
-    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.passage", level = "debug", skip_all, fields(bytes = source.len(), lines)))]
     pub fn select<'s>(
         &self,
+        source: &'s str,
+        analyzer: FieldAnalyzer,
+        lines: usize,
+    ) -> Option<Passage<'s>> {
+        self.select_in(Path::new(""), 1, source, analyzer, lines)
+    }
+
+    /// Rank a file or a block beginning at one-based `first_line`. Returned
+    /// positions are local to the block. A location from the query contributes
+    /// once if its path and line fall within this block.
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.passage", level = "debug", skip_all, fields(bytes = source.len(), lines)))]
+    pub fn select_in<'s>(
+        &self,
+        path: &Path,
+        first_line: usize,
         source: &'s str,
         analyzer: FieldAnalyzer,
         lines: usize,
@@ -67,27 +88,59 @@ impl<'a> PassageQuery<'a> {
         let count = boundaries.len() - 1;
         let lines = lines.min(count);
         let width = lines.div_ceil(3);
-        let mut windows = Windows::new(count, width);
-        let mut line = 1;
-        analyzer.for_each_occurrence(source, self.config, |byte, term| {
+        let locations = || {
+            self.locations
+                .iter()
+                .filter_map(|loc| loc.within(path, first_line, count))
+        };
+        // Only lines within width - 1 of a reference can share its window.
+        // References are sorted, so a single bounded scan is sufficient.
+        let mut hints = locations();
+        let (from, until) = match hints.next() {
+            None => (0, count),
+            Some(first) => {
+                let last = hints.next_back().unwrap_or(first);
+                (
+                    first.saturating_sub(width),
+                    last.saturating_add(width - 1).min(count),
+                )
+            }
+        };
+        let mut windows = Windows::new(until - from, width);
+        let mut previous = 0;
+        for line in locations() {
+            let end = line - from;
+            if previous != end {
+                windows.cover(previous, end, LOCATION_WEIGHT);
+                previous = end;
+            }
+        }
+
+        let mut line = from + 1;
+        let base = boundaries[from];
+        let region = &source[base..boundaries[until]];
+        analyzer.for_each_occurrence(region, self.config, |byte, term| {
             if let Some(&(id, weight)) = self.terms.get(term) {
-                while byte >= boundaries[line] {
+                while base + byte >= boundaries[line] {
                     line += 1;
                 }
-                windows.record(line, id, weight);
+                windows.record(line - from, id, weight);
             }
         });
-        let (best, coverage) = windows.best();
+        let (relative, coverage) = windows.best();
+        let best = from + relative;
         let first = best.saturating_sub((lines - width) / 4).min(count - lines);
         let mut start = boundaries[first];
         let mut end = boundaries[first + lines];
 
         if end - start > MAX_BYTES {
             // Keep the strongest lexeme in view even on a single minified line.
-            let center = boundaries[best];
+            let location = locations().find(|&line| best < line && line <= best + width);
+            let (left, right) = location.map_or((best, best + width), |line| (line - 1, line));
+            let center = boundaries[left];
             let mut anchor = center;
             let mut peak = 0;
-            let core = &source[center..boundaries[best + width]];
+            let core = &source[center..boundaries[right]];
             analyzer.for_each_occurrence(core, self.config, |offset, term| {
                 if let Some(&(_, weight)) = self.terms.get(term)
                     && weight > peak
@@ -114,7 +167,10 @@ impl<'a> PassageQuery<'a> {
 }
 
 // Each term can add or subtract its weight at most once per boundary.
-const _: () = assert!(MAX_PASSAGE_TERMS * (u16::MAX as usize) <= i32::MAX as usize);
+// A location outranks the combined lexical evidence. Multiple references
+// to one focus window earn the same credit as a single reference.
+const LOCATION_WEIGHT: i32 = (MAX_PASSAGE_TERMS * (u16::MAX as usize) + 1) as i32;
+const _: () = assert!(2 * MAX_PASSAGE_TERMS * (u16::MAX as usize) < i32::MAX as usize);
 
 struct Windows {
     previous: [usize; MAX_PASSAGE_TERMS],
@@ -137,10 +193,15 @@ impl Windows {
         if previous == end {
             return;
         }
-        let start = new_coverage_start(previous, end, self.width);
-        self.delta[start] += i32::from(weight);
-        self.delta[end] -= i32::from(weight);
+        self.cover(previous, end, i32::from(weight));
         self.previous[id] = end;
+    }
+
+    #[inline]
+    fn cover(&mut self, previous: usize, end: usize, weight: i32) {
+        let start = new_coverage_start(previous, end, self.width);
+        self.delta[start] += weight;
+        self.delta[end] -= weight;
     }
 
     fn best(&self) -> (usize, i32) {

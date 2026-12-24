@@ -63,6 +63,7 @@ pub(crate) fn augment(
 
 pub(crate) fn best<'a>(
     query: &PassageQuery<'_>,
+    path: &Path,
     blocks: &'a [Block],
     analyzer: FieldAnalyzer,
     lines: usize,
@@ -70,7 +71,7 @@ pub(crate) fn best<'a>(
     blocks
         .iter()
         .filter_map(|block| {
-            let mut p = query.select(&block.content, analyzer, lines)?;
+            let mut p = query.select_in(path, block.first_line, &block.content, analyzer, lines)?;
             p.start += block.first_line - 1;
             p.end += block.first_line - 1;
             p.start_byte += block.start_byte;

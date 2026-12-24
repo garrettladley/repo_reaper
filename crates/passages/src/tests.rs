@@ -14,6 +14,7 @@ fn plan(config: &Config) -> PassageQuery<'_> {
     PassageQuery {
         terms: HashMap::from([("alpha", (0, 1)), ("beta", (1, 3)), ("quasar", (2, 4))]),
         config,
+        locations: Vec::new(),
     }
 }
 
@@ -103,5 +104,109 @@ quickcheck::quickcheck! {
         best.content.len() <= MAX_BYTES && best.end - best.start < width &&
             best.content == &source[best.start_byte..best.end_byte] &&
             best.start == line(best.start_byte) && best.end == line(best.end_byte - 1)
+    }
+}
+
+#[test]
+fn explicit_locations_stay_within_their_file_and_block() {
+    let cfg = config();
+    let source = "quasar\nalpha\nother\n";
+    let mut q = plan(&cfg);
+    for hint in [
+        "src/module.rb:43:7",
+        "/work/src/module.rb#L43-L48",
+        "at module.rb(43,2)",
+        r#"File "C:\source tree\src\module.rb", line 43, in call"#,
+        "File 'src/module.rb', line 43",
+    ] {
+        q.locations = Location::parse(hint);
+        let select = |path: &str, first| {
+            q.select_in(Path::new(path), first, source, FieldAnalyzer::Code, 1)
+                .unwrap()
+        };
+        let picked = select("src/module.rb", 41);
+        assert_eq!(
+            (picked.start, picked.end, picked.content),
+            (3, 3, "other\n"),
+            "{hint}"
+        );
+        assert_eq!(select("src/notmodule.rb", 41).start, 1);
+        assert_eq!(select("src/module.rb", 1).start, 1);
+        assert_eq!(select("src/module.rb", 44).start, 1);
+        assert_eq!(q.select(source, FieldAnalyzer::Code, 1).unwrap().start, 1);
+    }
+}
+
+#[test]
+fn malformed_and_unrelated_text_cannot_create_an_anchor() {
+    let malformed = "2025.10.1:17 3:30 line 123 file.rs:0 file.go:-1 fn(15) main.cpp:12345678901 log.js:4x file.c#L";
+    assert!(Location::parse(malformed).is_empty());
+    let huge = "a".repeat(2048) + ".js:23";
+    assert!(Location::parse(&huge).is_empty());
+    let q = Location::parse("one/src/a.rb:17");
+    assert!(q[0].within(Path::new("other/src/a.rb"), 1, 30).is_none());
+}
+
+#[test]
+fn repeated_references_count_once_and_coverage_breaks_ties() {
+    let cfg = config();
+    let mut q = plan(&cfg);
+    q.locations = Location::parse("x.c:3 x.c:1 x.c:1");
+    let p = q
+        .select_in(
+            Path::new("x.c"),
+            1,
+            "alpha\nbeta\nquasar\n",
+            FieldAnalyzer::Code,
+            1,
+        )
+        .unwrap();
+    assert_eq!((p.start, p.coverage), (3, LOCATION_WEIGHT + 4));
+}
+
+#[test]
+fn byte_clip_keeps_the_referenced_line_in_view() {
+    let cfg = config();
+    let mut q = plan(&cfg);
+    q.locations = Location::parse("x.c:2");
+    let source = "quasar".repeat(3000) + "\nδ\n" + &"other".repeat(2000);
+    let p = q
+        .select_in(Path::new("x.c"), 1, &source, FieldAnalyzer::Code, 3)
+        .unwrap();
+    assert!(p.content.contains('δ'));
+    assert!(p.content.len() <= MAX_BYTES);
+    assert_eq!(p.content, &source[p.start_byte..p.end_byte]);
+}
+
+quickcheck::quickcheck! {
+    fn anchored_search_matches_all_windows(masks:Vec<u8>, limit:u8) -> bool {
+        let mut masks = masks;
+        masks.push(8);
+        masks.truncate(100);
+        let cfg=config();
+        let lines=(usize::from(limit)+1).min(masks.len());
+        let width=lines.div_ceil(3);
+        let mut source=String::new();
+        let mut text=String::new();
+        for (i, &m) in masks.iter().enumerate() {
+            for (bit,word) in [(1,"alpha "), (2,"beta "), (4,"quasar ")] {
+                if m & bit != 0 {
+                    source.push_str(word);
+                }
+            }
+            source.push('\n');
+            if m & 8 != 0 {
+                text.push_str(&format!(" x.c:{}",i+1));
+            }
+        }
+        let mut q=plan(&cfg);
+        q.locations=Location::parse(&text);
+        let p=q.select_in(Path::new("x.c"),1,&source,FieldAnalyzer::Code,lines).unwrap();
+        let (score, std::cmp::Reverse(best))=masks.windows(width).enumerate().map(|(first,window)|{
+            let union=window.iter().fold(0u8,|a,b|a|b);
+            let score=[1,3,4,LOCATION_WEIGHT].into_iter().enumerate().filter(|(i,_)|union & (1<<i) !=0).map(|(_,v)|v).sum::<i32>();
+            (score,std::cmp::Reverse(first))
+        }).max().unwrap();
+        p.coverage==score && p.start==1+best.saturating_sub((lines-width)/4).min(masks.len()-lines)
     }
 }

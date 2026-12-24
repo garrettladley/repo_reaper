@@ -97,12 +97,12 @@ pub(crate) fn run(args: &Args, config: &ReaperConfig, text: &str) -> Result<bool
             let evidence = supplied
                 .as_ref()
                 .and_then(|matches| matches.get(path))
-                .and_then(|blocks| crate::grep::best(query, blocks, field, args.lines));
+                .and_then(|blocks| crate::grep::best(query, path, blocks, field, args.lines));
             if args.stdin || evidence.is_some_and(|p| p.coverage > 0) {
                 evidence
             } else {
                 source = scope.read(path)?;
-                query.select(&source, field, args.lines)
+                query.select_in(path, 1, &source, field, args.lines)
             }
         } else {
             None

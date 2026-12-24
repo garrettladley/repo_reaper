@@ -76,9 +76,25 @@ fn scale(c: &mut Criterion) {
         let mut passages = c.benchmark_group(format!("passage/{size}"));
         for copies in [1, 128] {
             let text = source.repeat(copies);
+            let location = text.lines().count().div_ceil(2);
+            let hint = format!("{rare} {source_path}:{location}");
+            let hinted = AnalyzedQuery::new_code_search(&hint, &config);
+            let located = PassageQuery::new(&index, &hinted, &config);
             passages.throughput(Throughput::Bytes(text.len() as u64));
             passages.bench_function(format!("{copies}x"), |b| {
                 b.iter(|| plan.select(black_box(&text), FieldAnalyzer::Code, DEFAULT_LINES))
+            });
+            passages.bench_function(format!("location-{copies}x"), |b| {
+                let path = std::path::Path::new(source_path);
+                b.iter(|| {
+                    located.select_in(
+                        path,
+                        1,
+                        black_box(&text),
+                        FieldAnalyzer::Code,
+                        DEFAULT_LINES,
+                    )
+                })
             });
         }
         passages.finish();

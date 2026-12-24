@@ -68,8 +68,37 @@ pub fn checked_line_range(first: usize, count: usize, total: usize) -> Option<(u
     Some((lo, lo + count))
 }
 
+/// Rebase a one-based source line without forming a potentially overflowing
+/// exclusive block end. A zero start and an empty block are always invalid.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures
+        out.is_some() <==> (1 <= first && first <= line < first + count),
+        out matches Some(i) ==> (1 <= i <= count && i + first == line + 1),
+))]
+pub fn line_in_block(line: usize, first: usize, count: usize) -> Option<usize> {
+    if first == 0 || line < first {
+        return None;
+    }
+    let offset = line - first;
+    if offset >= count {
+        return None;
+    }
+    Some(offset + 1)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn handles_untrusted_block_edges() {
+        use super::line_in_block;
+        assert_eq!(line_in_block(usize::MAX, usize::MAX, 2), Some(1));
+        assert_eq!(line_in_block(usize::MAX, 1, usize::MAX), Some(usize::MAX));
+        assert_eq!(line_in_block(3, 0, 4), None);
+        assert_eq!(line_in_block(3, 4, 4), None);
+        assert_eq!(line_in_block(8, 4, 4), None);
+    }
+
     #[test]
     fn no_wrapped_source_ranges() {
         use super::checked_line_range;

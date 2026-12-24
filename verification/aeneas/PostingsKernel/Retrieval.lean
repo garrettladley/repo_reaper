@@ -424,3 +424,38 @@ theorem field_phrase {Term : Type} (before query after : List Term)
   simp
 
 end Retrieval
+
+namespace Retrieval.Passage
+
+/-- One reference is stronger than all lexical evidence, regardless of
+    how often it appears. Among windows with a reference, term scores
+    determine the ordering. -/
+theorem location_priority (a b limit : ℕ) (bounded : b ≤ limit) :
+    b < a + (limit + 1) ∧
+      (a + (limit + 1) ≤ b + (limit + 1) ↔ a ≤ b) := by omega
+
+/-- A focus window covering an explicit line contains no text farther
+    than width - 1 lines away from that line. -/
+theorem location_halo (start width line i : ℕ)
+    (covers : start < line ∧ line ≤ start + width)
+    (inWindow : start < i ∧ i ≤ start + width) :
+    line - width < i ∧ i < line + width := by omega
+
+end Retrieval.Passage
+
+namespace Retrieval.Passage
+
+/-- The bounded scan fits a full focus window and contains every
+    candidate that can win by covering a valid location. -/
+theorem location_scan (count width first last hint start : ℕ)
+    (nonempty : 0 < width) (fit : width ≤ count)
+    (hints : 0 < first ∧ first ≤ hint ∧ hint ≤ last ∧ last ≤ count)
+    (covers : start < hint ∧ hint ≤ start + width)
+    (valid : start + width ≤ count) :
+    let lo := first - width
+    let hi := min (last + (width - 1)) count
+    lo ≤ start ∧ start + width ≤ hi ∧ width ≤ hi - lo ∧ hi ≤ count := by
+  dsimp
+  omega
+
+end Retrieval.Passage

@@ -153,3 +153,23 @@ fn prose_and_code_keep_the_same_exact_terms_and_phrase_positions() {
         }
     }
 }
+
+#[test]
+fn locations_apply_only_within_the_supplied_blocks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("mod.lua"), "quasar\nhidden\nother\n").unwrap();
+    let input = event("match", "mod.lua", 1, "quasar\n") + &event("match", "mod.lua", 3, "other\n");
+    for (query, start, content) in [
+        ("quasar mod.lua:3", 3, "other\n"),
+        ("quasar mod.lua:2", 1, "quasar\n"),
+    ] {
+        let rows = hits(run(
+            root,
+            &["--stdin", "--json", "--lines", "1", query],
+            &input,
+        ));
+        assert_eq!(rows[0]["content"], content);
+        assert_eq!(rows[0]["start"], start);
+    }
+}

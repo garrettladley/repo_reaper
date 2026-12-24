@@ -265,7 +265,7 @@ pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Re
                             let source = scope.read(path)?;
                             let analyzer = crate::ranked::analyzer(&args.ranking_algorithm);
                             Ok(plan
-                                .select(&source, analyzer, args.lines)
+                                .select_in(path, 1, &source, analyzer, args.lines)
                                 .map(|p| PredictedRange {
                                     start: p.start,
                                     end: p.end,
