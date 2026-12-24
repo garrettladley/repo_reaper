@@ -10,11 +10,12 @@ use std::{
 };
 
 use repo_reaper_documents::{DocumentMetadata, DocumentRegistry};
-use repo_reaper_index::{InvertedIndex, OwnedPostingList};
+use repo_reaper_index::{IndexMode, InvertedIndex, OwnedPostingList, PostingOverlay};
+use repo_reaper_tokenizer::Config;
 use repo_reaper_types::Term;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use super::{CacheError, Fingerprints, Key};
+use super::{CacheError, Delta, Fingerprints, Key};
 
 const NAME: &str = "ranked.rr";
 const MAGIC: &[u8; 8] = b"RRIDX006";
@@ -126,59 +127,72 @@ impl Snapshot {
         })
     }
 
-    /// A partial load is valid only when the scorer consults these exact lists.
-    /// All document-level statistics are computed over the complete catalog.
-    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.cache.read", skip_all, fields(available = self.blocks.len(), projected = selected.is_some())))]
-    pub fn read(
-        mut self,
-        selected: Option<&HashSet<&Term>>,
-    ) -> Result<(InvertedIndex, Option<Projection>)> {
-        let capacity = selected.map_or(self.blocks.len(), |set| set.len().min(self.blocks.len()));
-        let mut index = InvertedIndex::from_parts(HashMap::with_capacity(capacity), self.documents);
-        let mut buffer = Vec::new();
-        if let Some(terms) = selected {
-            let mut reader = Projection {
-                reader: self.reader,
-                blocks: self.blocks,
-                buffer,
-            };
-            reader.include(&mut index, terms.iter().copied())?;
-            return Ok((index, Some(reader)));
-        }
+    /// Update the entire catalog but decode only the requested posting lists.
+    pub fn project(
+        self,
+        terms: &HashSet<&Term>,
+        delta: Delta,
+        config: &Config,
+        mode: IndexMode,
+    ) -> Result<(InvertedIndex, Projection)> {
+        drop(delta.current);
+        let (mut index, overlay) = InvertedIndex::project_changes(
+            self.documents,
+            &delta.removed,
+            delta.changed,
+            config,
+            mode,
+        );
+        let mut projection = Projection {
+            reader: self.reader,
+            blocks: self.blocks,
+            buffer: Vec::new(),
+            overlay,
+        };
+        projection.include(&mut index, terms.iter().copied())?;
+        Ok((index, projection))
+    }
 
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.cache.read", skip_all, fields(available = self.blocks.len())))]
+    pub fn read(mut self) -> Result<InvertedIndex> {
+        let mut index =
+            InvertedIndex::from_parts(HashMap::with_capacity(self.blocks.len()), self.documents);
+        let mut buffer = Vec::new();
         let mut start = MAGIC.len() as u64;
         self.reader.seek(SeekFrom::Start(start))?;
         for block in self.blocks {
-            let end = block.end;
-            read_list(&mut self.reader, &mut buffer, &mut index, block, start)?;
-            start = end;
+            let list = read_list(&mut self.reader, &mut buffer, &block, start)?;
+            if !index.load_term(block.term, list) {
+                return Err(CacheError::Invalid);
+            }
+            start = block.end;
         }
-        Ok((index, None))
+        Ok(index)
     }
 }
 
 fn read_list(
     reader: &mut BufReader<File>,
     buffer: &mut Vec<u8>,
-    index: &mut InvertedIndex,
-    block: Block<Term>,
+    block: &Block<Term>,
     start: u64,
-) -> Result<()> {
+) -> Result<OwnedPostingList> {
     read_chunk(reader, block.end - start, buffer)?;
     if block.digest != digest(buffer) {
         return Err(CacheError::Invalid);
     }
     let list: OwnedPostingList = decode(buffer)?;
-    if !index.load_term(block.term, list) {
+    if list.is_empty() {
         return Err(CacheError::Invalid);
     }
-    Ok(())
+    Ok(list)
 }
 
 pub(super) struct Projection {
     reader: BufReader<File>,
     blocks: Vec<Block<Term>>,
     buffer: Vec<u8>,
+    overlay: PostingOverlay,
 }
 
 impl Projection {
@@ -197,22 +211,27 @@ impl Projection {
             if index.get_postings(term).is_some() {
                 continue;
             }
-            let Ok(i) = self.blocks.binary_search_by(|b| b.term.cmp(term)) else {
-                continue;
-            };
-            let start = if i == 0 {
-                MAGIC.len() as u64
+            let base = if let Ok(i) = self.blocks.binary_search_by(|b| b.term.cmp(term)) {
+                let start = if i == 0 {
+                    MAGIC.len() as u64
+                } else {
+                    self.blocks[i - 1].end
+                };
+                self.reader.seek(SeekFrom::Start(start))?;
+                Some(read_list(
+                    &mut self.reader,
+                    &mut self.buffer,
+                    &self.blocks[i],
+                    start,
+                )?)
             } else {
-                self.blocks[i - 1].end
+                None
             };
-            self.reader.seek(SeekFrom::Start(start))?;
-            read_list(
-                &mut self.reader,
-                &mut self.buffer,
-                index,
-                self.blocks[i].clone(),
-                start,
-            )?;
+            if let Some(list) = self.overlay.resolve(term, base)
+                && !index.load_term(term.clone(), list)
+            {
+                return Err(CacheError::Invalid);
+            }
         }
         #[cfg(feature = "tracing")]
         tracing::info!(blocks = index.vocabulary_size(), "resident term blocks");

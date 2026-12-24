@@ -101,6 +101,19 @@ macOS or Linux. The file cache is warm. Unless a cache directory is provided
 each process builds an index from scratch. Keep cache directories separate
 when comparing binaries with different snapshot schemas.
 
+For the first cached search after editing files, use a private generated
+tree. The harness sets the edited files back to their previous timestamps
+and changes the bytes without changing the length. Before timing, both
+binaries must match a fresh reference query as a term appears and
+disappears. Each timed iteration uses fresh bytes, with separate cache
+directories for each binary. Generation and edits are outside the timer.
+
+```sh
+cargo build --locked --release -p repo-reaper-workload
+python3 benchmarks/measure_edits.py --scale xl --baseline target/before-rr --runs 7
+python3 benchmarks/measure_edits.py --scale large --edits 64 --runs 7
+```
+
 To measure repeated lookups on a fixed checkout, use a generated evaluation.
 
 ```sh

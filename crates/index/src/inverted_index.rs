@@ -74,6 +74,36 @@ pub struct InvertedIndex<R = DocumentRegistry> {
     document_norms: OnceLock<HashMap<DocId, f64>>,
 }
 
+/// Term-local replacements for a search over a fixed, edited snapshot.
+pub struct PostingOverlay {
+    retired: HashSet<DocId>,
+    additions: HashMap<Term, OwnedPostingList>,
+}
+
+impl PostingOverlay {
+    /// Consume the replacements for one term. A removed document may have
+    /// contained a term that occurs nowhere in its replacement.
+    pub fn resolve(
+        &mut self,
+        term: &Term,
+        base: Option<OwnedPostingList>,
+    ) -> Option<OwnedPostingList> {
+        let additions = self.additions.remove(term);
+        let Some(mut list) = base else {
+            return additions;
+        };
+        if self.retired.len() == 1 {
+            list.remove(*self.retired.iter().next().unwrap());
+        } else if !self.retired.is_empty() {
+            list.discard(&self.retired);
+        }
+        if let Some(changes) = additions {
+            list.upsert_all(changes);
+        }
+        (!list.is_empty()).then_some(list)
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 type TestDocumentSpec<'a> = (&'a str, &'a [(&'a str, u32)], u64);
 
@@ -87,6 +117,22 @@ impl InvertedIndex<DocumentRegistry> {
             documents,
             document_norms: OnceLock::new(),
         }
+    }
+
+    /// Apply file changes to the complete catalog without loading the old
+    /// posting lists. The caller must resolve each requested term once with
+    /// the returned overlay before it can be used for ranking.
+    pub fn project_changes(
+        documents: DocumentRegistry,
+        removed: &[PathBuf],
+        changed: Vec<IndexCorpusDocument>,
+        config: &Config,
+        mode: IndexMode,
+    ) -> (Self, PostingOverlay) {
+        let mut index = Self::from_parts(HashMap::new(), documents);
+        let retired = index.apply_batch(removed, changed, config, mode);
+        let additions = std::mem::take(&mut index.postings);
+        (index, PostingOverlay { retired, additions })
     }
 
     pub fn documents_iter(&self) -> impl Iterator<Item = (&DocId, &DocumentMetadata)> {
@@ -459,15 +505,25 @@ where
     pub fn replace_batch(
         &mut self,
         removed: &[PathBuf],
-        mut changed: Vec<IndexCorpusDocument>,
+        changed: Vec<IndexCorpusDocument>,
         config: &Config,
         mode: IndexMode,
     ) {
+        self.apply_batch(removed, changed, config, mode);
+    }
+
+    fn apply_batch(
+        &mut self,
+        removed: &[PathBuf],
+        mut changed: Vec<IndexCorpusDocument>,
+        config: &Config,
+        mode: IndexMode,
+    ) -> HashSet<DocId> {
+        let mut retired = HashSet::new();
         if removed.is_empty() && changed.is_empty() {
-            return;
+            return retired;
         }
         self.document_norms.take();
-        let mut retired = std::collections::HashSet::new();
         for path in removed {
             if let Some(doc) = self.documents.remove(path) {
                 retired.insert(doc.id);
@@ -504,6 +560,7 @@ where
                 Self::insert_processed_document(&mut self.documents, &mut self.postings, processed)
             },
         );
+        retired
     }
 
     /// Add partial candidates to an ephemeral index, preserving any complete

@@ -20,7 +20,7 @@ pub use corpus::{
 pub use event_log::IndexEvent;
 pub use inverted_index::{
     CorpusStats, IndexBuildReport, IndexBuildResult, IndexMode, InvertedIndex, PositionList,
-    TermDocument, TermFrequencySummary,
+    PostingOverlay, TermDocument, TermFrequencySummary,
 };
 pub use reader::{OwnedPostingList, PostingList, RankedIndexReader};
 pub use repo_reaper_search_kernel::PositionSlice;

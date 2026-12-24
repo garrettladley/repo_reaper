@@ -19,6 +19,8 @@ use repo_reaper_tokenizer::Config;
 use repo_reaper_types::Term;
 use serde::{Deserialize, Serialize};
 
+const MAX_CHANGED_FILES: usize = 256;
+
 type Fingerprints = HashMap<PathBuf, [u8; 32]>;
 
 #[derive(Debug, thiserror::Error)]
@@ -53,7 +55,15 @@ struct Key {
 pub enum Status {
     Built,
     Reused,
-    Updated { changed: usize, removed: usize },
+    Updated {
+        changed: usize,
+        removed: usize,
+    },
+    /// Changes applied to this projection only. The on-disk base is unchanged.
+    Overlay {
+        changed: usize,
+        removed: usize,
+    },
 }
 
 pub struct Loaded {
@@ -180,9 +190,23 @@ struct Delta {
     current: Fingerprints,
 }
 
+impl Delta {
+    /// Bound the cost of reanalyzing edits on subsequent projected reads.
+    /// A larger change set is folded into a new persistent snapshot.
+    fn small(&self) -> bool {
+        self.changed.len() + self.removed.len() <= MAX_CHANGED_FILES
+            && self
+                .changed
+                .iter()
+                .map(|doc| doc.content.len())
+                .sum::<usize>()
+                <= 512 * 1024
+    }
+}
+
 #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.cache.validate", skip_all, fields(files = previous.len())))]
 fn changes(source: &FileSystemIndexCorpus, mut previous: Fingerprints) -> Option<Delta> {
-    let max_files = (previous.len() / 8).clamp(8, 256);
+    let max_files = (previous.len() / 8).clamp(8, MAX_CHANGED_FILES);
     let pending = Mutex::new(Pending::default());
     // On the common unchanged path only borrow a key from the previous map.
     // The mutex is touched solely by workers that discovered a change.
@@ -301,7 +325,26 @@ pub fn prepare(
         && let Some(delta) = changes(&corpus, std::mem::take(&mut snapshot.fingerprints))
     {
         let clean = delta.changed.is_empty() && delta.removed.is_empty();
-        if let Ok((mut index, projection)) = snapshot.read(if clean { selected } else { None }) {
+        if let Some(terms) = selected.filter(|_| delta.small()) {
+            let status = if clean {
+                Status::Reused
+            } else {
+                Status::Overlay {
+                    changed: delta.changed.len(),
+                    removed: delta.removed.len(),
+                }
+            };
+            if let Ok((index, projection)) = snapshot.project(terms, delta, config, layout.mode) {
+                #[cfg(feature = "tracing")]
+                tracing::info!(action = ?status, "cache ready");
+                return Ok(Loaded {
+                    index,
+                    status,
+                    projection: Some(projection),
+                    tracker: None,
+                });
+            }
+        } else if let Ok(mut index) = snapshot.read() {
             let tracker = Tracker {
                 corpus,
                 previous: delta.current,
@@ -324,7 +367,7 @@ pub fn prepare(
             return Ok(Loaded {
                 index,
                 status,
-                projection,
+                projection: None,
                 tracker: selected.is_none().then_some(tracker),
             });
         }

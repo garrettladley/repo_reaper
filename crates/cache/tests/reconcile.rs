@@ -330,3 +330,133 @@ fn same_file_count_can_still_hide_removals_and_new_files() {
     assert_eq!(reopened.status, Status::Reused);
     same_results(&reopened.index, &fresh(root, &cache, &config), &config);
 }
+
+#[test]
+fn edited_projection_merges_lazy_lists_once_and_keeps_the_same_base() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cache = root.join("cache");
+    let config = config();
+    for (path, content) in [
+        ("update.z", "shared oldTag"),
+        ("stable.z", "shared hello world"),
+        ("removed.z", "key"),
+        ("move.z", "left"),
+    ] {
+        fs::write(root.join(path), content).unwrap();
+    }
+    let full = || prepare(root, Some(&cache), &config, LAYOUT, false, None).unwrap();
+    let base = full();
+    let bytes = fs::read(cache.join("ranked.rr")).unwrap();
+    fs::write(root.join("update.z"), "shared shared newTag").unwrap();
+    fs::remove_file(root.join("removed.z")).unwrap();
+    fs::rename(root.join("move.z"), root.join("moved.z")).unwrap();
+    fs::write(root.join("new.z"), "hello shared").unwrap();
+
+    let expect = fresh(root, &cache, &config);
+    let shared = Term("shared".into());
+    let selected = HashSet::from([&shared]);
+    let projected =
+        || prepare(root, Some(&cache), &config, LAYOUT, false, Some(&selected)).unwrap();
+    let mut view = projected();
+    assert_eq!(
+        view.status,
+        Status::Overlay {
+            changed: 3,
+            removed: 2
+        }
+    );
+    assert_eq!(fs::read(cache.join("ranked.rr")).unwrap(), bytes);
+    assert_eq!(view.index.vocabulary_size(), 1);
+    assert_eq!(view.index.get_postings(&shared).unwrap().len(), 3);
+    assert_eq!(
+        view.index.doc_id(Path::new("update.z")),
+        base.index.doc_id(Path::new("update.z"))
+    );
+    assert!(view.index.doc_id(Path::new("move.z")).is_none());
+    assert_eq!(view.index.avg_doc_length(), expect.avg_doc_length());
+    assert_eq!(projected().status, view.status);
+
+    // A concurrent writer replaces the file. Resolve another query against
+    // the original file descriptor and the original in-memory replacements.
+    fs::write(root.join("stable.z"), "unrelated").unwrap();
+    assert!(matches!(full().status, Status::Updated { .. }));
+    assert_eq!(full().status, Status::Reused);
+    for _ in 0..2 {
+        view.include(
+            base.index
+                .postings_iter()
+                .chain(expect.postings_iter())
+                .map(|(term, _)| term),
+        )
+        .unwrap();
+        same_results(&view.index, &expect, &config);
+        assert!(view.index.get_postings(&Term("oldtag".into())).is_none());
+        assert!(view.index.get_postings(&Term("key".into())).is_none());
+        assert_eq!(
+            view.index
+                .get_postings(&Term("newtag".into()))
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+}
+
+#[test]
+fn larger_projections_persist_compacted_snapshots() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cache = root.join("cache");
+    let config = config();
+    let select = HashSet::new();
+    let read = || {
+        prepare(root, Some(&cache), &config, LAYOUT, false, Some(&select))
+            .unwrap()
+            .status
+    };
+    for i in 0..258 {
+        fs::write(root.join(format!("d{i}.z")), "hello").unwrap();
+    }
+    assert_eq!(read(), Status::Built);
+    for i in 0..256 {
+        fs::remove_file(root.join(format!("d{i}.z"))).unwrap();
+    }
+    assert_eq!(
+        read(),
+        Status::Overlay {
+            changed: 0,
+            removed: 256
+        }
+    );
+    fs::remove_file(root.join("d256.z")).unwrap();
+    assert_eq!(
+        read(),
+        Status::Updated {
+            changed: 0,
+            removed: 257
+        }
+    );
+    assert_eq!(read(), Status::Reused);
+    for extra in 0..2 {
+        fs::write(root.join("d257.z"), vec![b' '; 512 * 1024 + extra]).unwrap();
+        if extra == 0 {
+            assert_eq!(
+                read(),
+                Status::Overlay {
+                    changed: 1,
+                    removed: 0
+                }
+            );
+        } else {
+            assert_eq!(
+                read(),
+                Status::Updated {
+                    changed: 1,
+                    removed: 0
+                }
+            );
+        }
+    }
+    assert_eq!(read(), Status::Reused);
+}

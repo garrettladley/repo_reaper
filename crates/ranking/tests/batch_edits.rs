@@ -4,6 +4,7 @@ use std::{
     path::PathBuf,
 };
 
+use repo_reaper_documents::DocumentRegistry;
 use repo_reaper_index::{
     IndexCorpus, IndexCorpusDocument, IndexCorpusScan, IndexMode, InvertedIndex,
 };
@@ -35,38 +36,89 @@ fn doc(id: u8, n: u8) -> IndexCorpusDocument {
     }
 }
 
-quickcheck::quickcheck! {
-    fn edited_index_matches_a_rebuild(raw: Vec<u8>, fielded: bool) -> bool {
-        let config = Config { n_grams:1, stop_words:HashSet::new(), stemmer:Stemmer::create(Algorithm::English) };
-        let mut source = Source::default();
-        let build = |s: &Source| if fielded {
-            InvertedIndex::from_corpus_fielded(s, &config).index
-        } else {
-            InvertedIndex::from_corpus(s, |text| n_gram_transform(text, &config)).index
+fn matches_rebuild(actual: &InvertedIndex, rebuilt: &InvertedIndex, config: &Config) -> bool {
+    if actual.corpus_stats(20) != rebuilt.corpus_stats(20) {
+        return false;
+    }
+    for (term, list) in rebuilt.postings_iter() {
+        let Some(found) = actual.get_postings(term) else {
+            return false;
         };
-        let mode = if fielded { IndexMode::Fielded } else { IndexMode::Plain };
-        let mut actual = build(&source);
-        for batch in raw.chunks(9).take(4) {
-            let removed:Vec<_> = batch.iter().filter(|&&x| x%4==0).map(|&x| doc(x/4,x).path).collect();
-            let changed:Vec<_> = batch.iter().filter(|&&x| x%4!=0).map(|&x| doc(x/4,x)).collect();
-            for p in &removed { source.0.remove(p); }
-            for d in &changed { source.0.insert(d.path.clone(),d.clone()); }
-            actual.replace_batch(&removed, changed, &config, mode);
-            let rebuilt=build(&source);
-            if actual.corpus_stats(20)!=rebuilt.corpus_stats(20) { return false; }
-            for (term, list) in rebuilt.postings_iter() {
-                let Some(found)=actual.get_postings(term) else {return false;};
-                if list.len()!=found.len() {return false;}
-                for (id, row) in list {
-                    let path = &rebuilt.document(id).unwrap().path;
-                    if actual.doc_id(path).and_then(|key| found.get(&key))!=Some(row) {return false;}
-                }
-            }
-            let query = AnalyzedQuery::new_code_search("openGate shared", &config);
-            if RankingAlgo::Code.rank(&actual, &query, 3) != RankingAlgo::Code.rank(&rebuilt, &query, 3) {
+        if list.len() != found.len() {
+            return false;
+        }
+        for (id, row) in list {
+            let path = &rebuilt.document(id).unwrap().path;
+            if actual.doc_id(path).and_then(|key| found.get(&key)) != Some(row) {
                 return false;
             }
         }
-        true
+    }
+    let query = AnalyzedQuery::new_code_search("openGate shared", config);
+    RankingAlgo::Code.rank(actual, &query, 3) == RankingAlgo::Code.rank(rebuilt, &query, 3)
+}
+
+fn check_batches(raw: &[u8], mode: IndexMode) -> bool {
+    let config = Config {
+        n_grams: 1,
+        stop_words: HashSet::new(),
+        stemmer: Stemmer::create(Algorithm::English),
+    };
+    let mut source = Source::default();
+    let build = |s: &Source| {
+        if mode == IndexMode::Plain {
+            InvertedIndex::from_corpus(s, |text| n_gram_transform(text, &config)).index
+        } else {
+            InvertedIndex::with_mode(s, &config, mode).index
+        }
+    };
+    let mut actual = build(&source);
+    for batch in raw.chunks(9).take(4) {
+        let removed: Vec<_> = batch
+            .iter()
+            .filter(|&&x| x % 4 == 0)
+            .map(|&x| doc(x / 4, x).path)
+            .collect();
+        let changed: Vec<_> = batch
+            .iter()
+            .filter(|&&x| x % 4 != 0)
+            .map(|&x| doc(x / 4, x))
+            .collect();
+        for p in &removed {
+            source.0.remove(p);
+        }
+        for d in &changed {
+            source.0.insert(d.path.clone(), d.clone());
+        }
+        let rebuilt = build(&source);
+        let catalog = DocumentRegistry::from_records(actual.documents().cloned()).unwrap();
+        let (mut projected, mut overlay) =
+            InvertedIndex::project_changes(catalog, &removed, changed.clone(), &config, mode);
+        let terms = actual
+            .postings_iter()
+            .chain(rebuilt.postings_iter())
+            .map(|(term, _)| term)
+            .collect::<HashSet<_>>();
+        for term in terms {
+            if let Some(rows) = overlay.resolve(term, actual.get_postings(term).cloned())
+                && !projected.load_term(term.clone(), rows)
+            {
+                return false;
+            }
+        }
+        actual.replace_batch(&removed, changed, &config, mode);
+        if !matches_rebuild(&actual, &rebuilt, &config)
+            || !matches_rebuild(&projected, &rebuilt, &config)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+quickcheck::quickcheck! {
+    fn edited_index_matches_a_rebuild(raw: Vec<u8>, which: u8) -> bool {
+        let modes = [IndexMode::Plain, IndexMode::Lexical, IndexMode::Ranked, IndexMode::Fielded];
+        check_batches(&raw, modes[usize::from(which) % modes.len()])
     }
 }
