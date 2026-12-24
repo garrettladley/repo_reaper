@@ -38,3 +38,28 @@ theorem words {Word : Type} (tokenize : Line → List Word) (xs : List Line) :
   simpa [List.flatMap_map, Function.comp_def] using h
 
 end Retrieval.Heading
+
+namespace Retrieval.Inline
+
+/-- Count whitespace-separated words before the section. When a marker
+    comes late, keep a short lead. The split is between complete words.
+    Tokenization within each word is arbitrary. -/
+theorem split {Word Token : Type} (words : List Word) (tokens : Word → List Token)
+    (lead marker : ℕ) (enough : 2 * lead ≤ words.length)
+    (minimum : 2 ≤ lead) (after : 2 ≤ marker) (inside : marker < words.length) :
+    let atWord := if 2 * lead < marker then lead else marker
+    let title := words.take atWord
+    let body := words.drop atWord
+    2 ≤ title.length ∧ title.length ≤ 2 * lead ∧ body ≠ [] ∧
+      title.flatMap tokens ++ body.flatMap tokens = words.flatMap tokens := by
+  dsimp only
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · rw [List.length_take]; split <;> omega
+  · rw [List.length_take]; split <;> omega
+  · intro empty
+    have h := congrArg List.length empty
+    rw [List.length_drop, List.length_nil] at h
+    split at h <;> omega
+  · rw [← List.flatMap_append, List.take_append_drop]
+
+end Retrieval.Inline

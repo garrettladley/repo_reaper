@@ -65,8 +65,8 @@ fn importance(
         return query_term.weight;
     }
     let mut weight = 1.0 + 0.30 * f64::from(query_term.frequency.min(10)).ln();
-    let issue = names.multiline && weights.file;
-    let body = names.multiline && !names.title.contains(term);
+    let issue = names.has_body() && weights.file;
+    let body = names.has_body() && !names.title.contains(term);
     if body {
         weight *= weights.body;
     }
@@ -125,7 +125,11 @@ fn path_weight(names: &CodeHints, path: &std::path::Path, base: f64) -> f64 {
                     && std::path::Path::new(reference).ends_with(path)))
     });
     let boost = if qualified { 1.8 } else { 1.15 };
-    if names.multiline { base * boost } else { boost }
+    if names.has_body() {
+        base * boost
+    } else {
+        boost
+    }
 }
 
 fn path_references<'a>(names: &'a CodeHints, path: &std::path::Path) -> Option<&'a [String]> {
@@ -197,7 +201,7 @@ impl<'a> Plan<'a> {
             || query.intent() == repo_reaper_query::QueryIntent::Path;
         let profile = code_weights(
             names.exact.len(),
-            names.multiline,
+            names.has_body(),
             structured,
             names.declaration,
         );
@@ -205,7 +209,7 @@ impl<'a> Plan<'a> {
             identifier: f64::from(profile.identifier) / 100.0,
             ..FILE
         };
-        let broad = !names.multiline
+        let broad = !names.has_body()
             && names.exact.len() >= 4
             && names.quoted.is_empty()
             && !names.named_symbol
@@ -215,7 +219,7 @@ impl<'a> Plan<'a> {
             terms: Self::weighted_terms(index, query, weights),
             average: index.avg_doc_length().max(1.0),
             fields: FieldWeights::from(profile),
-            opening: names.multiline && query.allows_implicit_proximity(),
+            opening: names.has_body() && query.allows_implicit_proximity(),
             broad,
             whole_phrase: 0.0,
         };
@@ -234,7 +238,7 @@ impl<'a> Plan<'a> {
         let names = query.code_hints();
         // In a short list of keywords no single filename represents the
         // whole request. Use a heading for prose, issues and inline code.
-        let use_heading = names.multiline || names.exact.len() >= 4 || !names.quoted.is_empty();
+        let use_heading = names.has_body() || names.exact.len() >= 4 || !names.quoted.is_empty();
         let mut terms = query
             .terms()
             .filter_map(|(term, info)| {
@@ -596,13 +600,14 @@ pub(crate) fn explain(
 
 pub(crate) fn phrase_config(query: &AnalyzedQuery) -> Option<crate::ProximityConfig> {
     // Full issue descriptions frequently contain unrelated strings in logs or examples.
-    (!query.original_text().contains('\n') && !query.phrases().is_empty()).then_some(
-        crate::ProximityConfig {
-            window: 0,
-            phrase_boost: 2.0,
-            proximity_boost: 0.0,
-        },
-    )
+    (!query.phrases().is_empty()
+        && !query.original_text().contains('\n')
+        && !query.code_hints().has_body())
+    .then_some(crate::ProximityConfig {
+        window: 0,
+        phrase_boost: 2.0,
+        proximity_boost: 0.0,
+    })
 }
 
 #[cfg(test)]

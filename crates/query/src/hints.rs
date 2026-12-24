@@ -30,6 +30,7 @@ pub struct CodeHints {
     pub exact: HashMap<String, Mention>,
     pub quoted: HashSet<String>,
     pub multiline: bool,
+    inline_body: bool,
     pub named_symbol: bool,
     /// A declaration keyword followed by a single name.
     pub declaration: bool,
@@ -83,7 +84,44 @@ fn mark_heading<'a>(
     })
 }
 
+// A pasted issue can lose its newlines but retain a section heading,
+// comment or code fence. Bound the inferred heading so a late example
+// cannot turn the entire report into a title. Keep quoted queries intact.
+fn inline_sections(line: &str) -> Option<(&str, &str)> {
+    const LEAD: usize = 12;
+    const MIN_WORDS: usize = 2 * LEAD;
+    // Each word needs at least a byte and adjacent words need a separator.
+    if line.len() < 2 * MIN_WORDS - 1 {
+        return None;
+    }
+    let trimmed = line.trim();
+    if (trimmed.starts_with('"') && trimmed.ends_with('"')) || !line.contains(['#', '`', '~', '<'])
+    {
+        return None;
+    }
+    let mut words = line.split_whitespace();
+    words.clone().nth(MIN_WORDS - 1)?;
+    let (before, section) = words.clone().enumerate().skip(2).find(|&(_, word)| {
+        word == "#"
+            || word.starts_with("##")
+            || word.starts_with("<!--")
+            || word.starts_with("```")
+            || word.starts_with("~~~")
+    })?;
+    let body = if before > 2 * LEAD {
+        words.nth(LEAD)?
+    } else {
+        section
+    };
+    Some(line.split_at(body.as_ptr().addr() - line.as_ptr().addr()))
+}
+
 impl CodeHints {
+    /// True for a physical or inferred section following the heading.
+    pub fn has_body(&self) -> bool {
+        self.multiline || self.inline_body
+    }
+
     pub fn parse(text: &str) -> Self {
         Self::with_stop_words(text, None)
     }
@@ -91,11 +129,19 @@ impl CodeHints {
     pub(crate) fn with_stop_words(text: &str, stop: Option<&HashSet<String>>) -> Self {
         let mut lines = text.lines().filter(|s| !s.trim().is_empty()).peekable();
         let first = lines.next().unwrap_or(text);
+        let multiline = lines.peek().is_some();
+        let sections = if multiline {
+            None
+        } else {
+            inline_sections(first)
+        };
+        let (first, body) = sections.map_or((first, None), |(head, body)| (head, Some(body)));
         let mut names = CodeHints {
-            multiline: lines.peek().is_some(),
+            multiline,
+            inline_body: body.is_some(),
             ..CodeHints::default()
         };
-        let words = mark_heading(first, lines)
+        let words = mark_heading(first, body.into_iter().chain(lines))
             .flat_map(|(line, title)| lexemes(line).map(move |word| (word, title)));
         for (word, in_title) in words {
             let lower = word.to_lowercase();
@@ -116,7 +162,7 @@ impl CodeHints {
                     .windows(2)
                     .any(|w| w[0].is_ascii_alphabetic() && w[1].is_ascii_digit());
         }
-        if !names.multiline && names.exact.len() == 2 {
+        if !names.has_body() && names.exact.len() == 2 {
             let mut pair = first.split_ascii_whitespace();
             names.declaration = pair
                 .next()
@@ -151,7 +197,7 @@ impl CodeHints {
     /// collected first, so the order of the two spellings doesn't matter.
     #[inline]
     pub(crate) fn note_component(&mut self, source: &str, token: &str) {
-        if self.multiline
+        if self.has_body()
             && self.named_symbol
             && token != source
             && named_symbol(source)
@@ -176,7 +222,7 @@ impl CodeHints {
             }
             _ => {}
         }
-        if self.multiline
+        if self.has_body()
             && let Some(tokens) = tokenize_identifier(word)
         {
             self.title.extend([tokens.exact, tokens.compound]);
@@ -193,6 +239,26 @@ mod tests {
 
     use super::CodeHints;
     use crate::AnalyzedQuery;
+
+    #[test]
+    fn collapsed_sections_preserve_literals_and_use_whole_words() {
+        let title = "Заголовок 名称";
+        for marker in ["##", "#", "<!--", "```rs", "~~~"] {
+            let line = format!("{title}\u{3000}{marker} {}", "body ".repeat(21));
+            let (head, body) = super::inline_sections(&line).unwrap();
+            assert_eq!(head.trim(), title);
+            assert!(body.starts_with(marker));
+            let hints = CodeHints::parse(&line);
+            assert!(hints.has_body());
+            assert!(!hints.multiline);
+            assert!(hints.exact["名称"].in_title);
+            assert!(!hints.exact["body"].in_title);
+            assert!(super::inline_sections(&format!("  \"{line}\" ")).is_none());
+        }
+        assert!(super::inline_sections(&format!("{title} ## {}", "body ".repeat(20))).is_none());
+        assert!(super::inline_sections(&"long prose ".repeat(40)).is_none());
+        assert!(super::inline_sections(&"Ref #12 ".repeat(40)).is_none());
+    }
 
     #[test]
     fn introductory_lines_are_searchable_but_do_not_set_the_topic() {
@@ -280,6 +346,14 @@ mod tests {
     }
 
     quickcheck::quickcheck! {
+        fn inferred_sections_do_not_change_the_token_stream(head:String, tail:String, count:u8)->bool {
+            let line = format!("{head} {} ## {tail} {}", "名前\t".repeat(usize::from(count%40)), "word ".repeat(22));
+            let Some((title, body)) = super::inline_sections(&line) else {return true};
+            let n=title.split_whitespace().count();
+            (2..=24).contains(&n) && !body.is_empty() && [title, body].concat()==line
+                && super::lexemes(title).chain(super::lexemes(body)).eq(super::lexemes(&line))
+        }
+
         fn mark_one_heading_in_order(lines:Vec<String>) -> bool {
             let Some((first, rest)) = lines.split_first() else { return true };
             let picked = lines.iter().position(|s| !super::introduction(s)).unwrap_or(lines.len()-1);

@@ -30,7 +30,7 @@ impl Plan<'_> {
     }
 
     pub(super) fn recognize_literal(&mut self, query: &AnalyzedQuery) {
-        if self.names.multiline {
+        if self.names.has_body() {
             return;
         }
         let text = query.original_text().trim();
