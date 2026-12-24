@@ -169,12 +169,16 @@ impl Names {
         weight * (query_term.weight / f64::from(query_term.frequency))
     }
 
+    #[inline]
     fn context_weight(&self, metadata: &DocumentMetadata) -> f64 {
         let base = self.role_weight(metadata);
         if self.paths.is_empty() {
             return base;
         }
-        let path = &metadata.path;
+        self.path_weight(&metadata.path, base)
+    }
+
+    fn path_weight(&self, path: &std::path::Path, base: f64) -> f64 {
         let Some(references) = path
             .file_name()
             .and_then(|s| s.to_str())
@@ -192,6 +196,7 @@ impl Names {
         if self.multiline { base * boost } else { boost }
     }
 
+    #[inline]
     fn role_weight(&self, metadata: &DocumentMetadata) -> f64 {
         let flags = &metadata.quality_signals;
         if flags.generated || flags.vendor {

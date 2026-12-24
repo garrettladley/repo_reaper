@@ -227,6 +227,7 @@ impl RankedIndexReader for InvertedIndex {
         InvertedIndex::documents(self).collect()
     }
 
+    #[inline]
     fn document(&self, id: DocId) -> Option<&DocumentMetadata> {
         InvertedIndex::document(self, id)
     }

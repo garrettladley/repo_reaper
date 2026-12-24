@@ -223,6 +223,7 @@ impl DocumentCatalog for DocumentRegistry {
         Some(metadata)
     }
 
+    #[inline]
     fn get(&self, id: DocId) -> Option<&DocumentMetadata> {
         self.documents.get(id)
     }

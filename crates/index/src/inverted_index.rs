@@ -353,6 +353,7 @@ where
         self.documents.doc_id(path)
     }
 
+    #[inline]
     pub fn document(&self, id: DocId) -> Option<&DocumentMetadata> {
         self.documents.get(id)
     }
