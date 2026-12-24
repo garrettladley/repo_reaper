@@ -1,0 +1,146 @@
+//! Query evidence shared by file scoring, explanations and passage extraction.
+use std::collections::{HashMap, HashSet};
+
+use repo_reaper_tokenizer::{lexemes, tokenize_identifier};
+
+/// How an exact normalized word occurs in the query.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct Mention {
+    pub in_title: bool,
+    pub symbol: bool,
+}
+
+/// Original spelling, title, path and document intent evidence.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct CodeHints {
+    pub title: HashSet<String>,
+    pub exact: HashMap<String, Mention>,
+    pub quoted: HashSet<String>,
+    pub multiline: bool,
+    pub named_symbol: bool,
+    pub wants_docs: bool,
+    pub wants_tests: bool,
+    pub wants_config: bool,
+    pub wants_resources: bool,
+    pub paths: HashMap<String, Vec<String>>,
+}
+
+fn named_symbol(word: &str) -> bool {
+    word.contains('_')
+        || word
+            .as_bytes()
+            .windows(2)
+            .any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase())
+}
+
+impl CodeHints {
+    pub fn parse(text: &str) -> Self {
+        let mut lines = text.lines().filter(|s| !s.trim().is_empty()).peekable();
+        let first = lines.next().unwrap_or(text);
+        let mut names = CodeHints {
+            multiline: lines.peek().is_some(),
+            ..CodeHints::default()
+        };
+        let title = lexemes(first).map(|word| (word, true));
+        let rest = lines.flat_map(lexemes).map(|word| (word, false));
+        for (word, in_title) in title.chain(rest) {
+            let lower = word.to_lowercase();
+            if in_title {
+                names.note_title(word, &lower);
+            }
+            let entry = names.exact.entry(lower).or_default();
+            entry.in_title |= in_title;
+            let symbol = named_symbol(word);
+            names.named_symbol |= symbol;
+            entry.symbol |= symbol
+                || word
+                    .as_bytes()
+                    .windows(2)
+                    .any(|w| w[0].is_ascii_alphabetic() && w[1].is_ascii_digit());
+        }
+        for quoted in text.split('`').skip(1).step_by(2).filter(|s| s.len() <= 96) {
+            names.quoted.extend(lexemes(quoted).map(str::to_lowercase));
+        }
+        for reference in text
+            .split(|c: char| {
+                !(repo_reaper_tokenizer::identifier::is_lexeme_char(c)
+                    || matches!(c, '/' | '\\' | '.'))
+            })
+            .filter(|s| s.contains('.') && s.len() < 1024)
+            .take(128)
+        {
+            let path = reference.trim_matches(['.', '/', '\\']).replace('\\', "/");
+            let file = path.rsplit('/').next().unwrap_or_default();
+            if let Some((stem, ext)) = file.rsplit_once('.')
+                && !stem.is_empty()
+                && ext.bytes().any(|c| c.is_ascii_alphabetic())
+            {
+                names.paths.entry(file.to_owned()).or_default().push(path);
+            }
+        }
+        names
+    }
+
+    fn note_title(&mut self, word: &str, lower: &str) {
+        match lower {
+            "docs" | "documentation" | "readme" | "tutorial" | "changelog" => {
+                self.wants_docs = true
+            }
+            "translations" | "translation" | "locale" | "i18n" | "localization" | "lockfile" => {
+                self.wants_resources = true
+            }
+            "test" | "tests" | "spec" | "specs" | "fixtures" => self.wants_tests = true,
+            "config" | "configuration" | "configure" | "settings" | "manifest" => {
+                self.wants_config = true
+            }
+            _ => {}
+        }
+        if self.multiline
+            && let Some(tokens) = tokenize_identifier(word)
+        {
+            self.title.extend([tokens.exact, tokens.compound]);
+            self.title.extend(tokens.parts);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::HashMap, ptr, thread};
+
+    use repo_reaper_types::Term;
+
+    use super::CodeHints;
+    use crate::AnalyzedQuery;
+
+    #[test]
+    fn concurrent_readers_and_expansions_share_the_original_analysis() {
+        let query =
+            AnalyzedQuery::from_weights("read `packFile`\nsee lib/parse.rs:80", HashMap::new());
+        assert!(query.hints.get().is_none());
+        thread::scope(|scope| {
+            let first = scope.spawn(|| query.code_hints());
+            let other = query.code_hints();
+            assert!(ptr::eq(first.join().unwrap(), other));
+        });
+        let mut expanded = query.clone();
+        expanded.add_feedback_terms(HashMap::from([(Term("another".to_owned()), 2.0)]));
+        assert!(ptr::eq(query.code_hints(), expanded.code_hints()));
+        assert!(expanded.code_hints().quoted.contains("packfile"));
+        assert!(!expanded.code_hints().exact.contains_key("another"));
+        assert!(query.is_empty());
+        assert!(!expanded.is_empty());
+    }
+
+    quickcheck::quickcheck! {
+        fn memoized_hints_match_fresh_parsing(text:String,word:String)->bool {
+            let mut query = AnalyzedQuery::from_weights(&text, HashMap::new());
+            let expected=CodeHints::parse(&text);
+            let before = query.code_hints() == &expected;
+            query.add_feedback_terms(HashMap::from([(Term(word),1.0)]));
+            before && query.code_hints() == &expected
+        }
+    }
+}

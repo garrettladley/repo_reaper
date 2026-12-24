@@ -983,3 +983,29 @@ theorem extend_limit {Word : Type} (unique : List Word) (n m : ℕ) (le : n ≤ 
   simp [List.take_take, min_eq_left le]
 
 end Retrieval.Literals
+
+namespace Retrieval.Query
+
+/-- Each step can update term weights or add feedback. The text those
+    weights came from is immutable. Both ordinary and cached consumers
+    still observe each step's current weights. -/
+theorem reuse_analysis {Text Hints Weights Output : Type}
+    (parse : Text → Hints) (analysis : Hints)
+    (steps : List (Text × Weights → Text × Weights))
+    (preserve : ∀ update ∈ steps, ∀ state, (update state).1 = state.1)
+    (consume : Hints → Weights → Output) (start : Text × Weights)
+    (fresh : analysis = parse start.1) :
+    ((steps.scanl (fun state update => update state) start).map
+      (fun state => consume analysis state.2)) =
+    ((steps.scanl (fun state update => update state) start).map
+      (fun state => consume (parse state.1) state.2)) := by
+  induction steps generalizing start with
+  | nil => simp [fresh]
+  | cons step rest ih =>
+    have keep := preserve step (by simp) start
+    have tail := ih (fun u hu => preserve u (by simp [hu])) (step start)
+      (by rw [keep, fresh])
+    simp only [List.scanl_cons, List.map_cons]
+    exact congrArg₂ List.cons (by rw [fresh]) tail
+
+end Retrieval.Query

@@ -1,9 +1,14 @@
 //! Query analysis and expansion.
 
+mod hints;
 mod probes;
 
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, OnceLock},
+};
 
+pub use hints::{CodeHints, Mention};
 pub use probes::suggest_literals;
 use repo_reaper_tokenizer::{AnalyzerProfile, Config, n_gram_transform};
 use repo_reaper_types::{AnalyzerField, FileType, Term};
@@ -11,6 +16,7 @@ use repo_reaper_types::{AnalyzerField, FileType, Term};
 #[derive(Clone, Debug)]
 pub struct AnalyzedQuery {
     original_text: String,
+    hints: OnceLock<Arc<CodeHints>>,
     intent: QueryIntent,
     terms: BTreeMap<Term, QueryTerm>,
     phrases: Vec<QueryPhrase>,
@@ -152,6 +158,7 @@ impl AnalyzedQuery {
 
         Self {
             original_text: original_text.into(),
+            hints: OnceLock::new(),
             intent,
             terms,
             phrases,
@@ -189,6 +196,7 @@ impl AnalyzedQuery {
 
         Self {
             original_text: original_text.into(),
+            hints: OnceLock::new(),
             intent,
             terms,
             phrases: Vec::new(),
@@ -197,6 +205,14 @@ impl AnalyzedQuery {
 
     pub fn original_text(&self) -> &str {
         &self.original_text
+    }
+
+    /// Lexical evidence depends only on the immutable original text.
+    /// Expanded queries can reuse it even when their term weights change.
+    #[inline]
+    pub fn code_hints(&self) -> &CodeHints {
+        self.hints
+            .get_or_init(|| Arc::new(CodeHints::parse(&self.original_text)))
     }
 
     pub fn intent(&self) -> QueryIntent {

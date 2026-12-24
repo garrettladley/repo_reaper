@@ -132,6 +132,34 @@ fn scale(c: &mut Criterion) {
         }
         rank.finish();
 
+        // Include analysis on every request. The rank-only benchmarks above
+        // deliberately reuse their parsed queries.
+        let issue = format!(
+            "Order status update fails during job processing\n\
+             Calling `{rare}` leaves the customer status unchanged.\n{}",
+            (0..16)
+                .map(|i| format!("worker_{i}: retry job for order_{i} returned a stale status\n"))
+                .collect::<String>()
+        );
+        let mut request = c.benchmark_group(format!("request/{size}"));
+        for (kind, text) in [("identifier", rare), ("issue", issue.as_str())] {
+            request.bench_function(kind, |b| {
+                b.iter(|| {
+                    let query = AnalyzedQuery::new_code_search(black_box(text), &config);
+                    black_box(RankingAlgo::Code.rank(&index, &query, 10));
+                    black_box(PassageQuery::new(&index, &query, &config));
+                })
+            });
+            request.bench_function(format!("explain-{kind}"), |b| {
+                b.iter(|| {
+                    let query = AnalyzedQuery::new_code_search(black_box(text), &config);
+                    black_box(RankingAlgo::Code.rank_with_explanations(&index, &query, 10));
+                    black_box(PassageQuery::new(&index, &query, &config));
+                })
+            });
+        }
+        request.finish();
+
         let source_path = fixture.examples[0]["results"][0]["path"].as_str().unwrap();
         let source = fs::read_to_string(root.join(source_path)).unwrap();
         let query = AnalyzedQuery::new_code_search(rare, &config);
