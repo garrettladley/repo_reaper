@@ -359,6 +359,7 @@ fn eval_passages_agree_with_search_and_omit_source() {
     assert!(out.status.success(), "{out:?}");
     assert!(!String::from_utf8_lossy(&out.stdout).contains("private_code"));
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["corpus"]["indexed_documents"], 1);
     let hit = hits(search(root, &["targetName", "src", "--json"]))
         .pop()
         .unwrap();
@@ -367,4 +368,54 @@ fn eval_passages_agree_with_search_and_omit_source() {
         assert_eq!(predicted[key], hit[key]);
     }
     assert_eq!(report["passages"][1], serde_json::json!([]));
+}
+
+#[test]
+fn eval_coverage_distinguishes_parent_ignores_from_skipped_sources() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join(".git")).unwrap();
+    fs::write(root.join(".gitignore"), "target/\n").unwrap();
+    fs::create_dir_all(root.join("src/target")).unwrap();
+    fs::write(root.join("src/target/a.rs"), "nested_unique_token").unwrap();
+    fs::write(root.join("src/b.rs"), "other").unwrap();
+    fs::write(root.join("src/binary"), b"bad\0data").unwrap();
+    let payload = serde_json::json!({
+        "local_root": root.join("src"),
+        "examples": [
+            {"query":"nested_unique_token","query_shape":"conceptual","narrative":"","results":[]}
+        ]
+    });
+    fs::write(root.join("eval.json"), payload.to_string()).unwrap();
+    for (respect, indexed, found) in [("true", 1, 0), ("false", 2, 1)] {
+        let out = search(
+            root,
+            &[
+                "--evaluate",
+                "--eval-data",
+                "eval.json",
+                "--eval-format",
+                "json",
+                "--respect-gitignore",
+                respect,
+            ],
+        );
+        assert!(out.status.success(), "{out:?}");
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(report.get("passages").is_none());
+        assert_eq!(
+            report["corpus"],
+            serde_json::json!({
+                "indexed_documents": indexed, "skipped_documents": 1,
+                "respect_gitignore": respect == "true",
+            })
+        );
+        assert_eq!(
+            report["file_retrieval"]["queries"][0]["retrieved_docs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            found
+        );
+    }
 }

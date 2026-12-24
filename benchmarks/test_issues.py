@@ -70,7 +70,7 @@ diff --git a/new b/new
         result = summarize({'x': row}, {'x': old}, compare_probes=True)
         self.assertEqual(result['changed_sessions'], 1)
         for change in [dict(context=2), dict(transport='lines'), dict(issue_hash='other'),
-                       dict(mode='run'), dict(issue_hash=None), dict(base='other')]:
+                       dict(mode='run'), dict(issue_hash=None), dict(base='other'), dict(corpus_policy='other')]:
             with self.assertRaises(ValueError):
                 summarize({'x': row}, {'x': {**old, **change}}, compare_probes=True)
 

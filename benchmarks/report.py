@@ -106,7 +106,7 @@ def validate(rows):
         raise ValueError('no tasks in the requested subset')
     first = next(iter(rows.values()))
     for ident, row in rows.items():
-        if (any(row.get(key) != first.get(key) for key in ('binary', 'algo', 'split', 'mode'))
+        if (any(row.get(key) != first.get(key) for key in ('binary', 'algo', 'split', 'mode', 'corpus_policy'))
                 or ('windows' in first) != ('windows' in row)):
             raise ValueError(f'mixed run settings for {ident}')
         if row['ranked'].keys() != first['ranked'].keys():
@@ -139,6 +139,8 @@ def summarize(rows, baseline=None, k=10, *, compare_probes=False, compare_alloca
         validate(baseline)
         for ident, row in rows.items():
             old = baseline[ident]
+            if row.get('corpus_policy') != old.get('corpus_policy'):
+                raise ValueError(f'different corpus policy for {ident}')
             if any(row[key] != old[key] for key in
                    ('repo', 'dataset', 'base', 'relevant', 'files', 'bytes', 'missing')):
                 raise ValueError(f'different input for {ident}')
@@ -162,6 +164,8 @@ def summarize(rows, baseline=None, k=10, *, compare_probes=False, compare_alloca
         'seconds': sum(row['seconds'] for row in rows.values()),
         'k': k,
     }
+    if next(iter(rows.values())).get('mode') == 'run':
+        summary['checked_file_counts'] = sum(bool(row.get('checked_count')) for row in rows.values())
     if 'windows' in next(iter(rows.values())):
         compare_spans = baseline is not None and 'windows' in next(iter(baseline.values()))
         summary['passages'] = passages(rows, k, baseline if compare_spans else None, compare_allocation)

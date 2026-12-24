@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from swebench import PER_REPO, cohort, evaluation_tree, run, session, task_dir
+from swebench import PER_REPO, cohort, evaluate, evaluation_tree, isolated_environment, run, session, task_dir
 
 
 class ExtendedRetrievalTest(unittest.TestCase):
@@ -47,6 +47,40 @@ class ExtendedRetrievalTest(unittest.TestCase):
                 raise RuntimeError('stop')
         self.assertTrue(data.exists())
 
+    def test_corpus_boundary_is_empty_and_outside_the_search_tree(self):
+        (self.root / 'tree').mkdir()
+        env = isolated_environment(self.root)
+        self.assertEqual(env['HOME'], env['XDG_CONFIG_HOME'])
+        marker = self.root / '.git'
+        self.assertEqual(Path(env['HOME']), marker)
+        self.assertFalse(list((self.root / 'tree').iterdir()))
+        self.assertEqual(isolated_environment(self.root), env)
+        (marker / 'config').write_text('preserve')
+        with self.assertRaises(ValueError):
+            isolated_environment(self.root)
+        self.assertEqual((marker / 'config').read_text(), 'preserve')
+
+    def test_reject_incomplete_walk_even_if_ranking_looks_plausible(self):
+        task = dict(id='test', repo='org/name', base='rev', dataset='verified')
+        data = dict(queries={'title': 'term'}, literals=['term'], files=2, rg=[])
+        (self.root / 'test.json').write_text(json.dumps(data))
+        coverage = dict(indexed_documents=2, skipped_documents=0, respect_gitignore=False)
+        report = dict(file_retrieval=dict(queries=[dict(query='term', retrieved_docs=['a'])]))
+
+        def check(extra):
+            with patch('swebench.subprocess.check_output', return_value=json.dumps({**report, **extra})) as cmd:
+                row = evaluate(self.root, task, Path('rr'), None, 5, dest=self.root)
+                argv = cmd.call_args.args[0]
+                self.assertEqual(argv[argv.index('--respect-gitignore') + 1], 'false')
+                self.assertEqual(Path(cmd.call_args.kwargs['env']['HOME']), self.root / '.git')
+                return row
+
+        self.assertTrue(check(dict(corpus=coverage))['checked_count'])
+        self.assertNotIn('checked_count', check({}))
+        for bad in [dict(indexed_documents=1), dict(skipped_documents=1), dict(respect_gitignore=True)]:
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'coverage'):
+                check(dict(corpus={**coverage, **bad}))
+
     def test_paired_runs_reuse_one_tree_and_resume_partial_pairs(self):
         seen = []
 
@@ -78,6 +112,14 @@ class ExtendedRetrievalTest(unittest.TestCase):
             self.assertEqual([b for b, _ in seen], ['old'])
             self.assertEqual([json.loads(t)['id'] for t in ref.read_text().splitlines()],
                              [t['id'] for t in self.tasks])
+            saved = ref.read_text()
+            legacy = list(map(json.loads, saved.splitlines()))
+            for record in legacy:
+                del record['corpus_policy']
+            ref.write_text(''.join(json.dumps(row) + '\n' for row in legacy))
+            with self.assertRaisesRegex(ValueError, 'corpus policy'):
+                run(self.args, self.tasks)
+            ref.write_text(saved)
             self.args.binary.write_bytes(b'different')
             with self.assertRaises(ValueError):
                 run(self.args, self.tasks)

@@ -77,6 +77,18 @@ portion of both samples.
 * Materialize regular UTF-8 blobs through 1 MiB, including tests, fixtures and
   docs. Exclude NUL-containing files, ignore-control files, links and submodules.
   Use the same tree for every method. Missing gold files count as misses.
+  Disable ignore rules explicitly. For older evaluation binaries that always
+  use Git rules, an empty `.git` directory beside the generated tree stops
+  parent discovery and supplies an empty home for global excludes. It contains
+  no Git data. This keeps a surrounding checkout's rules from hiding nested
+  directories such as `tests/target`. Use fresh outputs after changing this
+  policy. Runs with different policies cannot be combined.
+* Evaluation JSON includes `corpus.indexed_documents`, `skipped_documents`
+  and `respect_gitignore`. Reject a nonzero skip count, enabled ignores or
+  any difference from the materialized document count. Reports record the
+  number of issues checked as `checked_file_counts`. Older references omit
+  these counters. A count check assumes all indexed paths are unique and
+  confined to the intended tree. Keep inputs immutable during the run.
 * Derive three searches **only from the problem statement**. Use its first
   nonempty line (title), up to three case-sensitive literals chosen by identifier
   shape, code formatting, title presence and repetition, and the complete

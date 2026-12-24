@@ -152,13 +152,19 @@ pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Re
     );
     let corpus = FileSystemIndexCorpus::new(&index_root, Some(&index_root))
         .with_respect_gitignore(args.respect_gitignore);
-    let inverted_index = InvertedIndex::with_terms(
+    let build = InvertedIndex::with_terms(
         &corpus,
         config,
         args.ranking_algorithm.index_mode(),
         terms.as_ref(),
-    )
-    .index;
+    );
+    let coverage = CorpusCoverage {
+        indexed_documents: build.report.indexed_document_count,
+        skipped_documents: build.report.skipped_document_count(),
+        respect_gitignore: args.respect_gitignore,
+    };
+    drop(build.report);
+    let inverted_index = build.index;
 
     let queries = evaluation_data
         .examples
@@ -253,6 +259,11 @@ pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Re
         return Ok(());
     }
 
+    let mut json_report = JsonReport {
+        report: &evaluation_report,
+        corpus: coverage,
+        passages: None,
+    };
     match args.eval_format {
         EvalOutputFormat::Pretty => print_pretty_evaluation(&evaluation_report),
         EvalOutputFormat::Json if args.eval_passages => {
@@ -288,16 +299,11 @@ pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Re
                         .collect::<Result<Vec<_>>>()
                 })
                 .collect::<Result<Vec<_>>>()?;
-            serde_json::to_writer(
-                std::io::stdout().lock(),
-                &PassageReport {
-                    report: &evaluation_report,
-                    passages,
-                },
-            )?;
+            json_report.passages = Some(passages);
+            serde_json::to_writer(std::io::stdout().lock(), &json_report)?;
         }
         EvalOutputFormat::Json => {
-            let json = serde_json::to_string_pretty(&evaluation_report)
+            let json = serde_json::to_string_pretty(&json_report)
                 .context("failed to serialize evaluation report")?;
             println!("{json}");
         }
@@ -315,10 +321,19 @@ struct PredictedRange {
 }
 
 #[derive(serde::Serialize)]
-struct PassageReport<'a> {
+struct CorpusCoverage {
+    indexed_documents: usize,
+    skipped_documents: usize,
+    respect_gitignore: bool,
+}
+
+#[derive(serde::Serialize)]
+struct JsonReport<'a> {
     #[serde(flatten)]
     report: &'a EvaluationReport,
-    passages: Vec<Vec<Option<PredictedRange>>>,
+    corpus: CorpusCoverage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    passages: Option<Vec<Vec<Option<PredictedRange>>>>,
 }
 
 fn print_pretty_evaluation(evaluation: &repo_reaper_evaluation::metrics::EvaluationReport) {

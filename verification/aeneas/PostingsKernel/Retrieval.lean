@@ -1157,6 +1157,13 @@ end Retrieval.Context
 
 namespace Retrieval.Sample
 
+/-- A scan restricted to unique paths in a fixed prepared tree cannot
+    omit a path if its document count agrees with the prepared count. -/
+theorem complete_scan (indexed prepared : Finset α)
+    (inside : indexed ⊆ prepared) (count : indexed.card = prepared.card) :
+    indexed = prepared := by
+  exact Finset.eq_of_subset_of_card_le inside count.ge
+
 /-- In each repository the two cohorts preserve the full issue order
     and share no issue identifiers, even when the repository is small. -/
 theorem partition (ids : List α) (unique : ids.Nodup) (cap : ℕ) :

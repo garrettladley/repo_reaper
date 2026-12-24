@@ -28,6 +28,7 @@ DATASETS = {
 }
 PER_REPO = 6
 MAX_BYTES = 1024 * 1024
+CORPUS_POLICY = 'isolated-text-v1'
 
 
 def digest(text):
@@ -197,6 +198,17 @@ def session(cache, task, strategy, binary, timeout):
     return literals, digest(json.dumps(inputs, sort_keys=True)), elapsed
 
 
+def isolated_environment(dest):
+    """Stop ancestor Git discovery outside the input and suppress global excludes."""
+    # Older binaries always enable Git ignores in evaluation mode, even
+    # with the flag disabled. An empty sibling of tree is a walk boundary.
+    boundary = (dest / '.git').absolute()
+    boundary.mkdir(exist_ok=True)
+    if boundary.is_symlink() or any(boundary.iterdir()):
+        raise ValueError('expected an empty benchmark boundary')
+    return {**os.environ, 'HOME': str(boundary), 'XDG_CONFIG_HOME': str(boundary)}
+
+
 def evaluate(cache, task, binary, algo, timeout, lines=None, pipeline=False, strategy='fixed',
              transport='lines', context_lines=None, dest=None):
     dest = dest or task_dir(cache, task)
@@ -224,15 +236,23 @@ def evaluate(cache, task, binary, algo, timeout, lines=None, pipeline=False, str
     with tempfile.NamedTemporaryFile(mode='w', dir=cache) as payload:
         json.dump(request, payload)
         payload.flush()
-        args = [binary, '--evaluate', '--eval-data', payload.name, '--eval-format', 'json', '--top-n', '10']
+        args = [binary, '--evaluate', '--eval-data', payload.name, '--eval-format', 'json',
+                '--top-n', '10', '--respect-gitignore', 'false']
         if lines or context_lines:
             args += ['--eval-passages', *budget_args(lines, context_lines)]
         if algo:
             args += ['--ranking-algorithm', algo]
+        env = isolated_environment(dest)
         start = time.perf_counter()
-        output = subprocess.check_output(args, timeout=timeout)
+        output = subprocess.check_output(args, timeout=timeout, env=env)
         elapsed = time.perf_counter() - start
     report = json.loads(output)
+    if 'corpus' in report:
+        coverage = report['corpus']
+        if (coverage['indexed_documents'] != data['files'] or coverage['skipped_documents'] != 0
+                or coverage['respect_gitignore'] is not False):
+            raise ValueError(f"unexpected corpus coverage for {task['id']}")
+        data['checked_count'] = True
     results = report['file_retrieval']['queries']
     if [r['query'] for r in results] != list(data['queries'].values()):
         raise ValueError('query count or order changed')
@@ -261,6 +281,8 @@ def open_run(args, selected, streams):
                 raise ValueError('resume requires the same binary, algorithm and split')
             if row.get('mode', 'run') != args.action:
                 raise ValueError('different evaluation mode')
+            if args.action == 'run' and row.get('corpus_policy') != CORPUS_POLICY:
+                raise ValueError('different corpus policy, use a fresh output')
             if row.get('probes', 'fixed') != args.probes:
                 raise ValueError('different agent probe strategy')
             if row.get('transport', 'lines') != args.transport:
@@ -308,6 +330,8 @@ def run(args, selected):
                     row = evaluate(job.cache, task, job.binary, job.algo, job.timeout, job.lines,
                                    job.action == 'agent', job.probes, job.transport, job.context_lines, dest)
                     row.update(binary=tag, algo=job.algo, split=job.split, mode=job.action)
+                    if job.action == 'run':
+                        row['corpus_policy'] = CORPUS_POLICY
                     print(json.dumps(row), file=output, flush=True)
                     print(task['id'], job.output.name, f"{row['seconds']:.3f}s", file=sys.stderr, flush=True)
 
