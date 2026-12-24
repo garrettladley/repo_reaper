@@ -48,6 +48,10 @@ pub enum DocumentRole {
 }
 
 impl StaticQualitySignals {
+    /// Upper bound with every positive flag, a shallow path and twelve
+    /// references. The exhaustive test checks all floating-point buckets.
+    pub const MAX_PRIOR: f64 = 1.10;
+
     pub fn analyze(path: &Path, content: &str, file_size_bytes: u64) -> Self {
         Self::analyze_with(path, content, file_size_bytes, |_| {})
     }
@@ -338,6 +342,36 @@ mod tests {
     use std::path::Path;
 
     use super::StaticQualitySignals;
+
+    #[test]
+    fn prior_bound_covers_every_score_bucket() {
+        let mut maximum = f64::NEG_INFINITY;
+        for flags in 0..128 {
+            for depth in [0, 1, 2, 3, 5, 6, usize::MAX] {
+                for bytes in [0, 250_000, 250_001, 750_000, 750_001, u64::MAX] {
+                    for references in (0..=13).chain([usize::MAX]) {
+                        let quality = StaticQualitySignals {
+                            generated: flags & 1 != 0,
+                            vendor: flags & 2 != 0,
+                            test: flags & 4 != 0,
+                            entry_point: flags & 8 != 0,
+                            readme: flags & 16 != 0,
+                            config_or_manifest: flags & 32 != 0,
+                            public_entry_point: flags & 64 != 0,
+                            file_depth: depth,
+                            file_size_bytes: bytes,
+                            reference_count: references,
+                            ..Default::default()
+                        };
+                        let prior = quality.prior_score();
+                        assert!(prior <= StaticQualitySignals::MAX_PRIOR);
+                        maximum = maximum.max(prior);
+                    }
+                }
+            }
+        }
+        assert!(StaticQualitySignals::MAX_PRIOR - maximum <= f64::EPSILON);
+    }
 
     #[test]
     fn line_boundaries_preserve_lone_cr_and_empty_lines() {

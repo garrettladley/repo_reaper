@@ -55,4 +55,28 @@ theorem finish {k : ℕ} {seen heap excluded result full : List α}
     ((extract.append_right _).trans (perm.trans sort)) front all
     (fun a h => sep a (extract.subset h))
 
+/-- The positive terms of the file prior, allowing all signals to be
+    active even when no actual file can have every one at once. -/
+theorem prior_bound {entry readme config publicEntry depth refs penalties : ℚ}
+    (he : entry ≤ 28/100) (hr : readme ≤ 22/100) (hc : config ≤ 20/100)
+    (hp : publicEntry ≤ 12/100) (hd : depth ≤ 10/100) (hf : refs ≤ 12)
+    (hn : penalties ≤ 0) :
+    entry + readme + config + publicEntry + depth + refs * (15/1000) + penalties ≤ 11/10 := by
+  linarith
+
+/-- When the score (including the prior) is bounded strictly below the
+    root score, keeping the old heap preserves the selection invariant.
+    The key still decides ties, so this rule cannot prune on equality. -/
+theorem skip {β : Type} [LinearOrder β] {k : ℕ}
+    {seen rest excluded : List α} {root x : α}
+    (h : Keeps k seen (root :: rest) excluded)
+    (worst : ∀ a ∈ rest, a ≤ root)
+    (score : α → β) (order : Antitone score) (upper : β)
+    (bound : score x ≤ upper) (below : upper < score root) :
+    Keeps k (x :: seen) (root :: rest) (x :: excluded) := by
+  have later : root ≤ x := le_of_not_gt fun lt =>
+    (not_lt_of_ge (order lt.le)) (lt_of_le_of_lt bound below)
+  simpa only [max_eq_left later] using
+    insert h worst x (root :: rest) (by rw [min_eq_right later])
+
 end Retrieval.TopK
