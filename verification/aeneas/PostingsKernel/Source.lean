@@ -65,6 +65,23 @@ theorem probe (valid definiteError : Bytes → Bool)
     next bad => simp [Option.filter, sound first rest.flatten bad]
     next => rfl
 
+/-- A short first block can finish at EOF. A full block is followed by
+    more reads, with an incomplete scalar deferred to the final decoder.
+    Grouping short reads in a probe buffer preserves the accepted text. -/
+theorem staged_read (valid definiteError : Bytes → Bool)
+    (sound : ∀ p rest, definiteError p = true → valid (p ++ rest) = false)
+    (first rest : List Bytes) (cap : ℕ)
+    (eof : first.flatten.length < cap → rest = []) :
+    (if first.flatten.length < cap then (first.foldl extend (some [])).filter valid
+      else if definiteError first.flatten then none
+      else ((first.flatten :: rest).foldl extend (some [])).filter valid) =
+    ((first ++ rest).foldl extend (some [])).filter valid := by
+  by_cases short : first.flatten.length < cap
+  · rw [ite_eq_left short, eof short, List.append_nil]
+  · rw [ite_eq_right short, probe valid definiteError sound, collected, List.flatten_append,
+        List.nil_append]
+    split <;> rfl
+
 end Retrieval.Source
 
 namespace Retrieval.Paths

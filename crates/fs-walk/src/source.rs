@@ -6,11 +6,9 @@ use std::{
 
 /// Ranked search accepts UTF-8 text and excludes NUL-containing binary files.
 pub fn read_source(path: &Path) -> io::Result<String> {
-    let file = File::open(path)?;
-    let estimate = file
-        .metadata()
-        .map_or(PROBE, |m| m.len().min(WINDOW as u64) as usize);
-    read_text(file, estimate)
+    read_text(File::open(path)?, |file| {
+        file.metadata().map_or(0, |m| m.len())
+    })
 }
 
 /// Read the same handle the caller validated, without reopening its path.
@@ -22,15 +20,14 @@ pub fn read_regular_source(file: File) -> io::Result<String> {
             "expected a regular file",
         ));
     }
-    read_text(file, metadata.len().min(WINDOW as u64) as usize)
+    read_text(file, |_| metadata.len())
 }
 
 const PROBE: usize = 8192;
 const WINDOW: usize = 1 << 20;
 
-fn read_text(mut file: impl Read, estimate: usize) -> io::Result<String> {
-    // A spare byte lets read_to_end probe for EOF without growing the buffer.
-    let mut bytes = Vec::with_capacity(estimate + 1);
+fn read_text<R: Read>(mut file: R, size: impl Fn(&R) -> u64) -> io::Result<String> {
+    let mut bytes = Vec::with_capacity(PROBE);
     let mut limit = PROBE;
     loop {
         let start = bytes.len();
@@ -42,17 +39,27 @@ fn read_text(mut file: impl Read, estimate: usize) -> io::Result<String> {
             ));
         }
         if n < limit {
+            if start == 0 {
+                // A caller retaining many short files needn't retain a
+                // probe-sized allocation for each one.
+                bytes.shrink_to_fit();
+            }
             break;
         }
-        // A scalar can straddle the probe. Only a definite error makes every
-        // possible continuation invalid. Validate the complete string at EOF.
-        if start == 0
-            && let Err(err) = str::from_utf8(&bytes)
-            && err.error_len().is_some()
-        {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, err));
+        if start == 0 {
+            // A scalar can straddle the probe. Only a definite error makes every
+            // possible continuation invalid. Validate the complete string at EOF.
+            if let Err(err) = str::from_utf8(&bytes)
+                && err.error_len().is_some()
+            {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, err));
+            }
+            // Only a full, viable probe justifies a size lookup. A spare
+            // byte lets read_to_end check EOF without growing the buffer.
+            let capacity = size(&file).clamp(PROBE as u64, WINDOW as u64) as usize;
+            bytes.reserve_exact(capacity + 1 - PROBE);
+            limit = WINDOW;
         }
-        limit = WINDOW;
     }
     String::from_utf8(bytes)
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.utf8_error()))
@@ -86,7 +93,7 @@ mod tests {
                 size,
                 interrupt: false,
             },
-            0,
+            |_| 0,
         );
         let expected = str::from_utf8(data).ok().filter(|_| !data.contains(&0));
         match actual {
@@ -110,17 +117,38 @@ mod tests {
     }
 
     #[test]
+    fn only_a_full_viable_probe_requests_a_size_hint() {
+        for len in [0, 1, PROBE - 1] {
+            let bytes = vec![b'x'; len];
+            let text = read_text(&bytes[..], |_| panic!("short source")).unwrap();
+            assert_eq!(text.as_bytes(), bytes);
+        }
+        for bad in [0, 0xff] {
+            let data = [bad; PROBE];
+            let error = read_text(&data[..], |_| panic!("invalid source")).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        }
+        for len in [PROBE, PROBE + 1, 2 * PROBE] {
+            let data = vec![b'x'; len];
+            for hint in [0, u64::MAX] {
+                let text = read_text(&data[..], |_| hint).unwrap();
+                assert_eq!(text.as_bytes(), data);
+            }
+        }
+    }
+
+    #[test]
     fn the_estimate_does_not_limit_or_pad_reads() {
         let mut data = vec![b'a'; PROBE + WINDOW + 1];
         for len in [0, PROBE - 1, PROBE, PROBE + 1, PROBE + WINDOW, data.len()] {
             for estimate in [0, PROBE, WINDOW] {
-                let text = read_text(&data[..len], estimate).unwrap();
+                let text = read_text(&data[..len], |_| estimate as u64).unwrap();
                 assert_eq!(text.as_bytes(), &data[..len]);
             }
         }
         data[PROBE + WINDOW] = 0;
         assert_eq!(
-            read_text(&data[..], PROBE).unwrap_err().kind(),
+            read_text(&data[..], |_| PROBE as u64).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
     }
@@ -132,7 +160,7 @@ mod tests {
             prefix[PROBE - 1] = bad;
             let mut input = prefix.as_slice().chain(b"unread".as_slice());
             assert_eq!(
-                read_text(&mut input, PROBE).unwrap_err().kind(),
+                read_text(&mut input, |_| PROBE as u64).unwrap_err().kind(),
                 io::ErrorKind::InvalidData
             );
             assert_eq!(*input.get_ref().1, b"unread");
@@ -147,11 +175,14 @@ mod tests {
                 Err(io::ErrorKind::PermissionDenied.into())
             }
         }
-        let input = b"abc".as_slice().chain(Fail);
-        assert_eq!(
-            read_text(input, PROBE).unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied
-        );
+        for len in [3, PROBE, PROBE + 5] {
+            let prefix = vec![b'x'; len];
+            let input = prefix.as_slice().chain(Fail);
+            assert_eq!(
+                read_text(input, |_| PROBE as u64).unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
     }
 
     quickcheck::quickcheck! {
@@ -160,6 +191,11 @@ mod tests {
         }
         fn valid_text_matches_whole_file(text: String, size: u8) -> bool {
             check(text.as_bytes(), usize::from(size) % 8 + 1)
+        }
+        fn arbitrary_bytes_across_the_probe(data: Vec<u8>, offset: u8) -> bool {
+            let mut input = vec![b'x'; PROBE - usize::from(offset % 8)];
+            input.extend_from_slice(&data);
+            check(&input, 1021)
         }
     }
 }
