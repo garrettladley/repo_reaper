@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use repo_reaper_fs_walk::filesystem_files;
+use repo_reaper_fs_walk::{PathOrder, with_files};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CorpusDocument {
@@ -53,16 +53,19 @@ impl RegexCorpus for FileSystemCorpus {
     }
 
     fn visit_documents(&self, mut visit: impl FnMut(CorpusDocument)) {
-        let mut paths = filesystem_files(&self.root, self.respect_gitignore)
-            .into_iter()
-            .filter_map(Result::ok)
-            .collect::<Vec<_>>();
-        paths.sort_unstable();
-        for path in paths {
-            if let Some(content) = self.read_document(&path) {
-                visit(CorpusDocument { path, content });
-            }
-        }
+        with_files(
+            &self.root,
+            self.respect_gitignore,
+            None,
+            PathOrder::Sorted,
+            |entries| {
+                for path in entries.filter_map(Result::ok) {
+                    if let Some(content) = self.read_document(&path) {
+                        visit(CorpusDocument { path, content });
+                    }
+                }
+            },
+        )
     }
 
     fn read_document(&self, path: &Path) -> Option<String> {

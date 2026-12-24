@@ -39,6 +39,14 @@ The source slice preserves line endings. Empty files have no excerpt.
 `--explain` adds the ranking breakdown to JSON. Search exits with 0 for
 hits, 1 for no results and 2 for errors.
 
+Regex output is ordered by path and byte offset. The CLI flushes the first
+hit, then buffers subsequent writes. Both ranked and regex scans prefetch up
+to two groups of 96 paths on a traversal thread for larger trees. Rayon
+handles file processing. Use `RAYON_NUM_THREADS` to control its pool size.
+Regex workers bound queued match ranges and group large files by byte size.
+An individual oversized file still needs to fit in memory for multiline
+matching. Use the visitor API to avoid retaining the entire result set.
+
 ## Repeated searches
 
 Use `--batch` to search a fixed checkout several times. Send one JSON string

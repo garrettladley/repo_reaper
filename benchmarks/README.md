@@ -113,6 +113,17 @@ counts output rows and compares streaming digests over the same path names.
 Timed runs include formatting and writing to the null device. These tests
 exercise ordered output independently of the indexed candidate planner.
 
+To include pipe startup and observe the first output byte, add
+`--first-byte` to `measure.py`. It drains the rest of stdout and reports
+`first_ms` alongside the full runtime. Use a pattern with hits and compare
+the same output order and tree. The position of the first matching file
+matters. For example, after generating the default XL fixture, run
+
+```sh
+python3 benchmarks/measure.py --first-byte --runs 7 target/release/rr \
+  -d target/example-xl/tree regex resolve_audit_document_0
+```
+
 For a series of searches on one stable fixture, compare the same binary
 invoked separately per query and as a streaming worker. This check first
 compares the exact output bytes. It then alternates measurement order and

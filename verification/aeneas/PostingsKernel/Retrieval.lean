@@ -834,3 +834,23 @@ theorem guarded_lookup {Key Value : Type} (words : List Key)
       simp [List.filterMap, ih, h, h₁]
 
 end Retrieval
+
+namespace Retrieval
+
+/-- If each child's paths are ordered and sibling prefixes separate all
+their descendants, flattening those visits already gives global order. -/
+theorem ordered_subtrees {Path : Type} [LinearOrder Path] (children : List (List Path))
+    (inside : ∀ child ∈ children, child.Pairwise (· ≤ ·))
+    (between : children.Pairwise (fun a b => ∀ x ∈ a, ∀ y ∈ b, x ≤ y)) :
+    children.flatten.Pairwise (· ≤ ·) := by
+  induction children with
+  | nil => simp
+  | cons child rest ih =>
+    obtain ⟨le, tail⟩ := List.pairwise_cons.mp between
+    rw [List.flatten_cons, List.pairwise_append]
+    refine ⟨inside child (by simp), ih (fun c hc => inside c (by simp [hc])) tail, ?_⟩
+    intro x hx y hy
+    obtain ⟨other, mem, hit⟩ := List.mem_flatten.mp hy
+    exact le other mem x hx y hit
+
+end Retrieval

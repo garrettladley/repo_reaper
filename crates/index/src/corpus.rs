@@ -4,26 +4,30 @@ use std::{
 };
 
 use rayon::prelude::*;
-use repo_reaper_fs_walk::files_excluding;
 pub use repo_reaper_fs_walk::read_source;
+use repo_reaper_fs_walk::{PathOrder, with_files};
 
 use crate::IndexBuildReport;
 
 /// Keep both the queue and the completed documents bounded. The indexed
 /// drain preserves input order so the consumer alone assigns document IDs.
 pub(crate) fn ordered_map<T: Send, U: Send>(
-    mut input: impl ExactSizeIterator<Item = T>,
+    mut input: impl Iterator<Item = T>,
     map: impl Fn(T) -> U + Sync,
     mut consume: impl FnMut(U),
 ) {
-    if input.len() <= 1 || rayon::current_num_threads() == 1 {
+    let upper = input.size_hint().1.unwrap_or(usize::MAX);
+    if upper <= 1 || rayon::current_num_threads() == 1 {
         return input.map(map).for_each(consume);
     }
-    let size = (rayon::current_num_threads() * 8).min(64).min(input.len());
+    let size = (rayon::current_num_threads() * 8).min(64).min(upper);
     let mut work = Vec::with_capacity(size);
     let mut results = Vec::with_capacity(size);
-    while input.len() != 0 {
+    loop {
         work.extend(input.by_ref().take(size));
+        if work.is_empty() {
+            break;
+        }
         work.par_drain(..).map(&map).collect_into_vec(&mut results);
         results.drain(..).for_each(&mut consume);
     }
@@ -155,14 +159,22 @@ impl FileSystemIndexCorpus {
         &self,
         map: impl Fn(IndexCorpusDocument) -> Option<T> + Sync,
     ) -> Option<Vec<T>> {
-        files_excluding(&self.root, self.respect_gitignore, self.excluded.clone())
-            .into_par_iter()
-            .filter_map(|entry| {
-                let path = entry.ok()?;
-                Self::read(&path, self.index_path(&path)).ok()
-            })
-            .map(&map)
-            .collect()
+        with_files(
+            &self.root,
+            self.respect_gitignore,
+            self.excluded.clone(),
+            PathOrder::Unspecified,
+            |entries| {
+                entries
+                    .par_bridge()
+                    .filter_map(|entry| {
+                        let path = entry.ok()?;
+                        Self::read(&path, self.index_path(&path)).ok()
+                    })
+                    .map(&map)
+                    .collect()
+            },
+        )
     }
 }
 
@@ -181,41 +193,54 @@ impl IndexCorpus for FileSystemIndexCorpus {
         map: impl Fn(IndexCorpusDocument) -> T + Sync,
         mut consume: impl FnMut(T),
     ) -> IndexBuildReport {
-        let mut entries =
-            files_excluding(&self.root, self.respect_gitignore, self.excluded.clone());
-        let mut paths = Vec::with_capacity(entries.len());
-        let mut skipped_documents = Vec::new();
-        // Compute the relative key once and borrow it from the original path
-        // through sorting. Only successfully read sources need an owned key.
-        for entry in &mut entries {
-            match entry {
-                Ok(path) => paths.push((path.as_path(), self.index_path(path))),
-                Err(error) => skipped_documents.push(SkippedDocument {
-                    path: error.path.take().unwrap_or_default(),
-                    reason: IndexSkipReason::Walk {
-                        message: std::mem::take(&mut error.message),
-                    },
-                }),
-            }
-        }
-        paths.sort_unstable_by_key(|&(_, key)| key);
-
-        let mut indexed_document_count = 0;
-        ordered_map(
-            paths.into_iter(),
-            |(path, key)| Self::read(path, key).map(&map),
-            |result| match result {
-                Ok(value) => {
-                    consume(value);
-                    indexed_document_count += 1;
+        with_files(
+            &self.root,
+            self.respect_gitignore,
+            self.excluded.clone(),
+            PathOrder::Sorted,
+            |entries| {
+                let mut skipped_documents = Vec::new();
+                let mut read_errors = Vec::new();
+                let mut indexed_document_count = 0;
+                let paths = entries.filter_map(|entry| match entry {
+                    Ok(path) => Some(path),
+                    Err(error) => {
+                        skipped_documents.push(SkippedDocument {
+                            path: error.path.unwrap_or_default(),
+                            reason: IndexSkipReason::Walk {
+                                message: error.message,
+                            },
+                        });
+                        None
+                    }
+                });
+                let read = |path: PathBuf| Self::read(&path, self.index_path(&path)).map(&map);
+                let record = |result| match result {
+                    Ok(value) => {
+                        consume(value);
+                        indexed_document_count += 1;
+                    }
+                    Err(error) => read_errors.push(error),
+                };
+                if self
+                    .drop_prefix
+                    .as_ref()
+                    .is_some_and(|prefix| !self.root.starts_with(prefix))
+                {
+                    // A prefix below the root can change only a subset of the keys.
+                    let mut paths: Vec<_> = paths.collect();
+                    paths.sort_unstable_by(|a, b| self.index_path(a).cmp(self.index_path(b)));
+                    ordered_map(paths.into_iter(), read, record);
+                } else {
+                    ordered_map(paths, read, record);
                 }
-                Err(error) => skipped_documents.push(error),
+                skipped_documents.append(&mut read_errors);
+                IndexBuildReport {
+                    indexed_document_count,
+                    skipped_documents,
+                }
             },
-        );
-        IndexBuildReport {
-            indexed_document_count,
-            skipped_documents,
-        }
+        )
     }
 }
 
@@ -229,6 +254,13 @@ mod tests {
             let map = |n: u16| (!n.is_multiple_of(3)).then(|| n.to_string());
             super::ordered_map(input.iter().copied(), map, |value| actual.push(value));
             actual == input.into_iter().map(map).collect::<Vec<_>>()
+        }
+
+        fn unknown_length_batches_keep_order(input: Vec<u16>, divisor: u8) -> bool {
+            let keep = |n: &u16| !n.is_multiple_of(u16::from(divisor).max(1));
+            let mut output = Vec::new();
+            super::ordered_map(input.iter().copied().filter(keep), |n| n, |n| output.push(n));
+            output.into_iter().eq(input.into_iter().filter(keep))
         }
     }
 
@@ -247,6 +279,7 @@ mod tests {
         for prefix in [
             None,
             Some(source.as_path()),
+            Some(source.join("a").as_path()),
             Some(root),
             Some(Path::new("unrelated")),
         ] {
@@ -266,6 +299,29 @@ mod tests {
                 .collect();
             assert_eq!(actual, expected);
         }
+    }
+
+    #[test]
+    fn streaming_nested_paths_match_global_sort_and_cancel() {
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut expected = Vec::new();
+        for name in ["z", "α", "a", "a-z", "a.z", "a0", ".hidden", "x/src"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+            for n in (0..93).rev() {
+                let relative = std::path::PathBuf::from(name).join(format!("v{n}"));
+                fs::write(root.join(&relative), "text").unwrap();
+                expected.push(relative);
+            }
+        }
+        expected.sort_unstable();
+        let corpus = FileSystemIndexCorpus::new(root, Some(root)).with_respect_gitignore(false);
+        let actual = corpus.scan().documents.into_iter().map(|doc| doc.path);
+        assert!(actual.eq(expected));
+        // More than the entire bounded queue remains behind the first item.
+        assert!(corpus.try_map_files::<()>(|_| None).is_none());
     }
 
     #[test]

@@ -351,9 +351,17 @@ fn print_corpus_stats(stats: &CorpusStats) {
 
 fn run_regex_search(directory: &Path, pattern: &str, respect_gitignore: bool) -> Result<bool> {
     let mut output = BufWriter::new(io::stdout().lock());
+    let mut first = true;
     let count = RegexSearchEngine::new(directory)
         .with_respect_gitignore(respect_gitignore)
-        .visit_borrowed(pattern, |row| print_regex_match(&mut output, row))?;
+        .visit_borrowed(pattern, |row| {
+            print_regex_match(&mut output, row)?;
+            if first {
+                output.flush()?;
+                first = false;
+            }
+            Ok(())
+        })?;
     output.flush()?;
     Ok(count != 0)
 }

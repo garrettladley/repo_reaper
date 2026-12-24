@@ -7,7 +7,7 @@ use std::{
 
 use rayon::prelude::*;
 use regex::Regex;
-use repo_reaper_fs_walk::filesystem_files;
+use repo_reaper_fs_walk::{PathOrder, with_files};
 use repo_reaper_search_kernel::batch_width;
 
 use super::{RegexMatchRef, RegexSearchError, RegexSearchMatch, matches_from_ranges};
@@ -59,68 +59,109 @@ impl RegexSearchEngine {
         mut emit: impl FnMut(RegexMatchRef<'_>) -> io::Result<()>,
     ) -> Result<usize, RegexSearchError> {
         let regex = Regex::new(pattern).map_err(RegexSearchError::InvalidPattern)?;
-        let paths = self.candidate_files();
-        #[cfg(feature = "tracing")]
-        tracing::info!(files = paths.len(), "scanning files");
-        let mut count = 0;
-        let mut jobs = Vec::new();
-        let mut sizes = Vec::new();
-        let workers = rayon::current_num_threads();
-        let batch_size = (workers * 16).min(MAX_FILES);
-        for batch in paths.chunks(batch_size) {
-            if batch.len() < 8 || workers == 1 {
-                count += serial(batch, &regex, &mut emit)?;
-                continue;
-            }
-            batch
-                .par_iter()
-                .with_min_len(4)
-                .map_init(|| regex.clone(), |worker, path| prepare(path, worker))
-                .unzip_into_vecs(&mut jobs, &mut sizes);
-            // Retry with one descriptor at a time under descriptor pressure.
-            if jobs.iter().any(Option::is_none) {
-                jobs.clear();
-                count += serial(batch, &regex, &mut emit)?;
-                continue;
-            }
-            let mut from = 0;
-            while from < batch.len() {
-                let width = batch_width(&sizes[from..], MAX_BYTES);
-                let until = from + width;
-                let group = &mut jobs[from..until];
-                let lengths = &sizes[from..until];
-                if lengths.iter().any(|&len| len != 0) {
-                    group
-                        .par_iter_mut()
-                        .zip(lengths)
-                        .with_min_len((width / workers / 2).clamp(1, 4))
-                        .for_each_init(
-                            || regex.clone(),
-                            |worker, (job, &len)| {
-                                if let Some(job) = job {
-                                    job.read(len, worker);
-                                }
-                            },
-                        );
-                }
-                for (path, job) in batch[from..until].iter().zip(group) {
-                    if let Some(scan) = job.take().and_then(|job| job.scan) {
-                        count += scan.emit(path, &regex, &mut emit)?;
-                    }
-                }
-                from = until;
-            }
-        }
-        Ok(count)
+        with_files(
+            &self.root,
+            self.respect_gitignore,
+            None,
+            PathOrder::Sorted,
+            |entries| {
+                visit_paths(entries.filter_map(Result::ok), &regex, &mut emit).map_err(Into::into)
+            },
+        )
     }
+}
 
-    fn candidate_files(&self) -> Vec<PathBuf> {
-        let mut files = filesystem_files(&self.root, self.respect_gitignore)
-            .into_iter()
-            .filter_map(Result::ok)
-            .collect::<Vec<_>>();
-        files.sort_unstable();
-        files
+fn visit_paths(
+    mut paths: impl Iterator<Item = PathBuf>,
+    regex: &Regex,
+    emit: &mut impl FnMut(RegexMatchRef<'_>) -> io::Result<()>,
+) -> io::Result<usize> {
+    let mut files = Vec::with_capacity(MAX_FILES);
+    files.extend(paths.by_ref().take(8));
+    let workers = if files.len() < 8 {
+        1
+    } else {
+        rayon::current_num_threads()
+    };
+    let batch_size = (workers * 16).min(MAX_FILES);
+    let mut buffers = Buffers::default();
+    let mut count = 0;
+    #[cfg(feature = "tracing")]
+    let mut scanned = 0usize;
+    loop {
+        files.extend(paths.by_ref().take(batch_size - files.len()));
+        if files.is_empty() {
+            break;
+        }
+        #[cfg(feature = "tracing")]
+        {
+            scanned += files.len();
+        }
+        count += buffers.scan(&files, regex, workers, emit)?;
+        files.clear();
+    }
+    #[cfg(feature = "tracing")]
+    tracing::info!(files = scanned, matches = count, "scanned files");
+    Ok(count)
+}
+
+#[derive(Default)]
+struct Buffers {
+    jobs: Vec<Option<Job>>,
+    sizes: Vec<u64>,
+}
+
+impl Buffers {
+    fn scan(
+        &mut self,
+        batch: &[PathBuf],
+        regex: &Regex,
+        workers: usize,
+        emit: &mut impl FnMut(RegexMatchRef<'_>) -> io::Result<()>,
+    ) -> io::Result<usize> {
+        if batch.len() < 8 || workers == 1 {
+            return serial(batch, regex, emit);
+        }
+        batch
+            .par_iter()
+            .with_min_len(4)
+            .map_init(|| regex.clone(), |worker, path| prepare(path, worker))
+            .unzip_into_vecs(&mut self.jobs, &mut self.sizes);
+        // Retry with one descriptor at a time under descriptor pressure.
+        if self.jobs.iter().any(Option::is_none) {
+            self.jobs.clear();
+            return serial(batch, regex, emit);
+        }
+        let mut count = 0;
+        let mut from = 0;
+        while from < batch.len() {
+            let width = batch_width(&self.sizes[from..], MAX_BYTES);
+            let until = from + width;
+            let group = &mut self.jobs[from..until];
+            let lengths = &self.sizes[from..until];
+            if lengths.iter().any(|&len| len != 0) {
+                group
+                    .par_iter_mut()
+                    .zip(lengths)
+                    .with_min_len((width / workers / 2).clamp(1, 4))
+                    .for_each_init(
+                        || regex.clone(),
+                        |worker, (job, &len)| {
+                            if let Some(job) = job {
+                                job.read(len, worker);
+                            }
+                        },
+                    );
+            }
+            for (path, job) in batch[from..until].iter().zip(group) {
+                if let Some(scan) = job.take().and_then(|job| job.scan) {
+                    count += scan.emit(path, regex, emit)?;
+                }
+            }
+            from = until;
+        }
+
+        Ok(count)
     }
 }
 
