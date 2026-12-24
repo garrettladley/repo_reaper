@@ -131,3 +131,112 @@ quickcheck::quickcheck! {
         expected == result
     }
 }
+
+#[test]
+fn split_streams_aliases_and_escaped_paths_share_one_block() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let file = root.join("quoted \"λ\".md");
+    fs::create_dir(root.join("sub")).unwrap();
+    let alias = root.join("sub/../quoted \"λ\".md");
+    let source = "alpha\nβeta\nlast";
+    fs::write(&file, source).unwrap();
+    let scope = Scope::new(root).unwrap();
+    let mut input = event("context", &file, 1, "alpha\n");
+    for _ in 0..8500 {
+        input.push_str("{\"type\":\"summary\",\"data\":{}}\r\n");
+    }
+    input.push_str(&event("match", &alias, 2, "βeta\n"));
+    input.push_str(&event("context", &file, 3, "last"));
+    input.pop();
+    let rows = read(
+        std::io::BufReader::with_capacity(3, input.as_bytes()),
+        &scope,
+    )
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows.values().next().unwrap(),
+        &[Block {
+            first_line: 1,
+            start_byte: 0,
+            content: source.to_owned()
+        }]
+    );
+    input.push_str("\ninvalid\n");
+    assert!(
+        read(input.as_bytes(), &scope)
+            .unwrap_err()
+            .to_string()
+            .contains("event 8504")
+    );
+}
+
+#[test]
+fn contiguous_runs_cannot_hide_stale_coordinates_or_split_lines() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("source");
+    let scope = Scope::new(tmp.path()).unwrap();
+    fs::write(&file, "α\r\nbeta\ngamma\n").unwrap();
+    let record = |text: &str, line: usize, offset: Option<usize>| {
+        format!(
+            "{}\n",
+            json!({
+                "type":"match","data":{"path":{"text":file},"lines":{"text":text},"absolute_offset":offset,"line_number":line}
+            })
+        )
+    };
+    let row1 = record("α\r\n", 1, Some(0));
+    let row2 = record("beta\n", 2, Some(4));
+    let row3 = record("gamma\n", 3, Some(9));
+    let valid = row1.clone() + &row2 + &row3;
+    let (_, streams) = super::decode(&mut valid.as_bytes()).unwrap();
+    assert_eq!(streams.values().next().unwrap().rows.len(), 1);
+    assert!(read(valid.as_bytes(), &scope).is_ok());
+    for input in [
+        row1.clone() + &record("beta\n", 2, Some(5)) + &row3,
+        record("α\r\n", 1, None) + &record("beta\n", 2, Some(usize::MAX)),
+        row1.clone() + &record("bet", 2, Some(4)) + &record("a\ngamma\n", 3, Some(7)),
+        row1.clone() + &record("", 2, Some(4)) + &row2,
+        row1.clone() + &row2 + &record("gamma\n", 4, None),
+        row1 + &record("beta\ngammA\n", 2, Some(4)),
+    ] {
+        assert!(read(input.as_bytes(), &scope).is_err(), "{input:?}");
+    }
+}
+
+quickcheck::quickcheck! {
+    fn merging_runs_preserves_separate_row_checks(
+        events: Vec<(u8, bool, bool)>, corrupt: Option<(u8, u8)>
+    ) -> bool {
+        use super::{Pending, Row, verified};
+
+        let mut source = String::new();
+        let mut merged = Pending::default();
+        let mut separate = Pending::default();
+        for (i, (selector, matched, explicit)) in events.into_iter().enumerate() {
+            let mut value = ["a\n", "\r\n", "中文\nλ\r\n", "\n"][usize::from(selector % 4)];
+            let mut first = 1 + source.lines().count();
+            let mut offset = explicit.then_some(source.len());
+            source.push_str(value);
+            if let Some((row, fault)) = corrupt
+                && usize::from(row % 16) == i
+            {
+                match fault % 6 {
+                    0 => offset = Some(usize::MAX),
+                    1 => offset = Some(source.len()),
+                    2 => first = usize::MAX,
+                    3 => first = 0,
+                    4 => value = "broken",
+                    _ => value = "x\n",
+                }
+            }
+            merged.push(first, offset, value, matched).unwrap();
+            separate.text.push_str(value);
+            separate.rows.push(Row {
+                first, offset, lines: value.lines().count(), end: separate.text.len(), matched,
+            });
+        }
+        verified(&source, merged).ok() == verified(&source, separate).ok()
+    }
+}

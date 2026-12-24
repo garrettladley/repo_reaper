@@ -168,6 +168,23 @@ funnel and total time alongside recall. A larger pool gives the ranker more
 opportunities and costs more to process. Compare reranking to `count`
 within each pool.
 
+For a paired measurement of JSON ingestion, validation and ranking, use a
+baseline that accepts the same CLI and produces the same answers. These
+examples are four high-volume development streams.
+
+```sh
+python3 benchmarks/measure_replay.py --baseline target/before-rr --runs 7 \
+  django__django-15315 prometheus__prometheus-13845 \
+  django__django-11740 scikit-learn__scikit-learn-13779
+```
+
+The candidate selects literals once. Both binaries read the same temporary
+file from the beginning on each invocation. The runner checks byte-identical
+JSON during warm-up and alternates order. Each measurement includes process
+startup and output serialization. It excludes query selection, ripgrep,
+event generation and pipe backpressure. The input hash covers the issue
+and literals. Ripgrep's traversal order and summary timings can vary.
+
 ## Recorded search arguments
 
 An optional replay uses the [published Verified run](https://github.com/SWE-bench/experiments/tree/main/evaluation/verified/20250726_mini-v1.0.0_gpt-4.1-2025-04-14)

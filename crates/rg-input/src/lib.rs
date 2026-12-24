@@ -1,6 +1,7 @@
 //! Validate externally supplied source ranges against a fixed search scope.
 //! Syntax is line-oriented JSON. Source coordinates are independent of event order.
 
+mod decode;
 mod scope;
 
 use std::{
@@ -9,11 +10,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, bail, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
-use repo_reaper_search_kernel::checked_line_range;
+use anyhow::{Context, Result, ensure};
+use decode::decode;
+use rayon::prelude::*;
+use repo_reaper_search_kernel::{adjacent_lines, checked_line_range};
 pub use scope::Scope;
-use serde::Deserialize;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Block {
@@ -30,52 +31,69 @@ impl AsRef<str> for Block {
 
 pub type Matches = BTreeMap<PathBuf, Vec<Block>>;
 
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Kind {
-    Begin,
-    Match,
-    Context,
-    End,
-    Summary,
-}
-
-#[derive(Deserialize)]
-struct Field {
-    text: Option<String>,
-    bytes: Option<String>,
-}
-
-impl Field {
-    fn unicode(self) -> Result<String> {
-        match (self.text, self.bytes) {
-            (Some(text), None) => Ok(text),
-            (None, Some(data)) => Ok(String::from_utf8(STANDARD.decode(data)?)?),
-            _ => bail!("expected exactly one text or bytes field"),
-        }
-    }
-}
-
-#[derive(Deserialize)]
-struct Data {
-    path: Option<Field>,
-    lines: Option<Field>,
-    line_number: Option<usize>,
-    absolute_offset: Option<usize>,
-}
-
-#[derive(Deserialize)]
-struct Event {
-    #[serde(rename = "type")]
-    kind: Kind,
-    data: Data,
-}
-
 struct Row {
     first: usize,
     offset: Option<usize>,
-    text: String,
+    lines: usize,
+    end: usize,
     matched: bool,
+}
+
+#[derive(Default)]
+struct Pending {
+    text: String,
+    rows: Vec<Row>,
+}
+
+impl Pending {
+    fn push(
+        &mut self,
+        first: usize,
+        offset: Option<usize>,
+        value: &str,
+        matched: bool,
+    ) -> Result<()> {
+        ensure!(!value.is_empty(), "empty ripgrep lines");
+        let lines = memchr::memchr_iter(b'\n', value.as_bytes()).count()
+            + usize::from(!value.ends_with('\n'));
+        let end = self.text.len() + value.len();
+        // A separator here must also be a source line boundary. Only retire
+        // an explicit byte offset if it is implied by the preceding run.
+        let start = self.rows.iter().rev().nth(1).map_or(0, |prev| prev.end);
+        if let Some(prev) = self.rows.last_mut()
+            && self.text.ends_with('\n')
+            && adjacent_lines(
+                prev.first,
+                prev.lines,
+                prev.offset,
+                prev.end - start,
+                first,
+                offset,
+            )
+        {
+            prev.lines += lines;
+            prev.end = end;
+            prev.matched |= matched;
+        } else {
+            self.rows.push(Row {
+                first,
+                offset,
+                lines,
+                end,
+                matched,
+            });
+        }
+        self.text.push_str(value);
+        Ok(())
+    }
+
+    fn append(&mut self, mut other: Self) {
+        for row in &mut other.rows {
+            row.end += self.text.len();
+        }
+        self.text.push_str(&other.text);
+        self.rows.append(&mut other.rows);
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -101,21 +119,22 @@ fn coalesce(spans: &mut [Span]) -> impl Iterator<Item = Span> + '_ {
     .filter(|s| s.matched)
 }
 
-fn verified(source: &str, rows: Vec<Row>) -> Result<Vec<Block>> {
+fn verified(source: &str, Pending { text, rows }: Pending) -> Result<Vec<Block>> {
     let mut bounds = vec![0];
-    bounds.extend(source.match_indices('\n').map(|(n, _)| n + 1));
+    bounds.extend(memchr::memchr_iter(b'\n', source.as_bytes()).map(|n| n + 1));
     if bounds.last() != Some(&source.len()) {
         bounds.push(source.len());
     }
     let mut spans = Vec::with_capacity(rows.len());
+    let mut start_byte = 0;
     for row in rows {
-        let lines = row.text.split_inclusive('\n').count();
-        let (lo, hi) = checked_line_range(row.first, lines, bounds.len() - 1)
+        let value = &text[start_byte..row.end];
+        start_byte = row.end;
+        let (lo, hi) = checked_line_range(row.first, row.lines, bounds.len() - 1)
             .context("ripgrep line range is outside the current source")?;
         let start = bounds[lo];
         ensure!(
-            row.offset.is_none_or(|offset| offset == start)
-                && source[start..bounds[hi]] == row.text,
+            row.offset.is_none_or(|offset| offset == start) && &source[start..bounds[hi]] == value,
             "ripgrep coordinates or text do not match current source"
         );
         spans.push(Span {
@@ -134,65 +153,75 @@ fn verified(source: &str, rows: Vec<Row>) -> Result<Vec<Block>> {
 }
 
 /// Read any number of concatenated ripgrep streams. Resolve paths relative
-/// to the process working directory just as ripgrep does. Verify one complete
-/// file at a time, retaining only the supplied regions for ranking.
+/// to the process working directory just as ripgrep does. Verify complete files
+/// in parallel, retaining only the supplied regions for ranking.
 #[cfg_attr(
     feature = "tracing",
     tracing::instrument(name = "rr.rg.read", skip_all)
 )]
 pub fn read(mut input: impl BufRead, scope: &Scope) -> Result<Matches> {
-    let mut pending: BTreeMap<PathBuf, Vec<Row>> = BTreeMap::new();
-    let mut last: Option<(String, PathBuf)> = None;
-    let mut buffer = String::new();
-    let mut number = 0;
-    loop {
-        buffer.clear();
-        if input.read_line(&mut buffer)? == 0 {
-            break;
-        }
-        number += 1;
-        let Event { kind, data } = serde_json::from_str(&buffer)
-            .with_context(|| format!("invalid ripgrep JSON at event {number}"))?;
-        let matched = match kind {
-            Kind::Begin | Kind::End | Kind::Summary => continue,
-            Kind::Match => true,
-            Kind::Context => false,
-        };
-        let raw = data.path.context("missing ripgrep path")?.unicode()?;
-        if last.as_ref().is_none_or(|(seen, _)| seen != &raw) {
-            let canonical = Path::new(&raw)
-                .canonicalize()
-                .context("invalid ripgrep path")?;
-            let relative = scope.relative(&canonical)?;
-            ensure!(canonical.is_file(), "expected a regular file");
-            last = Some((raw, relative));
-        }
-        let path = &last.as_ref().expect("resolved path").1;
-        let row = Row {
-            first: data.line_number.context("missing ripgrep line_number")?,
-            offset: data.absolute_offset,
-            text: data.lines.context("missing ripgrep lines")?.unicode()?,
-            matched,
-        };
-        if let Some(rows) = pending.get_mut(path) {
-            rows.push(row);
-        } else {
-            pending.insert(path.clone(), vec![row]);
-        }
-    }
-    let mut matches = Matches::new();
-    for (path, rows) in pending {
-        let blocks = verified(&scope.read(&path)?, rows)?;
-        if !blocks.is_empty() {
-            matches.insert(path, blocks);
-        }
-    }
+    let (number, pending) = decode(&mut input)?;
+    #[cfg(not(feature = "tracing"))]
+    let _ = number;
+    let matches = resolve(pending, scope)?;
     #[cfg(feature = "tracing")]
     tracing::info!(
         files = matches.len(),
         events = number,
         "validated ripgrep input"
     );
+    Ok(matches)
+}
+
+fn merge<K: Ord>(map: &mut BTreeMap<K, Pending>, key: K, rows: Pending) {
+    use std::collections::btree_map::Entry;
+    match map.entry(key) {
+        Entry::Vacant(slot) => {
+            slot.insert(rows);
+        }
+        Entry::Occupied(mut slot) => slot.get_mut().append(rows),
+    }
+}
+
+fn map_paths<K: Send, T: Send>(
+    files: BTreeMap<K, Pending>,
+    f: impl Fn((K, Pending)) -> Result<T> + Sync + Send,
+) -> Result<Vec<T>> {
+    if files.len() < 8 {
+        return files.into_iter().map(f).collect();
+    }
+    // Keep error selection deterministic even when several paths are stale.
+    let rows: Vec<_> = files.into_par_iter().map(f).collect();
+    rows.into_iter().collect()
+}
+
+#[cfg_attr(
+    feature = "tracing",
+    tracing::instrument(name = "rr.rg.verify", skip_all, fields(paths = pending.len()))
+)]
+fn resolve(pending: BTreeMap<String, Pending>, scope: &Scope) -> Result<Matches> {
+    let paths = map_paths(pending, |(raw, rows)| {
+        let canonical = Path::new(&raw)
+            .canonicalize()
+            .context("invalid ripgrep path")?;
+        let relative = scope.relative(&canonical)?;
+        Ok((relative, rows))
+    })?;
+    let mut files: BTreeMap<PathBuf, Pending> = BTreeMap::new();
+    for (key, rows) in paths {
+        // Different spellings of the same file share one validation pass.
+        merge(&mut files, key, rows);
+    }
+    let validated = map_paths(files, |(path, rows)| {
+        let blocks = verified(&scope.read(&path)?, rows)?;
+        Ok((path, blocks))
+    })?;
+    let mut matches = Matches::new();
+    for (path, blocks) in validated {
+        if !blocks.is_empty() {
+            matches.insert(path, blocks);
+        }
+    }
     Ok(matches)
 }
 

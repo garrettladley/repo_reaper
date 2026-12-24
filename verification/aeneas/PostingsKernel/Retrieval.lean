@@ -788,3 +788,29 @@ theorem ndcg_bounds {n : ℕ} (ideal actual : Fin n → ℚ)
     simpa [div_self positive.ne'] using div_le_div_of_nonneg_right upper positive.le
 
 end Retrieval
+
+namespace Retrieval
+
+/-- Offsets in a later text buffer are rebased by the length of the
+earlier one. No additional bound is needed for a truncated final slice. -/
+theorem appended_text {α : Type} (a b : List α) (start size : ℕ) :
+    ((a ++ b).drop (a.length + start)).take size = (b.drop start).take size := by
+  rw [← List.drop_drop]
+  simp
+
+/-- Combining adjacent records preserves byte equality when their split
+is a source boundary. A preceding newline supplies that boundary. -/
+theorem combined_lines {α : Type} (a b expectedA expectedB : List α)
+    (boundary : a.length = expectedA.length) :
+    a ++ b = expectedA ++ expectedB ↔ a = expectedA ∧ b = expectedB := by
+  constructor
+  · intro h
+    have h₁ := congrArg (List.take a.length) h
+    have h₂ := congrArg (List.drop a.length) h
+    rw [List.take_left, boundary, List.take_left] at h₁
+    rw [List.drop_left, boundary, List.drop_left] at h₂
+    exact ⟨h₁, h₂⟩
+  · rintro ⟨rfl, rfl⟩
+    rfl
+
+end Retrieval

@@ -68,6 +68,33 @@ pub fn checked_line_range(first: usize, count: usize, total: usize) -> Option<(u
     Some((lo, lo + count))
 }
 
+/// Two nonempty buffers may share a line-range check after a newline.
+/// A supplied byte coordinate must be implied by the preceding start.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(ok =>
+    ensures ok == (
+        first + lines == next &&
+        (at.is_none() || (offset.is_some() && offset.unwrap() + bytes == at.unwrap()))
+    ),
+))]
+pub fn adjacent_lines(
+    first: usize,
+    lines: usize,
+    offset: Option<usize>,
+    bytes: usize,
+    next: usize,
+    at: Option<usize>,
+) -> bool {
+    if next < first || next - first != lines {
+        return false;
+    }
+    match (offset, at) {
+        (_, None) => true,
+        (None, Some(_)) => false,
+        (Some(before), Some(after)) => before <= after && after - before == bytes,
+    }
+}
+
 /// Rebase a one-based source line without forming a potentially overflowing
 /// exclusive block end. A zero start and an empty block are always invalid.
 #[inline]

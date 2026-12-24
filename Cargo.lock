@@ -1280,7 +1280,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64",
+ "memchr",
  "quickcheck",
+ "rayon",
  "repo-reaper-fs-walk",
  "repo-reaper-search-kernel",
  "serde",
