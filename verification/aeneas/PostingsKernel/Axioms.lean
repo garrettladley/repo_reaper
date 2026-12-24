@@ -1,3 +1,4 @@
+import PostingsKernel.Registry
 import PostingsKernel.Snapshot
 import PostingsKernel.Source
 import PostingsKernel.Varint

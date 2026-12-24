@@ -1,3 +1,5 @@
+mod wire;
+
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -92,14 +94,14 @@ impl DocumentMetadata {
     }
 }
 
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct DocumentRegistry {
     documents: Rows,
+    // An empty map means the rows are in strictly increasing path order.
     path_to_id: HashMap<PathBuf, DocId>,
     next_id: u32,
     total_token_length: u64,
     // Derived data belongs to this version of the registry, never the snapshot.
-    #[serde(skip)]
     field_averages: OnceLock<[f64; DocumentField::ALL.len()]>,
 }
 
@@ -168,7 +170,6 @@ impl DocumentRegistry {
         let count = records.size_hint().0;
         let mut registry = Self {
             documents: Rows::with_capacity(count),
-            path_to_id: HashMap::with_capacity(count),
             ..Self::default()
         };
         for record in records {
@@ -177,16 +178,42 @@ impl DocumentRegistry {
             registry.total_token_length = registry
                 .total_token_length
                 .checked_add(record.token_length as u64)?;
-            if registry
-                .path_to_id
-                .insert(record.path.clone(), id)
-                .is_some()
-                || !registry.documents.insert(record)
-            {
+            if registry.claim(&record.path, id).is_some() || !registry.documents.insert(record) {
                 return None;
             }
         }
         Some(registry)
+    }
+
+    fn index_paths(&mut self) {
+        self.path_to_id = self
+            .documents
+            .values()
+            .map(|d| (d.path.clone(), d.id))
+            .collect();
+    }
+
+    /// Sorted appends need neither a duplicate path nor a hash lookup.
+    /// An out-of-order insertion switches to a map once per registry.
+    fn claim(&mut self, path: &Path, id: DocId) -> Option<DocId> {
+        if self.path_to_id.is_empty() {
+            let last = self.documents.values().next_back()?;
+            if last.path.as_path() < path {
+                return None;
+            }
+            if let Some(old) = self.doc_id(path) {
+                return Some(old);
+            }
+            self.index_paths();
+        }
+        use std::collections::hash_map::Entry;
+        match self.path_to_id.entry(path.to_owned()) {
+            Entry::Occupied(e) => Some(*e.get()),
+            Entry::Vacant(e) => {
+                e.insert(id);
+                None
+            }
+        }
     }
 
     pub fn documents_iter(&self) -> impl Iterator<Item = (&DocId, &DocumentMetadata)> {
@@ -197,7 +224,8 @@ impl DocumentRegistry {
 impl DocumentCatalog for DocumentRegistry {
     fn insert_or_update_record(&mut self, update: DocumentMetadataUpdate) -> DocId {
         self.field_averages.take();
-        if let Some(&id) = self.path_to_id.get(&update.path) {
+        let id = DocId::from_u32(self.next_id);
+        if let Some(id) = self.claim(&update.path, id) {
             if let Some(existing) = self.documents.get_mut(id) {
                 self.total_token_length -= existing.token_length as u64;
                 self.total_token_length += update.token_length as u64;
@@ -206,17 +234,25 @@ impl DocumentCatalog for DocumentRegistry {
             return id;
         }
 
-        let id = DocId::from_u32(self.next_id);
         self.next_id += 1;
         let metadata = DocumentMetadata::from_update(id, update);
-        self.path_to_id.insert(metadata.path.clone(), id);
         self.total_token_length += metadata.token_length as u64;
         assert!(self.documents.insert(metadata));
         id
     }
 
     fn remove(&mut self, path: &Path) -> Option<DocumentMetadata> {
-        let id = self.path_to_id.remove(path)?;
+        let id = if self.path_to_id.is_empty() {
+            let id = self.doc_id(path)?;
+            if self.documents.values().next_back()?.id != id {
+                // Removing any earlier element moves the last row into its slot.
+                self.index_paths();
+                self.path_to_id.remove(path);
+            }
+            id
+        } else {
+            self.path_to_id.remove(path)?
+        };
         let metadata = self.documents.remove(id)?;
         self.field_averages.take();
         self.total_token_length -= metadata.token_length as u64;
@@ -233,13 +269,18 @@ impl DocumentCatalog for DocumentRegistry {
     }
 
     fn get_by_path(&self, path: &Path) -> Option<&DocumentMetadata> {
+        if self.path_to_id.is_empty() {
+            let rows = self.documents.values().as_slice();
+            let slot = rows.binary_search_by(|d| d.path.as_path().cmp(path)).ok()?;
+            return Some(&rows[slot]);
+        }
         self.path_to_id
             .get(path)
             .and_then(|&id| self.documents.get(id))
     }
 
     fn doc_id(&self, path: &Path) -> Option<DocId> {
-        self.path_to_id.get(path).copied()
+        self.get_by_path(path).map(|doc| doc.id)
     }
 
     fn len(&self) -> usize {
@@ -381,6 +422,103 @@ mod tests {
                 let expected = sum as f64 / registry.len().max(1) as f64;
                 assert_eq!(registry.avg_field_length(field), expected);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod paths {
+    use std::{
+        collections::HashMap,
+        path::{Path, PathBuf},
+    };
+
+    use repo_reaper_types::DocId;
+
+    use super::{DocumentCatalog, DocumentRegistry};
+
+    #[test]
+    fn sorted_appends_replacements_and_tail_removal_do_not_build_a_map() {
+        let mut docs = DocumentRegistry::new();
+        for (i, name) in ["a/x", "a-b", "b", "zz"].into_iter().enumerate() {
+            let id = docs.insert_or_update(PathBuf::from(name), i, 0);
+            assert_eq!(docs.doc_id(Path::new(name)), Some(id));
+        }
+        assert_eq!(
+            docs.insert_or_update(PathBuf::from("a//x"), 2, 3),
+            DocId::from_u32(0)
+        );
+        assert!(docs.remove(Path::new("missing")).is_none());
+        docs.remove(Path::new("zz")).unwrap();
+        assert!(docs.path_to_id.is_empty());
+        assert_eq!(docs.len(), 3);
+        let id = docs.insert_or_update(PathBuf::from("b/z"), 8, 0);
+        assert_eq!(id.as_u32(), 4);
+        assert!(docs.path_to_id.is_empty());
+        let old = docs.remove(Path::new("a-b")).unwrap();
+        assert_eq!(docs.doc_id(Path::new("b/z")), Some(id));
+        assert_eq!(docs.path_to_id.len(), 3);
+        assert_ne!(docs.insert_or_update(old.path, 1, 0), old.id);
+    }
+
+    #[test]
+    fn wire_map_covers_sparse_ids_and_rejects_inconsistent_keys() {
+        let mut docs = DocumentRegistry::new();
+        for name in ["first", "second", "third"] {
+            docs.insert_or_update(PathBuf::from(name), 5, 10);
+        }
+        docs.remove(Path::new("third")).unwrap();
+        let mut encoded = serde_json::to_value(&docs).unwrap();
+        assert_eq!(encoded["path_to_id"]["second"], 1);
+        let mut decoded = serde_json::from_value::<DocumentRegistry>(encoded.clone()).unwrap();
+        assert_eq!(
+            decoded
+                .insert_or_update(PathBuf::from("before"), 3, 1)
+                .as_u32(),
+            3
+        );
+        assert_eq!(
+            decoded.doc_id(Path::new("second")),
+            Some(DocId::from_u32(1))
+        );
+        encoded["path_to_id"]["second"] = 0.into();
+        assert!(serde_json::from_value::<DocumentRegistry>(encoded).is_err());
+
+        let mut records = decoded.iter().cloned().collect::<Vec<_>>();
+        records.reverse();
+        let rebuilt = DocumentRegistry::from_records(records.clone()).unwrap();
+        for doc in &records {
+            assert_eq!(rebuilt.get_by_path(&doc.path), Some(doc));
+        }
+        records[2].path = records[0].path.clone();
+        assert!(DocumentRegistry::from_records(records).is_none());
+    }
+
+    quickcheck::quickcheck! {
+        fn ordered_and_mixed_edits_match_a_path_map(steps: Vec<(u8, u8)>) -> bool {
+            let mut docs = DocumentRegistry::new();
+            let mut map = HashMap::new();
+            let mut next = 0u32;
+            for (key, action) in steps {
+                let path = PathBuf::from(format!("group/{:02}", key % 19));
+                if action % 4 == 0 {
+                    if docs.remove(&path).map(|m|m.id) != map.remove(&path) {
+                        return false;
+                    }
+                } else {
+                    let expected = *map.entry(path.clone()).or_insert_with(|| {
+                        next += 1;
+                        DocId::from_u32(next - 1)
+                    });
+                    if docs.insert_or_update(path, usize::from(action), 0) != expected {
+                        return false;
+                    }
+                }
+                if docs.len() != map.len() || map.iter().any(|(p,id)| docs.doc_id(p)!=Some(*id)) {
+                    return false;
+                }
+            }
+            true
         }
     }
 }
