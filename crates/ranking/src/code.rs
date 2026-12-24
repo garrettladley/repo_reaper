@@ -145,6 +145,7 @@ pub(crate) struct Plan<'a> {
     terms: Vec<Evidence<'a>>,
     average: f64,
     fields: FieldWeights,
+    opening: bool,
     broad: bool,
 }
 
@@ -175,6 +176,7 @@ impl<'a> Plan<'a> {
             terms: Self::weighted_terms(index, query, weights),
             average: index.avg_doc_length().max(1.0),
             fields: FieldWeights::from(profile),
+            opening: names.multiline && query.allows_implicit_proximity(),
             broad,
         }
     }
@@ -362,12 +364,21 @@ fn evidence_scale(total: f64, broad: bool) -> f64 {
     }
 }
 
-#[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.rank.code", level = "info", skip_all, fields(terms = query.len())))]
-pub(crate) fn candidates<'a>(
-    index: &'a impl RankedIndexReader,
-    query: &AnalyzedQuery,
-) -> Vec<Candidate<'a>> {
-    let plan = Plan::new(index, query);
+#[inline]
+fn opening_credit(enabled: bool, posting: &TermDocument) -> f64 {
+    if enabled && posting.in_opening_content() {
+        0.25
+    } else {
+        0.0
+    }
+}
+
+// Choose this once per request. Short queries can skip the opening
+// flag and extra addition in the innermost loop.
+fn accumulate<const OPENING: bool>(
+    index: &impl RankedIndexReader,
+    plan: &Plan<'_>,
+) -> ScoreAccumulator {
     let longest = plan.terms.iter().map(|t| t.df).max().unwrap_or(0);
     let mut scores = ScoreAccumulator::with_hint(index.num_docs(), longest);
     let mut named = Vec::new();
@@ -378,7 +389,8 @@ pub(crate) fn candidates<'a>(
         let weight = evidence.weight * evidence.idf;
         for (id, posting) in postings.iter() {
             let norm = plan.fields.length_norm(posting.length(), plan.average);
-            let total = plan.fields.impact(posting, norm);
+            let credit = opening_credit(OPENING, posting);
+            let total = plan.fields.impact(posting, norm) + credit;
             scores.add(id, weight * evidence_scale(total, plan.broad) * total);
             if evidence.heading
                 && posting.in_file_name()
@@ -395,6 +407,20 @@ pub(crate) fn candidates<'a>(
     for id in named {
         scores.multiply(id, STEM_BOOST);
     }
+    scores
+}
+
+#[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.rank.code", level = "info", skip_all, fields(terms = query.len())))]
+pub(crate) fn candidates<'a>(
+    index: &'a impl RankedIndexReader,
+    query: &AnalyzedQuery,
+) -> Vec<Candidate<'a>> {
+    let plan = Plan::new(index, query);
+    let mut scores = if plan.opening {
+        accumulate::<true>(index, &plan)
+    } else {
+        accumulate::<false>(index, &plan)
+    };
     if phrase_config(query).is_none()
         && let Some((a, b)) = plan.anchors(index)
     {
@@ -447,16 +473,23 @@ pub(crate) fn explain(
             let list = index.postings(ev.term)?;
             let posting = list.get(id)?;
             let norm = plan.fields.length_norm(posting.length(), plan.average);
-            let total = plan.fields.impact(posting, norm);
+            let credit = opening_credit(plan.opening, posting);
+            let total = plan.fields.impact(posting, norm) + credit;
             let scale = ev.weight * ev.idf * context * evidence_scale(total, plan.broad);
             let matched_fields = posting
                 .matched_fields()
-                .map(|(field, tf, length)| FieldContribution {
-                    field,
-                    term_frequency: tf,
-                    field_length: length,
-                    field_weight: plan.fields.field_weight(field),
-                    contribution: scale * plan.fields.field_impact(field, tf, norm),
+                .map(|(field, tf, length)| {
+                    let mut impact = plan.fields.field_impact(field, tf, norm);
+                    if field == DocumentField::Content {
+                        impact += credit;
+                    }
+                    FieldContribution {
+                        field,
+                        term_frequency: tf,
+                        field_length: length,
+                        field_weight: plan.fields.field_weight(field),
+                        contribution: scale * impact,
+                    }
                 })
                 .collect();
             Some(TermExplanation {

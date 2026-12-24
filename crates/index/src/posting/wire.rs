@@ -58,22 +58,23 @@ impl<'de> Deserialize<'de> for TermDocument {
                 }
             }
         };
-        let count = fields
+        let (count, early) = fields
             .checked_frequency(length)
             .ok_or_else(|| D::Error::custom("invalid field posting"))?;
         if expected.is_some_and(|n| n != count) {
             return Err(D::Error::custom("inconsistent posting frequency"));
         }
-        Ok(Self::new(length, count, fields))
+        Ok(Self::new(length, count, fields, early))
     }
 }
 
 impl FieldRows {
-    fn checked_frequency(&self, length: usize) -> Option<usize> {
+    fn checked_frequency(&self, length: usize) -> Option<(usize, bool)> {
         if let Self::Inline(word) = self {
             hit_width((word >> 60) as u32)?;
         }
         let mut rows = self.iter();
+        let mut early = false;
         let mut previous = None;
         let mut total = 0usize;
         let mut budget = length;
@@ -84,10 +85,13 @@ impl FieldRows {
             {
                 return None;
             }
+            if row.field == repo_reaper_types::DocumentField::Content {
+                early = repo_reaper_search_kernel::in_lead(row.positions.first());
+            }
             budget = budget.checked_sub(row.length)?;
             total = total.checked_add(row.positions.gap_count() + 1)?;
             previous = Some(row.field);
         }
-        (total > 0).then_some(total)
+        (total > 0).then_some((total, early))
     }
 }

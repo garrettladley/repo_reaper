@@ -149,11 +149,14 @@ mutant skip-tail-of-chain get 'id = entry.next;' 'id = NONE;' terms
 mutant ignore-word get 'if entry.word == term' 'if entry.word != term' terms
 mutant wrong-weight total '    self.total' '    self.total - 1' terms
 mutant reuse-unseen-row assign 'if prior != EMPTY' 'if prior == EMPTY' slots
+mutant include-next-position in_lead 'first < 32' 'first <= 32' profile
 mutant repeated-id assign 'self.used += 1;' 'self.used += 0;' slots
 mutant discard-fresh-id assign 'self.ids[slot] = row;' 'self.ids[slot] = EMPTY;' slots
 mutant zero-gap-rejected push 'position < self.last' 'position <= self.last'
 mutant wrong-position-gap push 'position - self.last' 'position - self.first'
 mutant pack-field-overlap inline_field 'last * 16 + field' 'last * 15 + field' packed
+mutant lost-flag tag_count 'count + FLAG' 'count' packed
+mutant include-flag-in-frequency split_count 'code % FLAG' 'code' packed
 mutant accept-zero-count narrow_counts 'frequency == 0' 'frequency == 1' packed
 mutant swapped-counts narrow_counts 'length as u32, frequency as u32' 'frequency as u32, length as u32' packed
 mutant narrow-region-gap next_region 'Some(used + REGION_GAP as usize)' 'Some(used + REGION_GAP as usize - 1)' packed

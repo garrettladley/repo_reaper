@@ -27,14 +27,17 @@ fn check(input: &[u8]) {
             .is_some_and(|f| f.0 == DocumentField::FileName)
     );
     if fields.is_empty() {
+        assert!(!row.in_opening_content());
         return;
     }
     assert!(fields.windows(2).all(|w| w[0].0 < w[1].0));
     let mut total = 0u128;
     let mut frequency = 0u128;
+    let mut early = false;
     for (field, count, length) in fields {
         let run = row.field_positions(field).unwrap();
         let positions = run.positions();
+        early |= field == DocumentField::Content && positions.iter().any(|&p| p < 32);
         assert!(
             run.gaps()
                 .iter()
@@ -51,6 +54,7 @@ fn check(input: &[u8]) {
         frequency += count as u128;
     }
     assert!(total <= row.length() as u128);
+    assert_eq!(row.in_opening_content(), early);
     assert_eq!(frequency, row.term_freq() as u128);
 }
 

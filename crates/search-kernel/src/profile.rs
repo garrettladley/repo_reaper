@@ -49,6 +49,20 @@ pub fn code_weights(
     }
 }
 
+/// A field's positions are in ascending order. If any is among the
+/// opening 32 tokens, so is the first one.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(found =>
+    ensures
+        found == (first < 32),
+        forall|ps:Seq<u32>| ps.len() > 0 && #[trigger] ps[0] == first
+            && (forall|i:int| 0 <= i < ps.len() ==> first <= #[trigger] ps[i])
+            ==> (found <==> exists|i:int| 0 <= i < ps.len() && #[trigger] ps[i] < 32),
+))]
+pub fn in_lead(first: u32) -> bool {
+    first < 32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

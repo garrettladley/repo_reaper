@@ -98,7 +98,10 @@ line terminator stops processing with exit 2 and reports the line number.
 The default `code` ranker combines filename, path, identifier, symbol, comment
 and content matches. An explicit path or a request for tests or documentation
 changes how it weights those files. In a multi-line issue the first nonempty
-line and inline code have more influence on file selection. Stack traces use
+line and inline code have more influence on file selection. Each issue term
+also gets a small bonus if it occurs in the first 32 content tokens of a
+file. Partial input from `--stdin` omits that bonus because the beginning
+of the file may be missing. Stack traces use
 path suffixes, so a checkout prefix can differ. A trace mentioning a test
 preserves its role weighting. A direct path query can target a dotfile
 such as `.env` or a specific line such as `.env:20`. The default source

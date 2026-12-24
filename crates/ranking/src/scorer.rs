@@ -368,6 +368,54 @@ mod tests {
     }
 
     #[test]
+    fn opening_matches_require_an_issue_and_complete_source() {
+        use std::collections::BTreeMap;
+
+        let config = test_config();
+        let mut index = InvertedIndex::from_documents(&[]);
+        let sources = BTreeMap::from([
+            (
+                PathBuf::from("a.dsl"),
+                vec![format!("{}needle", "x ".repeat(32))],
+            ),
+            (
+                PathBuf::from("z.dsl"),
+                vec![format!("{}needle x", "x ".repeat(31))],
+            ),
+        ]);
+        index.add_regions(
+            &sources,
+            &config,
+            repo_reaper_index::IndexMode::Lexical,
+            None,
+        );
+        let rank = |text, complete: bool| {
+            let mut query = AnalyzedQuery::new_code_search(text, &config);
+            if !complete {
+                query.restrict_to_explicit_phrases();
+            }
+            RankingAlgo::Code
+                .rank_with_explanations(&index, &query, 2)
+                .unwrap()
+                .results
+        };
+        for (text, complete) in [("needle", true), ("needle\nreproduction", false)] {
+            let rows = rank(text, complete);
+            assert_eq!(rows[0].score.score, rows[1].score.score);
+            assert_eq!(rows[0].score.doc_path, Path::new("a.dsl"));
+        }
+        let rows = rank("needle\nreproduction", true);
+        assert_eq!(rows[0].score.doc_path, Path::new("z.dsl"));
+        let early = &rows[0].explanation.terms[0];
+        let late = &rows[1].explanation.terms[0];
+        let diff = early.query_weight * early.idf / 4.0;
+        assert!((early.contribution - late.contribution - diff).abs() < 1e-10);
+        assert_eq!(early.matched_fields.len(), 1);
+        assert_eq!(early.contribution, early.matched_fields[0].contribution);
+        assert!((rows[0].score.score - rows[1].score.score - diff).abs() < 1e-10);
+    }
+
+    #[test]
     fn nearby_heading_words_use_content_and_respect_source_boundaries() {
         use std::collections::BTreeMap;
 

@@ -19,6 +19,33 @@ pub fn narrow_counts(length: usize, frequency: usize) -> Option<(u32, u32)> {
     }
 }
 
+pub const FLAG: u32 = 2_147_483_648;
+
+/// Keep a one-bit field summary alongside a positive occurrence count.
+/// Counts that need all 32 bits retain their separate wide representation.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures
+        out.is_some() <==> 0 < count < FLAG,
+        out matches Some(code) ==> (
+            code != 0 && code % FLAG == count &&
+            (code >= FLAG) == flag),
+))]
+pub fn tag_count(count: u32, flag: bool) -> Option<u32> {
+    if count == 0 || count >= FLAG {
+        return None;
+    }
+    Some(if flag { count + FLAG } else { count })
+}
+
+#[inline]
+#[cfg_attr(verus_only, verus_spec(pair =>
+    ensures pair.0 == code % FLAG, pair.1 == (code >= FLAG),
+))]
+pub fn split_count(code: u32) -> (u32, bool) {
+    (code % FLAG, code >= FLAG)
+}
+
 /// Preserve zero as a distinct length. A zero code means absent.
 #[inline]
 #[cfg_attr(verus_only, verus_spec(code =>
@@ -286,6 +313,12 @@ mod tests {
                 list.gap_count() == gaps.len() && list.gaps().as_ref() == gaps &&
                 list.positions() == raw.positions() &&
                 valid_slice(list,limit) == valid_positions(first,gaps,limit)
+        }
+
+        fn tagged_counts_round_trip(n:u32,flag:bool) -> bool {
+            let tagged=tag_count(n,flag);
+            tagged.is_some()==(1..1<<31).contains(&n)
+                && tagged.is_none_or(|code| code!=0 && split_count(code)==(n,flag))
         }
 
         fn counts_match_checked_conversions(n: usize, f: usize) -> bool {

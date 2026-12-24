@@ -37,11 +37,12 @@ pub use neighbors::previous_at_least;
 mod ordered;
 mod packed;
 mod profile;
-pub use profile::{CodeWeights, code_weights};
+pub use profile::{CodeWeights, code_weights, in_lead};
 mod quote;
 pub use packed::{
     REGION_GAP, decode_length, encode_length, extend_header, field_words, header_parts,
-    inline_field, narrow_counts, next_region, pack_run, short_header, valid_positions, valid_slice,
+    inline_field, narrow_counts, next_region, pack_run, short_header, split_count, tag_count,
+    valid_positions, valid_slice,
 };
 pub use quote::closing_quote;
 mod segment;

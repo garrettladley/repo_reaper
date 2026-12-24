@@ -1289,3 +1289,57 @@ theorem reuse_peak (weight : ℕ → ℕ) (lo hi a b peak : ℕ)
     fun i left right => earliest i (by omega) right⟩
 
 end Retrieval.Passage
+
+namespace Retrieval.Opening
+
+/-- A nonempty sorted position list contributes once when a source token
+    falls in the opening window, regardless of how many matches follow. -/
+theorem first_only (first width : ℕ) (tail : List ℕ)
+    (least : ∀ p ∈ tail, first ≤ p) :
+    (∃ p ∈ (first :: tail), p < width) ↔ first < width := by
+  constructor
+  · rintro ⟨p, member, lt⟩
+    rcases List.mem_cons.mp member with rfl | later
+    · exact lt
+    · exact Nat.lt_of_le_of_lt (least p later) lt
+  · exact fun lt => ⟨first, by simp, lt⟩
+
+/-- Recording occurrences as they arrive gives the same presence flag
+    as testing the first position of the sorted content field at load. -/
+theorem stream (ps : List ℕ) (seen : Bool) :
+    ps.foldl (fun hit p => hit || decide (p < 32)) seen = true ↔
+    seen = true ∨ ∃ p ∈ ps, p < 32 := by
+  induction ps generalizing seen with
+  | nil => simp
+  | cons p ps ih =>
+    rw [List.foldl_cons, ih]
+    simp [or_assoc]
+
+theorem packed_flag (freq : ℕ) (positive : 0 < freq) (fits : freq < 2^31)
+    (flag : Bool) :
+    let word := freq + if flag then 2^31 else 0
+    (0 < word ∧ word < 2^32) ∧ word % 2^31 = freq ∧ (2^31 ≤ word ↔ flag = true) := by
+  cases flag <;> simp <;> omega
+
+/-- This is the raw per-term adjustment, before the file-level multipliers.
+    An incomplete source or single-line query receives no credit. -/
+theorem contribution (body total weight : ℚ) (issue complete : Bool) (first : ℕ)
+    (positive : 0 ≤ weight) :
+    let credit : ℚ := if issue && complete && decide (first < 32) then 1 / 4 else 0
+    let score := weight * (total + (body + credit))
+    weight * (total + body) ≤ score ∧ score ≤ weight * (total + body) + weight / 4 ∧
+    (issue = false ∨ complete = false ∨ 32 ≤ first → score = weight * (total + body)) := by
+  dsimp only
+  split
+  · rename_i h
+    simp at h
+    refine ⟨by linarith, by linarith, ?_⟩
+    intro disabled
+    rcases disabled with h' | h' | h'
+    · simp_all
+    · simp_all
+    · omega
+  · simp
+    linarith
+
+end Retrieval.Opening

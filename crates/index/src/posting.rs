@@ -8,7 +8,7 @@ use std::num::NonZeroU32;
 
 use repo_reaper_search_kernel::{
     HitWidth, PositionSlice, extend_header, header_parts, hit_width, narrow_counts, pack_run,
-    pop_hit, prepend_hit, short_header,
+    pop_hit, prepend_hit, short_header, split_count, tag_count,
 };
 use repo_reaper_types::DocumentField;
 use serde::{Deserialize, Serialize};
@@ -27,7 +27,7 @@ enum Storage {
         term_freq: NonZeroU32,
         fields: FieldRows,
     },
-    Wide(Box<Record<FieldRows>>),
+    Wide(Box<Record<FieldRows>>, bool),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,9 +218,10 @@ impl FieldRows {
 
 impl TermDocument {
     #[inline]
-    fn new(length: usize, term_freq: usize, fields: FieldRows) -> Self {
+    fn new(length: usize, term_freq: usize, fields: FieldRows, early: bool) -> Self {
         if let Some((length, tf)) = narrow_counts(length, term_freq)
-            && let Some(term_freq) = NonZeroU32::new(tf)
+            && let Some(code) = tag_count(tf, early)
+            && let Some(term_freq) = NonZeroU32::new(code)
         {
             Self(Storage::Compact {
                 length,
@@ -228,11 +229,14 @@ impl TermDocument {
                 fields,
             })
         } else {
-            Self(Storage::Wide(Box::new(Record {
-                length,
-                term_freq,
-                fields,
-            })))
+            Self(Storage::Wide(
+                Box::new(Record {
+                    length,
+                    term_freq,
+                    fields,
+                }),
+                early,
+            ))
         }
     }
 
@@ -245,14 +249,23 @@ impl TermDocument {
                 fields,
             } => Record {
                 length: *length as usize,
-                term_freq: term_freq.get() as usize,
+                term_freq: split_count(term_freq.get()).0 as usize,
                 fields,
             },
-            Storage::Wide(row) => Record {
+            Storage::Wide(row, _) => Record {
                 length: row.length,
                 term_freq: row.term_freq,
                 fields: &row.fields,
             },
+        }
+    }
+
+    /// True when this term occurs among the first 32 content tokens.
+    #[inline]
+    pub fn in_opening_content(&self) -> bool {
+        match &self.0 {
+            Storage::Compact { term_freq, .. } => split_count(term_freq.get()).1,
+            Storage::Wide(_, early) => *early,
         }
     }
 
@@ -266,7 +279,7 @@ impl TermDocument {
     }
 
     pub fn unfielded(length: usize, term_freq: usize) -> Self {
-        Self::new(length, term_freq, FieldRows::Packed(Box::default()))
+        Self::new(length, term_freq, FieldRows::Packed(Box::default()), false)
     }
 
     #[inline]
@@ -361,6 +374,7 @@ pub(crate) struct TermBuilder {
     frequency: usize,
     field: Option<DocumentField>,
     position: u32,
+    early: bool,
 }
 
 impl TermBuilder {
@@ -369,6 +383,8 @@ impl TermBuilder {
     pub fn record(&mut self, field: DocumentField, position: usize) {
         let position = u32::try_from(position).expect("field exceeds the positional index range");
         let previous = self.field.replace(field);
+        self.early |=
+            (field == DocumentField::Content) & repo_reaper_search_kernel::in_lead(position);
         let prev_position = std::mem::replace(&mut self.position, position);
         let count = self.frequency;
         self.frequency += 1;
@@ -414,7 +430,12 @@ impl TermBuilder {
                             prepend_hit(width, id, last(id), pos, tail)
                         })
                 {
-                    return TermDocument::new(length, term_freq, FieldRows::Inline(word));
+                    return TermDocument::new(
+                        length,
+                        term_freq,
+                        FieldRows::Inline(word),
+                        self.early,
+                    );
                 }
                 expand(hits, 0)
             }
@@ -450,6 +471,7 @@ impl TermBuilder {
             length,
             term_freq,
             FieldRows::Packed(words.into_boxed_slice()),
+            self.early,
         )
     }
 }
@@ -461,16 +483,31 @@ mod tests {
 
     use super::{FieldRows, Storage, TermBuilder, TermDocument};
 
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn summary_fits_the_existing_posting() {
+        assert_eq!(size_of::<TermDocument>(), 24);
+        assert_eq!(size_of::<(u32, TermDocument)>(), 32);
+    }
+
     #[test]
     fn counts_retain_machine_width_and_the_wire_format() {
         let edge = u32::MAX as usize;
         for length in [0, 1, edge, edge.saturating_add(1), usize::MAX] {
-            for frequency in [0, 1, edge, edge.saturating_add(1), usize::MAX] {
+            for frequency in [
+                0,
+                1,
+                (1 << 31) - 1,
+                1 << 31,
+                edge,
+                edge.saturating_add(1),
+                usize::MAX,
+            ] {
                 let row = TermDocument::unfielded(length, frequency);
                 assert_eq!((row.length(), row.term_freq()), (length, frequency));
                 assert_eq!(
                     matches!(row.0, Storage::Compact { .. }),
-                    length <= edge && (1..=edge).contains(&frequency)
+                    length <= edge && (1..1 << 31).contains(&frequency)
                 );
                 let wire = json!({"length":length, "term_freq":frequency,"fields":{"Packed":[]}});
                 assert_eq!(serde_json::to_value(&row).unwrap(), wire);
@@ -501,6 +538,11 @@ mod tests {
     }
 
     fn check_summary(row: &TermDocument) {
+        assert_eq!(
+            row.in_opening_content(),
+            row.field_positions(DocumentField::Content)
+                .is_some_and(|p| p.first() < 32)
+        );
         let expected = row
             .record()
             .fields
