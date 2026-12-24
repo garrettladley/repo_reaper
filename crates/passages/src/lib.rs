@@ -1,7 +1,7 @@
 //! Localize ranked files without storing their source in the index.
 //!
-//! Each distinct query term earns its weight once in a central window. The
-//! display budget adds context on both sides, with extra room at file edges.
+//! Each distinct query term earns its weight once in a focus window. The
+//! display budget favors following context, such as a declaration's body.
 
 use std::collections::HashMap;
 
@@ -23,7 +23,7 @@ pub struct Passage<'s> {
     pub start_byte: usize,
     pub end_byte: usize,
     pub content: &'s str,
-    /// Weighted distinct-term score of the central window before byte clipping.
+    /// Weighted distinct-term score of the focus window before byte clipping.
     pub coverage: i32,
 }
 
@@ -66,7 +66,7 @@ impl<'a> PassageQuery<'a> {
 
         let count = boundaries.len() - 1;
         let lines = lines.min(count);
-        let width = lines.div_ceil(2);
+        let width = lines.div_ceil(3);
         let mut windows = Windows::new(count, width);
         let mut line = 1;
         analyzer.for_each_occurrence(source, self.config, |byte, term| {
@@ -78,7 +78,7 @@ impl<'a> PassageQuery<'a> {
             }
         });
         let (best, coverage) = windows.best();
-        let first = best.saturating_sub((lines - width) / 2).min(count - lines);
+        let first = best.saturating_sub((lines - width) / 4).min(count - lines);
         let mut start = boundaries[first];
         let mut end = boundaries[first + lines];
 

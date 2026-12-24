@@ -30,7 +30,8 @@ Both `-d PATH` and a positional path can restrict a search to a file or
 directory. Paths in ranked output are relative to the search root.
 
 Each excerpt covers up to 21 lines or 4096 bytes. Adjust the line budget
-with `--lines`. A central window maximizes weighted distinct term coverage.
+with `--lines`. The scoring window spans a third of the line budget and maximizes weighted
+distinct term coverage. Extra context favors the following code.
 Ties favor earlier text. Path-only matches show the file header. `--files`
 skips excerpt reads and prints the file scores. `--json` emits an array
 with 1-based inclusive lines and 0-based, end-exclusive byte offsets.

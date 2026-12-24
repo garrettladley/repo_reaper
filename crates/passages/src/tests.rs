@@ -23,7 +23,7 @@ fn respects_edges_line_endings_and_compounds() {
     let q = plan(&cfg);
     let source = "alpha alpha\r\nπ\n\r\nfooBeta\r\nquasar";
     let best = q.select(source, FieldAnalyzer::Code, 3).unwrap();
-    assert_eq!((best.start, best.end, best.coverage), (3, 5, 7));
+    assert_eq!((best.start, best.end, best.coverage), (3, 5, 4));
     assert_eq!(best.content, "\r\nfooBeta\r\nquasar");
     assert_eq!(best.content, &source[best.start_byte..best.end_byte]);
     assert_eq!(
@@ -43,7 +43,7 @@ fn centers_long_utf8_lines_on_evidence() {
     let padding = "🍕β".repeat(900);
     let source = format!("alpha\n{padding} quasar {padding}\n\n");
     let best = q.select(&source, FieldAnalyzer::Code, 3).unwrap();
-    assert_eq!((best.start, best.end, best.coverage), (2, 2, 5));
+    assert_eq!((best.start, best.end, best.coverage), (2, 2, 4));
     assert!(best.content.len() <= MAX_BYTES);
     assert!(best.content.contains("quasar"));
     assert_eq!(best.content, &source[best.start_byte..best.end_byte]);

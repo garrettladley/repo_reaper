@@ -52,7 +52,7 @@ fn generated_files() {
         let plan = PassageQuery::new(&index, &query, &config);
         let got = plan.select(&text, FieldAnalyzer::Code, lines).unwrap();
         let displayed = lines.min(count);
-        let width = displayed.div_ceil(2);
+        let width = displayed.div_ceil(3);
         let (_, std::cmp::Reverse(best)) = masks
             .windows(width)
             .enumerate()
@@ -65,7 +65,7 @@ fn generated_files() {
             .max()
             .unwrap();
         let first = best
-            .saturating_sub((displayed - width) / 2)
+            .saturating_sub((displayed - width) / 4)
             .min(count - displayed);
         assert_eq!((got.start, got.end), (first + 1, first + displayed));
         assert_eq!(

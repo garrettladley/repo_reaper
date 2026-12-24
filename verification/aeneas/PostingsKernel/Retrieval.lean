@@ -375,3 +375,16 @@ theorem intersects (lo hi start stop : ℕ) (a : lo ≤ hi) (b : start ≤ stop)
     omega
 
 end Retrieval.Passage
+
+namespace Retrieval.Passage
+
+/-- Shifting context toward the following code preserves the entire scoring
+    window before the independent byte cap is applied. -/
+theorem display_bounds (count lines width best : ℕ)
+    (fit : lines ≤ count) (narrow : width ≤ lines) (valid : best + width ≤ count) :
+    let first := min (best - (lines - width) / 4) (count - lines)
+    first ≤ best ∧ best + width ≤ first + lines ∧ first + lines ≤ count := by
+  dsimp
+  omega
+
+end Retrieval.Passage
