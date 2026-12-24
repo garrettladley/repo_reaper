@@ -177,6 +177,7 @@ def evaluate(cache, task, binary, algo, timeout, lines=None, pipeline=False, str
     if pipeline:
         if data['queries']['issue'] != task['issue']:
             raise ValueError('prepared issue differs from pinned input')
+        data['issue_hash'] = digest(task['issue'])
         data['literals'], data['query_hash'], elapsed = session(cache, task, strategy, binary, timeout)
         data['probes'] = strategy
         agent.evaluate(cache, dest / 'tree', task, data, binary, algo, timeout, lines, transport)

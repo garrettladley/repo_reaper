@@ -99,18 +99,29 @@ def validate(rows):
             raise ValueError(f'invalid labels or ranking for {ident}')
 
 
-def summarize(rows, baseline=None, k=10):
+def summarize(rows, baseline=None, k=10, *, compare_probes=False):
     if not 1 <= k <= 10:
         raise ValueError('expected k in 1..10')
+    if compare_probes and baseline is None:
+        raise ValueError('comparing probe selection requires an agent baseline')
     if baseline is not None:
         if rows.keys() != baseline.keys():
             raise ValueError('different task sets')
         validate(baseline)
         for ident, row in rows.items():
-            if any(row[key] != baseline[ident][key] for key in
-                   ('repo', 'dataset', 'base', 'relevant', 'files', 'bytes', 'missing', 'query_hash')):
+            old = baseline[ident]
+            if any(row[key] != old[key] for key in
+                   ('repo', 'dataset', 'base', 'relevant', 'files', 'bytes', 'missing')):
                 raise ValueError(f'different input for {ident}')
-            if row['ranked'].keys() != baseline[ident]['ranked'].keys():
+            if compare_probes:
+                if (row.get('mode') != 'agent' or old.get('mode') != 'agent'
+                        or not row.get('issue_hash') or row['issue_hash'] != old.get('issue_hash')
+                        or row.get('transport', 'lines') != old.get('transport', 'lines')
+                        or row.get('context') != old.get('context')):
+                    raise ValueError(f'different issue or search protocol for {ident}')
+            elif row['query_hash'] != old['query_hash']:
+                raise ValueError(f'different query for {ident}')
+            if row['ranked'].keys() != old['ranked'].keys():
                 raise ValueError(f'different query types for {ident}')
     validate(rows)
     summary = {
@@ -139,6 +150,9 @@ def summarize(rows, baseline=None, k=10):
             aggregate.update(paired_files(rows, current, previous))
         summary[query] = aggregate
     if 'agent' in summary:
+        if compare_probes:
+            summary['changed_sessions'] = sum(row['query_hash'] != baseline[ident]['query_hash']
+                                              for ident, row in rows.items())
         formats = {row.get('transport', 'lines') for row in rows.values()}
         if len(formats) != 1:
             raise ValueError('mixed agent input formats')
@@ -175,6 +189,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('run', type=Path)
     parser.add_argument('--baseline', type=Path)
+    parser.add_argument('--compare-probes', action='store_true',
+                        help='compare agent sessions for the same issue with different probes')
     parser.add_argument('--dataset', choices=['verified', 'multi'])
     parser.add_argument('-k', type=int, choices=range(1, 11), default=10)
     args = parser.parse_args()
@@ -183,7 +199,8 @@ def main():
         return {key: row for key, row in load(path).items()
                 if args.dataset is None or row['dataset'] == args.dataset}
 
-    print(json.dumps(summarize(read(args.run), read(args.baseline) if args.baseline else None, args.k),
+    print(json.dumps(summarize(read(args.run), read(args.baseline) if args.baseline else None, args.k,
+                               compare_probes=args.compare_probes),
                      indent=2))
 
 

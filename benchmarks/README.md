@@ -191,6 +191,13 @@ funnel and total time alongside recall. A larger pool gives the ranker more
 opportunities and costs more to process. Compare reranking to `count`
 within each pool.
 
+By default `--baseline` requires identical selected probes. Use
+`--compare-probes` with two agent runs to compare changes to the selector.
+This requires matching issue hashes, context, transport and pre-fix data.
+The reported difference includes the effect of changing the candidate pool.
+Keep the ranker fixed to isolate selection. The number of changed session
+hashes includes any change to the probe source.
+
 To search whole files selected by the same probes, run
 
 ```sh

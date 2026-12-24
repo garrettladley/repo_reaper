@@ -58,6 +58,22 @@ diff --git a/new b/new
         with self.assertRaises(ValueError):
             summarize({'task': {}}, {})
 
+    def test_probe_comparisons_require_identical_issue_and_transport(self):
+        row = dict(repo='r', dataset='verified', base='rev', files=1, bytes=24,
+                   mode='agent', relevant={'a': []}, query_hash='new', issue_hash='issue',
+                   ranked={'agent': ['a'], 'count': []}, context=3, transport='paths',
+                   seconds=1, rg_seconds=0.2, rerank_seconds=0.8, candidates=1,
+                   candidate_counts=[1], candidate_hits=1, missing=[])
+        old = {**row, 'query_hash': 'old'}
+        with self.assertRaises(ValueError):
+            summarize({'x': row}, {'x': old})
+        result = summarize({'x': row}, {'x': old}, compare_probes=True)
+        self.assertEqual(result['changed_sessions'], 1)
+        for change in [dict(context=2), dict(transport='lines'), dict(issue_hash='other'),
+                       dict(mode='run'), dict(issue_hash=None), dict(base='other')]:
+            with self.assertRaises(ValueError):
+                summarize({'x': row}, {'x': {**old, **change}}, compare_probes=True)
+
     def test_edit_recall_pairs_spans_and_checks_labels_and_budget(self):
         def sample(line):
             span = dict(start=line, end=line, start_byte=line, end_byte=line + 1)
