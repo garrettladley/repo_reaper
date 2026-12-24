@@ -1,19 +1,20 @@
-use std::{collections::HashMap, path::Path, sync::OnceLock};
-
-use repo_reaper_documents::{
-    DocumentCatalog, DocumentMetadata, DocumentMetadataUpdate, DocumentRegistry, FieldSpan,
-    StaticQualitySignals,
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+    sync::OnceLock,
 };
+
+use repo_reaper_documents::{DocumentCatalog, DocumentMetadata, DocumentRegistry};
 pub use repo_reaper_search_kernel::PositionList;
 use repo_reaper_tokenizer::Config;
-use repo_reaper_types::{DocId, DocumentField, FileType, Term};
+use repo_reaper_types::{DocId, DocumentField, Term};
 
 pub use crate::posting::TermDocument;
 use crate::{
     OwnedPostingList,
     corpus::{FileSystemIndexCorpus, IndexCorpus, IndexCorpusDocument, SkippedDocument},
-    fields::Fields,
     idf,
+    processed::ProcessedDocument,
 };
 
 /// Choose which intermediate information lives beyond tokenization.
@@ -74,12 +75,6 @@ pub struct InvertedIndex<R = DocumentRegistry> {
     // Only cosine scoring needs a full pass over the postings.
     #[serde(skip)]
     document_norms: OnceLock<HashMap<DocId, f64>>,
-}
-
-#[derive(Debug)]
-struct ProcessedDocument {
-    metadata: DocumentMetadataUpdate,
-    terms: Vec<(Term, TermDocument)>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -157,7 +152,7 @@ impl InvertedIndex<DocumentRegistry> {
         C: IndexCorpus,
         F: Fn(&str) -> HashMap<Term, u32> + Sync,
     {
-        Self::build_with(corpus, |doc| Self::analyze_document(doc, &transform_fn))
+        Self::build_with(corpus, |doc| ProcessedDocument::plain(doc, &transform_fn))
     }
 
     pub fn new_fielded<P>(root: P, config: &Config, drop_prefix: Option<P>) -> Self
@@ -187,7 +182,7 @@ impl InvertedIndex<DocumentRegistry> {
         config: &Config,
         mode: IndexMode,
     ) -> IndexBuildResult {
-        Self::build_with(corpus, |doc| Self::analyze(doc, config, mode))
+        Self::build_with(corpus, |doc| ProcessedDocument::analyze(doc, config, mode))
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.index.build", level = "info", skip_all, fields(workers = rayon::current_num_threads())))]
@@ -227,7 +222,7 @@ where
     where
         F: Fn(&str) -> HashMap<Term, u32> + Sync,
     {
-        let document = Self::analyze_document(
+        let document = ProcessedDocument::plain(
             IndexCorpusDocument {
                 path: entry_path.to_path_buf(),
                 content: content.to_string(),
@@ -239,88 +234,6 @@ where
         let mut postings = HashMap::new();
         Self::insert_processed_document(&mut registry, &mut postings, document);
         postings
-    }
-
-    fn analyze_document<F>(document: IndexCorpusDocument, transform_fn: &F) -> ProcessedDocument
-    where
-        F: Fn(&str) -> HashMap<Term, u32> + Sync,
-    {
-        let frequencies = transform_fn(&document.content);
-        let length = frequencies.values().map(|&count| count as usize).sum();
-        let terms = frequencies
-            .into_iter()
-            .map(|(term, frequency)| (term, TermDocument::unfielded(length, frequency as usize)))
-            .collect();
-        ProcessedDocument {
-            terms,
-            metadata: DocumentMetadataUpdate {
-                field_lengths: HashMap::new(),
-                field_spans: Vec::new(),
-                features: Vec::new(),
-                token_length: length,
-                file_size_bytes: document.file_size_bytes,
-                file_type: FileType::UnknownText,
-                quality_signals: StaticQualitySignals::analyze(
-                    &document.path,
-                    &document.content,
-                    document.file_size_bytes,
-                ),
-                path: document.path,
-            },
-        }
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.index.document", level = "debug", skip_all, fields(bytes = document.content.len(), ?mode)))]
-    fn analyze(
-        document: IndexCorpusDocument,
-        config: &Config,
-        mode: IndexMode,
-    ) -> ProcessedDocument {
-        if mode == IndexMode::Plain {
-            return Self::analyze_document(document, &|text| {
-                repo_reaper_tokenizer::n_gram_transform(text, config)
-            });
-        }
-        let file_type = FileType::detect(&document.path);
-        let fields = Fields::analyze(&document.path, &document.content, file_type, config);
-        let features = if mode == IndexMode::Fielded {
-            fields.features
-        } else {
-            Vec::new()
-        };
-        let field_spans = features
-            .iter()
-            .filter_map(|feature| {
-                feature.span.map(|span| FieldSpan {
-                    field: feature.field,
-                    start_byte: span.start,
-                    end_byte: span.end,
-                })
-            })
-            .collect();
-        let token_length = fields.lengths.iter().sum();
-        let field_lengths = DocumentField::ALL
-            .into_iter()
-            .map(|field| (field, fields.lengths[field as usize]))
-            .filter(|&(_, length)| length > 0)
-            .collect();
-        ProcessedDocument {
-            terms: fields.terms,
-            metadata: DocumentMetadataUpdate {
-                field_lengths,
-                field_spans,
-                features,
-                token_length,
-                file_size_bytes: document.file_size_bytes,
-                file_type,
-                quality_signals: StaticQualitySignals::analyze(
-                    &document.path,
-                    &document.content,
-                    document.file_size_bytes,
-                ),
-                path: document.path,
-            },
-        }
     }
 
     fn insert_processed_document(
@@ -452,7 +365,7 @@ where
 
         match crate::corpus::read_source(path) {
             Ok(content) => {
-                let document = Self::analyze_document(
+                let document = ProcessedDocument::plain(
                     IndexCorpusDocument {
                         path: path.to_path_buf(),
                         file_size_bytes: content.len() as u64,
@@ -476,7 +389,7 @@ where
 
         match crate::corpus::read_source(path) {
             Ok(content) => {
-                let document = Self::analyze(
+                let document = ProcessedDocument::analyze(
                     IndexCorpusDocument {
                         path: path.to_path_buf(),
                         file_size_bytes: content.len() as u64,
@@ -497,7 +410,7 @@ where
     /// paths. Retire stale postings in one pass, retaining IDs on replacements.
     pub fn replace_batch(
         &mut self,
-        removed: &[std::path::PathBuf],
+        removed: &[PathBuf],
         mut changed: Vec<IndexCorpusDocument>,
         config: &Config,
         mode: IndexMode,
@@ -538,10 +451,34 @@ where
         }
         crate::corpus::ordered_map(
             changed.into_iter(),
-            |doc| Self::analyze(doc, config, mode),
+            |doc| ProcessedDocument::analyze(doc, config, mode),
             |processed| {
                 Self::insert_processed_document(&mut self.documents, &mut self.postings, processed)
             },
+        );
+    }
+
+    /// Add partial candidates to an ephemeral index, preserving any complete
+    /// documents already present. Each path has disjoint, ordered regions.
+    /// A partial source has no syntax captures or reliable file header.
+    pub fn add_regions(
+        &mut self,
+        sources: &BTreeMap<PathBuf, Vec<impl AsRef<str> + Sync>>,
+        config: &Config,
+        mode: IndexMode,
+    ) {
+        let missing: Vec<_> = sources
+            .iter()
+            .filter(|(path, regions)| !regions.is_empty() && self.doc_id(path).is_none())
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        self.document_norms.take();
+        crate::corpus::ordered_map(
+            missing.into_iter(),
+            |(path, regions)| ProcessedDocument::fragments(path, regions, config, mode),
+            |doc| Self::insert_processed_document(&mut self.documents, &mut self.postings, doc),
         );
     }
 

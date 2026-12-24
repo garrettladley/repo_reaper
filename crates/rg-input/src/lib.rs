@@ -22,6 +22,12 @@ pub struct Block {
     pub content: String,
 }
 
+impl AsRef<str> for Block {
+    fn as_ref(&self) -> &str {
+        &self.content
+    }
+}
+
 pub type Matches = BTreeMap<PathBuf, Vec<Block>>;
 
 #[derive(Deserialize)]

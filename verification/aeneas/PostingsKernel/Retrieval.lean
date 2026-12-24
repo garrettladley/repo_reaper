@@ -717,3 +717,22 @@ theorem probe_budget {Key : Type} [DecidableEq Key] (ks : List Key) (n : ℕ) :
     fun k h => ((members k).mp (List.mem_of_mem_take h)).1⟩
 
 end Retrieval
+
+namespace Retrieval
+
+/-- An indexed region is translated by a constant. Within-region distances
+and phrase positions are unchanged, even when earlier regions are absent. -/
+theorem region_distance (base first last step : ℕ) :
+    (base + first + step = base + last ↔ first + step = last) ∧
+    base + last - (base + first) = last - first := by
+  omega
+
+/-- No valid proximity window (or adjacent phrase pair) can contain a
+position on each side of a positive, sufficiently wide gap. -/
+theorem separated_regions {used left right gap window : ℕ}
+    (before : left < used) (after : used + gap ≤ right)
+    (positive : 0 < gap) (bounded : window ≤ gap) :
+    right - left > window ∧ left + 1 ≠ right := by
+  omega
+
+end Retrieval

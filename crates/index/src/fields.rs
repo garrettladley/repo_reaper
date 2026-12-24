@@ -18,9 +18,30 @@ impl Fields {
     pub fn analyze(path: &Path, content: &str, file_type: FileType, config: &Config) -> Self {
         let mut features = extract_features(path, content, file_type);
         features.retain(|feature| !feature.text.trim().is_empty());
+        Self::build(path, &[content], content.len(), features, config)
+    }
+
+    /// A fragment may start in the middle of a token, string or function.
+    /// Only the path and observed lexical fields are available here.
+    pub fn fragments(
+        path: &Path,
+        regions: &[impl AsRef<str>],
+        bytes: usize,
+        config: &Config,
+    ) -> Self {
+        Self::build(path, regions, bytes, Vec::new(), config)
+    }
+
+    fn build(
+        path: &Path,
+        regions: &[impl AsRef<str>],
+        bytes: usize,
+        features: Vec<DocumentFeature>,
+        config: &Config,
+    ) -> Self {
         // Reserve for the common small-file vocabulary. Bound speculation
         // for repetitive files and let the map grow when necessary.
-        let capacity = (16 + content.len() / 24).min(4096);
+        let capacity = (16 + bytes / 24).min(4096);
         let mut terms = IndexMap::<Term, TermBuilder>::with_capacity(capacity);
         let mut identifiers = Vec::<usize>::new();
         let mut lengths = [0; DocumentField::ALL.len()];
@@ -29,7 +50,7 @@ impl Fields {
         let analyzer = FieldAnalyzer::Code;
         for field in DocumentField::ALL {
             let length = &mut lengths[field as usize];
-            let mut record = |token: &str| {
+            let mut record = |token: &str, length: &mut usize| {
                 let id = terms.get_index_of(token).unwrap_or_else(|| {
                     terms
                         .insert_full(Term(token.to_owned()), TermBuilder::default())
@@ -40,7 +61,7 @@ impl Fields {
                 id
             };
             let mut emit = |term: &str| {
-                record(term);
+                record(term, length);
             };
             match field {
                 DocumentField::FileName => {
@@ -57,12 +78,22 @@ impl Fields {
                     }
                 }
                 DocumentField::Content => {
-                    FieldAnalyzer::for_each_code_token(content, config, |term, identifier| {
-                        let id = record(term);
-                        if identifier {
-                            identifiers.push(id);
+                    for (i, region) in regions.iter().enumerate() {
+                        if i > 0 {
+                            *length = repo_reaper_search_kernel::next_region(*length)
+                                .expect("content exceeds the positional index range");
                         }
-                    })
+                        FieldAnalyzer::for_each_code_token(
+                            region.as_ref(),
+                            config,
+                            |term, identifier| {
+                                let id = record(term, length);
+                                if identifier {
+                                    identifiers.push(id);
+                                }
+                            },
+                        );
+                    }
                 }
                 DocumentField::Identifier => {
                     // Entries are only appended, so token IDs remain valid
@@ -258,6 +289,28 @@ mod tests {
         fn field_positions_match_separate_token_streams(text: String) -> bool {
             check_streams(&text);
             true
+        }
+
+        fn disjoint_sources_preserve_internal_positions(left: String, right: String) -> bool {
+            let config = Config {
+                n_grams: 1,
+                stemmer: Stemmer::create(Algorithm::English),
+                stop_words: HashSet::new(),
+            };
+            let path = Path::new("file.rs");
+            let fields = Fields::fragments(path, &[&left, &right], left.len() + right.len(), &config);
+            let mut expected: Vec<_> = FieldAnalyzer::Code.analyze(&left, &config).into_iter().map(Some).collect();
+            expected.extend(std::iter::repeat_n(None, repo_reaper_search_kernel::REGION_GAP as usize));
+            expected.extend(FieldAnalyzer::Code.analyze(&right, &config).into_iter().map(Some));
+            let mut actual = vec![None; fields.lengths[DocumentField::Content as usize]];
+            for (term, row) in fields.terms {
+                if let Some(content) = row.field_positions(DocumentField::Content) {
+                    for position in content.positions() {
+                        assert!(actual[position as usize].replace(term.0.clone()).is_none());
+                    }
+                }
+            }
+            fields.features.is_empty() && actual == expected
         }
     }
 

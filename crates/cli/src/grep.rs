@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::Result;
-use repo_reaper_index::{IndexCorpusDocument, IndexMode, InvertedIndex};
+use repo_reaper_index::{IndexMode, InvertedIndex};
 use repo_reaper_passages::{Passage, PassageQuery};
 use repo_reaper_rg_input::{Block, Matches, Scope};
 use repo_reaper_tokenizer::{Config, FieldAnalyzer};
@@ -37,24 +37,8 @@ pub(crate) fn augment(
     {
         index.remove_document(&relative);
     }
-    let changed = matches
-        .iter()
-        .filter(|(path, _)| index.doc_id(path).is_none())
-        .map(|(path, blocks)| {
-            let mut content = String::with_capacity(blocks.iter().map(|b| b.content.len()).sum());
-            for block in blocks {
-                content.push_str(&block.content);
-            }
-            IndexCorpusDocument {
-                path: path.clone(),
-                file_size_bytes: content.len() as u64,
-                content,
-            }
-        })
-        .collect();
-    index.replace_batch(
-        &[],
-        changed,
+    index.add_regions(
+        matches,
         config,
         IndexMode::for_ranking(args.ranking_algorithm.needs_fielded_index()),
     );

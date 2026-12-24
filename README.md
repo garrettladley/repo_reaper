@@ -145,7 +145,10 @@ target/release/rr --rg-json matches.jsonl 'weight rare terms' crates
 
 Use `--stdin` to rank only the supplied lines, without walking the tree.
 Multiple ripgrep streams can be concatenated. Matching and neighboring
-context lines are combined per file for ranking. The displayed excerpt
+context lines contribute lexical and path evidence per file. Disconnected
+regions have an eight-position gap in the content field. Phrases, proximity
+bonuses and n-grams cannot cross the gap. Partial files skip syntax extraction
+and header heuristics. The displayed excerpt
 comes from one contiguous verified region. Duplicate lines are counted
 once. An isolated region containing only context is discarded.
 `--rg-json FILE` (or `-` for stdin) searches the regular corpus too, adds

@@ -150,3 +150,48 @@ fn locations_apply_only_within_the_supplied_blocks() {
         assert_eq!(rows[0]["start"], start);
     }
 }
+
+#[test]
+fn phrase_and_proximity_evidence_cannot_cross_omitted_lines() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("a.py"), "quasar\nhidden\npulsar\n").unwrap();
+    fs::write(root.join("b.py"), "quasar\npulsar\n").unwrap();
+    let input = event("match", "a.py", 1, "quasar\n")
+        + &event("match", "b.py", 2, "pulsar\n")
+        + &event("match", "a.py", 3, "pulsar\n")
+        + &event("match", "b.py", 1, "quasar\n");
+    for algo in ["code", "bm25-proximity"] {
+        let rows = hits(run(
+            root,
+            &[
+                "--stdin",
+                "--json",
+                "--explain",
+                "-r",
+                algo,
+                "\"quasar pulsar\"",
+            ],
+            &input,
+        ));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["path"], "b.py");
+        assert!(rows[0]["scores"]["positional_bonus"].as_f64().unwrap() >= 2.0);
+        assert_eq!(rows[1]["scores"]["positional_bonus"], 0.0);
+    }
+    let bigrams = hits(run(
+        root,
+        &[
+            "--stdin",
+            "--json",
+            "-r",
+            "bm25",
+            "--n-grams",
+            "2",
+            "quasar pulsar",
+        ],
+        &input,
+    ));
+    assert_eq!(bigrams.len(), 1);
+    assert_eq!(bigrams[0]["path"], "b.py");
+}

@@ -7,6 +7,7 @@ mod fields;
 pub mod inverted_file;
 pub mod inverted_index;
 mod posting;
+mod processed;
 pub mod reader;
 pub mod skips;
 pub mod snapshot;

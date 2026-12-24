@@ -3,6 +3,32 @@
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
+/// Leave unindexed positions between disconnected source regions. A
+/// proximity window up to this width cannot span an omitted interval.
+pub const REGION_GAP: u32 = 8;
+
+#[cfg(verus_only)]
+verus! {
+    pub open spec fn separation(left: int, right: int) -> int { right - left }
+}
+
+#[inline]
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures
+        out.is_some() <==> used + REGION_GAP <= u32::MAX,
+        out matches Some(next) ==> (
+            next == used + REGION_GAP &&
+            forall|left: int, right: int| left < used && next <= right ==>
+                #[trigger] separation(left, right) > REGION_GAP
+        ),
+))]
+pub fn next_region(used: usize) -> Option<usize> {
+    if used > (u32::MAX - REGION_GAP) as usize {
+        return None;
+    }
+    Some(used + REGION_GAP as usize)
+}
+
 #[cfg(verus_only)]
 verus! {
     pub open spec fn gap_sum(gaps: Seq<u32>, n:int) -> int
@@ -85,6 +111,14 @@ pub fn valid_positions(first: u32, gaps: &[u32], last: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regions_do_not_wrap() {
+        let last = (u32::MAX - REGION_GAP) as usize;
+        assert_eq!(next_region(last), Some(u32::MAX as usize));
+        assert_eq!(next_region(last + 1), None);
+        assert_eq!(next_region(usize::MAX), None);
+    }
 
     quickcheck::quickcheck! {
         fn checked_positions_match_wide_arithmetic(first: u32, gaps: Vec<u32>, last: u32) -> bool {

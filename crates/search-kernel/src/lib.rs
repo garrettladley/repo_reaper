@@ -19,7 +19,7 @@ mod neighbors;
 pub use neighbors::previous_at_least;
 mod ordered;
 mod packed;
-pub use packed::{field_words, inline_field, valid_positions};
+pub use packed::{REGION_GAP, field_words, inline_field, next_region, valid_positions};
 mod segment;
 mod window;
 pub use ordered::{lower_bound, remove, upsert};

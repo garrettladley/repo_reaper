@@ -13,7 +13,7 @@ pub struct ProximityConfig {
 impl Default for ProximityConfig {
     fn default() -> Self {
         Self {
-            window: 8,
+            window: repo_reaper_search_kernel::REGION_GAP,
             phrase_boost: 2.0,
             proximity_boost: 0.75,
         }
