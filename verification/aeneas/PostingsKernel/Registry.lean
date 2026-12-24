@@ -48,4 +48,25 @@ theorem erase (before after : List (Key × Id)) (key : Key) (id : Id)
   · rw [ite_eq_right same, correct, perm.mem_iff]
     simp [same]
 
+omit [LinearOrder Key] in
+/-- Store fingerprints by stable document ID. A validated registry has
+    unique paths and unique IDs. No assumption about dense IDs is needed. -/
+theorem fingerprint {Digest : Type} (rows : List (Key × Id × Digest))
+    (path : Key) (id : Id) (query : Digest)
+    (byPath : ∀ i h, (path, i, h) ∈ rows → i = id)
+    (byId : ∀ p h, (p, id, h) ∈ rows → p = path) :
+    (path, query) ∈ rows.map (fun r => (r.1, r.2.2)) ↔
+    (id, query) ∈ rows.map Prod.snd := by
+  constructor
+  · intro hit
+    obtain ⟨⟨p,i,h⟩, member, eq⟩ := List.mem_map.mp hit
+    simp only [Prod.mk.injEq] at eq
+    obtain ⟨rfl,rfl⟩ := eq
+    exact List.mem_map.mpr ⟨(p,i,h), member, by simp [byPath i h member]⟩
+  · intro hit
+    obtain ⟨⟨p,i,h⟩, member, eq⟩ := List.mem_map.mp hit
+    simp only [Prod.mk.injEq] at eq
+    obtain ⟨rfl,rfl⟩ := eq
+    exact List.mem_map.mpr ⟨(p,i,h), member, by simp [byId p h member]⟩
+
 end Retrieval.Registry

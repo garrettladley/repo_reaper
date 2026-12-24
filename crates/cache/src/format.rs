@@ -45,7 +45,6 @@ pub(super) struct Snapshot {
     reader: BufReader<File>,
     dictionary: Dictionary,
     documents: DocumentRegistry,
-    pub fingerprints: Fingerprints,
 }
 
 fn digest(bytes: &[u8]) -> [u8; 16] {
@@ -78,7 +77,11 @@ impl Snapshot {
         feature = "tracing",
         tracing::instrument(name = "rr.cache.open", skip_all)
     )]
-    pub fn open(directory: &Path, expected: &Key) -> Result<Self> {
+    pub fn open<K, H: FromIterator<(K, [u8; 32])>>(
+        directory: &Path,
+        expected: &Key,
+        key: impl Fn(&DocumentMetadata) -> K,
+    ) -> Result<(Self, H)> {
         let mut file = File::open(directory.join(NAME))?;
         let mut magic = [0; 8];
         file.read_exact(&mut magic)?;
@@ -106,19 +109,22 @@ impl Snapshot {
             return Err(CacheError::Incompatible);
         }
         let dictionary = Dictionary::new(catalog.pages, start)?;
-        let mut fingerprints = Fingerprints::with_capacity(catalog.documents.len());
+        let hashes = catalog
+            .documents
+            .iter()
+            .map(|(doc, hash)| (key(doc), *hash))
+            .collect();
         let documents =
-            DocumentRegistry::from_records(catalog.documents.into_iter().map(|(doc, hash)| {
-                fingerprints.insert(doc.path.clone(), hash);
-                doc
-            }))
-            .ok_or(CacheError::Invalid)?;
-        Ok(Self {
-            reader: BufReader::new(file),
-            dictionary,
-            documents,
-            fingerprints,
-        })
+            DocumentRegistry::from_records(catalog.documents.into_iter().map(|(doc, _)| doc))
+                .ok_or(CacheError::Invalid)?;
+        Ok((
+            Self {
+                reader: BufReader::new(file),
+                dictionary,
+                documents,
+            },
+            hashes,
+        ))
     }
 
     /// Update the entire catalog but decode only the requested posting lists.

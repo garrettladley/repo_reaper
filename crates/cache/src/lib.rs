@@ -16,12 +16,13 @@ use repo_reaper_index::{
     IndexMode, InvertedIndex, snapshot::config_hash,
 };
 use repo_reaper_tokenizer::Config;
-use repo_reaper_types::Term;
+use repo_reaper_types::{DocId, Term};
 use serde::{Deserialize, Serialize};
 
 const MAX_CHANGED_FILES: usize = 256;
 
 type Fingerprints = HashMap<PathBuf, [u8; 32]>;
+type FrozenHashes = Vec<(DocId, [u8; 32])>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CacheError {
@@ -91,7 +92,7 @@ pub struct Loaded {
     pub status: Status,
     pub tracker: Option<Tracker>,
     projection: Option<format::Projection>,
-    frozen: Option<Fingerprints>,
+    frozen: Option<FrozenHashes>,
 }
 
 impl Loaded {
@@ -117,10 +118,14 @@ impl Loaded {
     /// In frozen mode a live excerpt must agree with the indexed bytes.
     /// This does not check other files or discover new paths.
     pub fn verify_source(&self, path: &Path, source: &str) -> Result<(), CacheError> {
-        if let Some(hashes) = &self.frozen
-            && hashes.get(path) != Some(blake3::hash(source.as_bytes()).as_bytes())
-        {
-            return Err(CacheError::SourceChanged);
+        if let Some(hashes) = &self.frozen {
+            let id = self.index.doc_id(path).ok_or(CacheError::SourceChanged)?;
+            let n = hashes
+                .binary_search_by_key(&id, |entry| entry.0)
+                .map_err(|_| CacheError::SourceChanged)?;
+            if &hashes[n].1 != blake3::hash(source.as_bytes()).as_bytes() {
+                return Err(CacheError::SourceChanged);
+            }
         }
         Ok(())
     }
@@ -325,8 +330,12 @@ pub fn open_frozen(
     selected: Option<&HashSet<&Term>>,
 ) -> Result<Loaded, CacheError> {
     let key = Key::new(root.canonicalize()?, config, layout);
-    let mut snapshot = format::Snapshot::open(directory, &key)?;
-    let frozen = Some(std::mem::take(&mut snapshot.fingerprints));
+    // Only excerpts need a digest lookup. Keep one entry per document,
+    // including after deletes leave gaps in the sorted IDs.
+    let (snapshot, hashes) = format::Snapshot::open::<_, FrozenHashes>(directory, &key, |d| d.id)?;
+    if hashes.windows(2).any(|w| w[0].0 >= w[1].0) {
+        return Err(CacheError::Invalid);
+    }
     let (index, projection) = if let Some(terms) = selected {
         let (index, projection) = snapshot.project(terms, Delta::default(), config, layout.mode)?;
         (index, Some(projection))
@@ -338,7 +347,7 @@ pub fn open_frozen(
         status: Status::Frozen,
         projection,
         tracker: None,
-        frozen,
+        frozen: Some(hashes),
     })
 }
 
@@ -377,8 +386,8 @@ pub fn prepare(
     let key = Key::new(root, config, layout);
     if !reindex
         && let Some(dir) = &directory
-        && let Ok(mut snapshot) = format::Snapshot::open(dir, &key)
-        && let Some(delta) = changes(&corpus, std::mem::take(&mut snapshot.fingerprints))
+        && let Ok((snapshot, previous)) = format::Snapshot::open(dir, &key, |d| d.path.clone())
+        && let Some(delta) = changes(&corpus, previous)
     {
         let clean = delta.changed.is_empty() && delta.removed.is_empty();
         if let Some(terms) = selected.filter(|_| delta.small()) {

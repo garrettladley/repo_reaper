@@ -131,6 +131,21 @@ fn invalidate_same_length_edits_even_with_restored_mtime_and_reconcile_gaps() {
     assert_eq!(warm.status, Status::Reused);
     assert_eq!(warm.index.doc_id(Path::new("d.py")), stable_id);
     same_results(&warm.index, &full, &config);
+    let frozen = open_frozen(root, &cache, &config, LAYOUT, Some(&HashSet::new())).unwrap();
+    for (path, text) in [
+        ("a.rs", "fn newTag() {}"),
+        ("d.py", "hello world"),
+        ("new.go", "key"),
+        ("e.rb", "fn core()"),
+    ] {
+        frozen.verify_source(Path::new(path), text).unwrap();
+        assert!(frozen.verify_source(Path::new(path), "alpha beta").is_err());
+    }
+    assert!(
+        frozen
+            .verify_source(Path::new("b.cf"), "alpha beta")
+            .is_err()
+    );
 }
 
 #[test]
