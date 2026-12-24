@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    path::{Path, PathBuf},
+    path::Path,
     sync::OnceLock,
 };
 
@@ -8,85 +8,16 @@ use repo_reaper_documents::{
     DocumentCatalog, DocumentMetadata, DocumentMetadataUpdate, DocumentRegistry, FieldSpan,
     StaticQualitySignals,
 };
+pub use repo_reaper_search_kernel::PositionList;
 use repo_reaper_tokenizer::{AnalyzerProfile, Config};
 use repo_reaper_types::{DocId, DocumentFeature, DocumentFeatures, DocumentField, FileType, Term};
 
+pub use crate::posting::TermDocument;
 use crate::{
     corpus::{FileSystemIndexCorpus, IndexCorpus, IndexCorpusDocument, SkippedDocument},
     idf,
+    posting::TermBuilder,
 };
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct TermDocument {
-    pub length: usize,
-    pub term_freq: usize,
-    pub field_frequencies: HashMap<DocumentField, usize>,
-    pub field_lengths: HashMap<DocumentField, usize>,
-    pub field_positions: HashMap<DocumentField, PositionList>,
-}
-
-impl TermDocument {
-    pub fn unfielded(length: usize, term_freq: usize) -> Self {
-        Self {
-            length,
-            term_freq,
-            field_frequencies: HashMap::new(),
-            field_lengths: HashMap::new(),
-            field_positions: HashMap::new(),
-        }
-    }
-
-    pub fn field_term_freq(&self, field: DocumentField) -> usize {
-        self.field_frequencies.get(&field).copied().unwrap_or(0)
-    }
-
-    pub fn field_length(&self, field: DocumentField) -> usize {
-        self.field_lengths.get(&field).copied().unwrap_or(0)
-    }
-
-    pub fn field_positions(&self, field: DocumentField) -> Option<&PositionList> {
-        self.field_positions.get(&field)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct PositionList {
-    first: u32,
-    gaps: Vec<u32>,
-}
-
-impl PositionList {
-    pub fn from_positions(positions: &[u32]) -> Option<Self> {
-        let (&first, rest) = positions.split_first()?;
-        let gaps = rest
-            .iter()
-            .scan(first, |previous, &position| {
-                let gap = position - *previous;
-                *previous = position;
-                Some(gap)
-            })
-            .collect();
-
-        Some(Self { first, gaps })
-    }
-
-    pub fn positions(&self) -> Vec<u32> {
-        let mut positions = Vec::with_capacity(self.gaps.len() + 1);
-        positions.push(self.first);
-
-        let mut current = self.first;
-        for gap in &self.gaps {
-            current += gap;
-            positions.push(current);
-        }
-
-        positions
-    }
-
-    pub fn gaps(&self) -> &[u32] {
-        &self.gaps
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CorpusStats {
@@ -133,17 +64,8 @@ pub struct InvertedIndex<R = DocumentRegistry> {
 
 #[derive(Debug)]
 struct ProcessedDocument {
-    path: PathBuf,
-    term_frequencies: HashMap<Term, u32>,
-    field_term_frequencies: HashMap<DocumentField, HashMap<Term, u32>>,
-    field_term_positions: HashMap<DocumentField, HashMap<Term, PositionList>>,
-    field_lengths: HashMap<DocumentField, usize>,
-    field_spans: Vec<FieldSpan>,
-    features: Vec<DocumentFeature>,
-    token_length: usize,
-    file_size_bytes: u64,
-    file_type: FileType,
-    quality_signals: StaticQualitySignals,
+    metadata: DocumentMetadataUpdate,
+    terms: Vec<(Term, TermDocument)>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -182,8 +104,7 @@ impl InvertedIndex<DocumentRegistry> {
 
         for &(path, terms, file_size_bytes) in docs {
             let total_len: usize = terms.iter().map(|(_, c)| *c as usize).sum();
-            let doc_id =
-                documents.insert_or_update(PathBuf::from(path), total_len, file_size_bytes);
+            let doc_id = documents.insert_or_update(path.into(), total_len, file_size_bytes);
 
             for &(term, freq) in terms {
                 postings
@@ -306,40 +227,37 @@ where
             transform_fn,
         );
         let mut registry = DocumentRegistry::new();
-        let doc_id = registry.insert_or_update_with_fields(
-            document.path.clone(),
-            document.token_length,
-            0,
-            document.file_type,
-            document.field_lengths.clone(),
-            document.quality_signals.clone(),
-        );
-        Self::postings_for_document(doc_id, &document)
+        let mut postings = HashMap::new();
+        Self::insert_processed_document(&mut registry, &mut postings, document);
+        postings
     }
 
     fn analyze_document<F>(document: &IndexCorpusDocument, transform_fn: &F) -> ProcessedDocument
     where
         F: Fn(&str) -> HashMap<Term, u32> + Sync,
     {
-        let term_frequencies = transform_fn(&document.content);
-        let token_length: usize = term_frequencies.values().map(|&c| c as usize).sum();
-
+        let frequencies = transform_fn(&document.content);
+        let length = frequencies.values().map(|&count| count as usize).sum();
+        let terms = frequencies
+            .into_iter()
+            .map(|(term, frequency)| (term, TermDocument::unfielded(length, frequency as usize)))
+            .collect();
         ProcessedDocument {
-            path: document.path.clone(),
-            term_frequencies,
-            field_term_frequencies: HashMap::new(),
-            field_term_positions: HashMap::new(),
-            field_lengths: HashMap::new(),
-            field_spans: Vec::new(),
-            features: Vec::new(),
-            token_length,
-            file_size_bytes: document.file_size_bytes,
-            file_type: FileType::UnknownText,
-            quality_signals: StaticQualitySignals::analyze(
-                &document.path,
-                &document.content,
-                document.file_size_bytes,
-            ),
+            terms,
+            metadata: DocumentMetadataUpdate {
+                path: document.path.clone(),
+                field_lengths: HashMap::new(),
+                field_spans: Vec::new(),
+                features: Vec::new(),
+                token_length: length,
+                file_size_bytes: document.file_size_bytes,
+                file_type: FileType::UnknownText,
+                quality_signals: StaticQualitySignals::analyze(
+                    &document.path,
+                    &document.content,
+                    document.file_size_bytes,
+                ),
+            },
         }
     }
 
@@ -350,109 +268,47 @@ where
         let file_type = FileType::detect(&document.path);
         let profile = AnalyzerProfile::for_file_type(file_type);
         let raw_fields = raw_document_fields(&document.path, &document.content);
-        let mut field_term_frequencies = HashMap::new();
-        let mut field_term_positions = HashMap::new();
         let mut field_lengths = HashMap::new();
-        let mut term_frequencies = HashMap::new();
-
+        let mut terms = HashMap::<Term, TermBuilder>::new();
+        let mut token_length = 0;
         for field in DocumentField::ALL {
-            let Some(raw_value) = raw_fields.values.get(&field) else {
+            let Some(value) = raw_fields.values.get(&field) else {
                 continue;
             };
-            let tokens = profile.analyze(field.analyzer_field(), raw_value, config);
-            if tokens.is_empty() {
+            let tokens = profile.analyze(field.analyzer_field(), value, config);
+            let length = tokens.len();
+            if length == 0 {
                 continue;
             }
-
-            let mut positions: HashMap<Term, Vec<u32>> = HashMap::new();
-            for (position, token) in tokens.iter().enumerate() {
-                positions
-                    .entry(Term(token.clone()))
+            token_length += length;
+            field_lengths.insert(field, length);
+            for (position, token) in tokens.into_iter().enumerate() {
+                terms
+                    .entry(Term(token))
                     .or_default()
-                    .push(position as u32);
+                    .record(field, length, position);
             }
-
-            let mut frequencies = HashMap::new();
-            for (term, term_positions) in &positions {
-                frequencies.insert(term.clone(), term_positions.len() as u32);
-            }
-
-            let field_length = frequencies.values().map(|&count| count as usize).sum();
-            field_lengths.insert(field, field_length);
-            for (term, frequency) in &frequencies {
-                *term_frequencies.entry(term.clone()).or_insert(0) += *frequency;
-            }
-            field_term_positions.insert(
-                field,
-                positions
-                    .into_iter()
-                    .filter_map(|(term, positions)| {
-                        PositionList::from_positions(&positions).map(|list| (term, list))
-                    })
-                    .collect(),
-            );
-            field_term_frequencies.insert(field, frequencies);
         }
-
-        let token_length = term_frequencies.values().map(|&c| c as usize).sum();
-
         ProcessedDocument {
-            path: document.path.clone(),
-            term_frequencies,
-            field_term_frequencies,
-            field_term_positions,
-            field_lengths,
-            field_spans: raw_fields.spans,
-            features: raw_fields.features,
-            token_length,
-            file_size_bytes: document.file_size_bytes,
-            file_type,
-            quality_signals: StaticQualitySignals::analyze(
-                &document.path,
-                &document.content,
-                document.file_size_bytes,
-            ),
+            terms: terms
+                .into_iter()
+                .map(|(term, builder)| (term, builder.finish(token_length)))
+                .collect(),
+            metadata: DocumentMetadataUpdate {
+                path: document.path.clone(),
+                field_lengths,
+                field_spans: raw_fields.spans,
+                features: raw_fields.features,
+                token_length,
+                file_size_bytes: document.file_size_bytes,
+                file_type,
+                quality_signals: StaticQualitySignals::analyze(
+                    &document.path,
+                    &document.content,
+                    document.file_size_bytes,
+                ),
+            },
         }
-    }
-
-    fn postings_for_document(
-        doc_id: DocId,
-        document: &ProcessedDocument,
-    ) -> HashMap<Term, BTreeMap<DocId, TermDocument>> {
-        let mut local_map: HashMap<Term, BTreeMap<DocId, TermDocument>> = HashMap::new();
-
-        for (term, freq) in &document.term_frequencies {
-            let field_frequencies = document
-                .field_term_frequencies
-                .iter()
-                .filter_map(|(field, frequencies)| {
-                    frequencies
-                        .get(term)
-                        .map(|frequency| (*field, *frequency as usize))
-                })
-                .collect::<HashMap<_, _>>();
-            let field_positions = document
-                .field_term_positions
-                .iter()
-                .filter_map(|(field, positions)| {
-                    positions
-                        .get(term)
-                        .map(|positions| (*field, positions.clone()))
-                })
-                .collect::<HashMap<_, _>>();
-            local_map.entry(term.clone()).or_default().insert(
-                doc_id,
-                TermDocument {
-                    length: document.token_length,
-                    term_freq: *freq as usize,
-                    field_frequencies,
-                    field_lengths: document.field_lengths.clone(),
-                    field_positions,
-                },
-            );
-        }
-
-        local_map
     }
 
     fn insert_processed_document(
@@ -460,19 +316,9 @@ where
         postings: &mut HashMap<Term, BTreeMap<DocId, TermDocument>>,
         document: ProcessedDocument,
     ) {
-        let doc_id = registry.insert_or_update_with_features(DocumentMetadataUpdate {
-            path: document.path.clone(),
-            token_length: document.token_length,
-            file_size_bytes: document.file_size_bytes,
-            file_type: document.file_type,
-            field_lengths: document.field_lengths.clone(),
-            field_spans: document.field_spans.clone(),
-            features: document.features.clone(),
-            quality_signals: document.quality_signals.clone(),
-        });
-
-        for (term, doc_map) in Self::postings_for_document(doc_id, &document) {
-            postings.entry(term).or_default().extend(doc_map);
+        let doc_id = registry.insert_or_update_with_features(document.metadata);
+        for (term, posting) in document.terms {
+            postings.entry(term).or_default().insert(doc_id, posting);
         }
     }
 

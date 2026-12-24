@@ -14,6 +14,7 @@ members = [
     "crates/ranking",
     "crates/regex-plan",
     "crates/regex-search",
+    "crates/search-kernel",
     "crates/tokenizer",
     "crates/types",
     "crates/workload",
@@ -33,6 +34,7 @@ repo-reaper-query = { path = "crates/query", version = "0.1.0" }
 repo-reaper-ranking = { path = "crates/ranking", version = "0.1.0" }
 repo-reaper-regex-plan = { path = "crates/regex-plan", version = "0.1.0" }
 repo-reaper-regex-search = { path = "crates/regex-search", version = "0.1.0" }
+repo-reaper-search-kernel = { path = "crates/search-kernel", version = "0.1.0" }
 repo-reaper-tokenizer = { path = "crates/tokenizer", version = "0.1.0" }
 repo-reaper-types = { path = "crates/types", version = "0.1.0" }
 

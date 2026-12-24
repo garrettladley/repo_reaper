@@ -13,7 +13,7 @@ use repo_reaper_types::{DocId, Term};
 
 use crate::{CorpusStats, InvertedIndex, TermDocument};
 
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 2;
 const SNAPSHOT_FILE: &str = "snapshot.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -281,7 +281,10 @@ pub fn bm25_score() {
         write_snapshot(&index, index_dir.path(), source.path(), &config).unwrap();
 
         let mut json = fs::read_to_string(snapshot_path(index_dir.path())).unwrap();
-        json = json.replace("\"schema_version\":1", "\"schema_version\":99");
+        json = json.replace(
+            &format!("\"schema_version\":{}", super::SNAPSHOT_SCHEMA_VERSION),
+            "\"schema_version\":99",
+        );
         fs::write(snapshot_path(index_dir.path()), json).unwrap();
 
         assert!(matches!(

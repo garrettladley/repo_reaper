@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verifies crates/plan-kernel with a pinned Verus, installing it if missing.
+# Verifies the planner and search kernels with a pinned Verus, installing it if missing.
 #
 #   verification/verus/run.sh [path/to/lib.rs] [extra verus flags...]
 set -euo pipefail
@@ -44,8 +44,15 @@ if ! rustup run "$toolchain" rustc --version >/dev/null 2>&1; then
     rustup toolchain install "$toolchain" --profile minimal --no-self-update >&2
 fi
 
-source_file=${1:-$root/crates/plan-kernel/src/lib.rs}
-shift $(($# > 0 ? 1 : 0))
+if [[ $# -eq 0 ]]; then
+    for name in plan search; do
+        "$verus" "$root/crates/$name-kernel/src/lib.rs" --crate-type lib --crate-name "repo_reaper_${name}_kernel" \
+            --edition 2024 --no-cheating --no-external-by-default --num-threads "${VERUS_THREADS:-3}"
+    done
+    exit 0
+fi
+source_file=$1
+shift
 
 # --no-cheating rejects assume, admit, external_body and axioms.
 # --no-external-by-default checks every function, annotated or not.

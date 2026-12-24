@@ -5,6 +5,7 @@ pub mod corpus;
 pub mod event_log;
 pub mod inverted_file;
 pub mod inverted_index;
+mod posting;
 pub mod reader;
 pub mod skips;
 pub mod snapshot;

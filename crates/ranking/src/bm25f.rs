@@ -118,19 +118,15 @@ impl BM25F {
     where
         I: RankedIndexReader,
     {
-        if term_doc.field_frequencies.is_empty() {
+        if !term_doc.is_fielded() {
             return term_doc.term_freq as f64;
         }
 
-        DocumentField::ALL
-            .into_iter()
-            .map(|field| {
-                let tf = term_doc.field_term_freq(field) as f64;
-                if tf == 0.0 {
-                    return 0.0;
-                }
-
-                let field_length = term_doc.field_length(field) as f64;
+        term_doc
+            .matched_fields()
+            .map(|(field, frequency, length)| {
+                let tf = frequency as f64;
+                let field_length = length as f64;
                 let avg_field_length = index.avg_field_length(field);
                 if avg_field_length == 0.0 {
                     return 0.0;

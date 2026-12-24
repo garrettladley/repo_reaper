@@ -1,0 +1,249 @@
+//! Small executable kernels shared by the index and ranker.
+#![cfg_attr(verus_only, feature(proc_macro_hygiene))]
+
+#[cfg(verus_only)]
+use vstd::prelude::*;
+
+#[cfg(not(verus_only))]
+macro_rules! proof {
+    ($($step:tt)*) => {};
+}
+
+#[cfg(verus_only)]
+verus! {
+    pub open spec fn sorted<T>(rows: &[(u32, T)]) -> bool {
+        forall|i: int, j: int| 0 <= i < j < rows.len() ==>
+            #[trigger] rows[i].0 <= #[trigger] rows[j].0
+    }
+}
+
+/// The insertion point before any equal keys, or the length if all keys are smaller.
+#[cfg_attr(verus_only, verus_spec(result =>
+    requires sorted(rows),
+    ensures
+        result <= rows.len(),
+        forall|i: int| 0 <= i < result ==> #[trigger] rows[i].0 < key,
+        forall|i: int| result <= i < rows.len() ==> #[trigger] rows[i].0 >= key,
+))]
+#[inline]
+pub fn lower_bound<T>(rows: &[(u32, T)], key: u32) -> usize {
+    let mut left = 0;
+    let mut right = rows.len();
+    #[cfg_attr(verus_only, verus_spec(
+        invariant
+            left <= right <= rows.len(),
+            sorted(rows),
+            forall|i: int| 0 <= i < left ==> #[trigger] rows[i].0 < key,
+            forall|i: int| right <= i < rows.len() ==> #[trigger] rows[i].0 >= key,
+        decreases right - left,
+    ))]
+    while left < right {
+        let mid = left + (right - left) / 2;
+        if rows[mid].0 < key {
+            left = mid + 1;
+        } else {
+            right = mid;
+        }
+    }
+    left
+}
+
+/// A singleton needs no heap allocation. The most recent position makes append constant-time.
+#[cfg_attr(not(verus_only), derive(Debug, Clone, PartialEq, Eq, serde::Serialize))]
+pub struct PositionList {
+    first: u32,
+    #[cfg_attr(not(verus_only), serde(skip))]
+    last: u32,
+    gaps: Vec<u32>,
+}
+
+#[cfg(verus_only)]
+verus! {
+    impl PositionList {
+        pub closed spec fn start(&self) -> u32 { self.first }
+        pub closed spec fn end(&self) -> u32 { self.last }
+        pub closed spec fn deltas(&self) -> Seq<u32> { self.gaps@ }
+        pub closed spec fn represents(&self, xs: Seq<u32>) -> bool {
+            &&& xs.len() == self.gaps.len() + 1
+            &&& xs[0] == self.first
+            &&& xs.last() == self.last
+            &&& forall|i: int| 0 <= i < self.gaps.len() ==>
+                xs[i] + #[trigger] self.gaps[i] == xs[i + 1]
+        }
+    }
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+impl PositionList {
+    #[inline]
+    #[cfg_attr(verus_only, verus_spec(result =>
+        ensures result.represents(seq![position]),
+    ))]
+    pub fn single(position: u32) -> Self {
+        Self {
+            first: position,
+            last: position,
+            gaps: Vec::new(),
+        }
+    }
+
+    /// Reject out-of-order positions without mutating the list.
+    #[inline]
+    #[cfg_attr(verus_only, verus_spec(accepted =>
+        requires old(self).deltas().len() < usize::MAX,
+        ensures
+            accepted == (position >= old(self).end()),
+            !accepted ==> *final(self) == *old(self),
+            final(self).deltas().len() <= old(self).deltas().len() + 1,
+            accepted ==> forall|xs: Seq<u32>| #[trigger] old(self).represents(xs) ==>
+                final(self).represents(xs.push(position)),
+    ))]
+    pub fn push(&mut self, position: u32) -> bool {
+        if position < self.last {
+            return false;
+        }
+        self.gaps.push(position - self.last);
+        self.last = position;
+        proof! {
+            assert forall|xs: Seq<u32>| #[trigger] old(self).represents(xs) implies
+                self.represents(xs.push(position)) by {
+                assert forall|i: int| 0 <= i < self.gaps.len() implies
+                    xs.push(position)[i] + #[trigger] self.gaps[i] == xs.push(position)[i + 1] by {
+                    if i == old(self).gaps.len() {
+                        assert(xs[i] == old(self).last);
+                    } else {
+                        assert(self.gaps[i] == old(self).gaps[i]);
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    #[cfg_attr(verus_only, verus_spec(result =>
+        ensures
+            result matches Some(list) ==> list.represents(positions@),
+            positions.len() > 0 && (forall|i: int| 1 <= i < positions.len() ==>
+                positions[i - 1] <= #[trigger] positions[i]) ==> result.is_some(),
+    ))]
+    pub fn from_positions(positions: &[u32]) -> Option<Self> {
+        if positions.is_empty() {
+            return None;
+        }
+        let mut list = Self::single(positions[0]);
+        let mut i = 1;
+        proof! { assert(positions@.take(1) =~= seq![positions[0]]); }
+        #[cfg_attr(verus_only, verus_spec(
+            invariant
+                1 <= i <= positions.len(),
+                list.represents(positions@.take(i as int)),
+            decreases positions.len() - i,
+        ))]
+        while i < positions.len() {
+            proof! {
+                assert(list.last == positions[i as int - 1]);
+                assert(positions@.take(i as int).push(positions[i as int]) =~= positions@.take(i + 1));
+            }
+            if !list.push(positions[i]) {
+                return None;
+            }
+            i += 1;
+        }
+        proof! { assert(positions@.take(i as int) =~= positions@); }
+        Some(list)
+    }
+
+    #[cfg_attr(verus_only, verus_spec(result =>
+        ensures result@ == self.deltas(),
+    ))]
+    pub fn gaps(&self) -> &[u32] {
+        &self.gaps
+    }
+
+    #[cfg_attr(verus_only, verus_spec(result =>
+        ensures result == self.start(),
+    ))]
+    pub fn first(&self) -> u32 {
+        self.first
+    }
+
+    #[cfg_attr(verus_only, verus_spec(result =>
+        requires exists|xs: Seq<u32>| #[trigger] self.represents(xs),
+        ensures forall|xs: Seq<u32>| #[trigger] self.represents(xs) ==> result@ == xs,
+    ))]
+    pub fn positions(&self) -> Vec<u32> {
+        let mut out = Vec::new();
+        let mut current = self.first;
+        out.push(current);
+        let mut i = 0;
+        #[cfg_attr(verus_only, verus_spec(
+            invariant
+                i <= self.gaps.len(),
+                exists|xs: Seq<u32>| #[trigger] self.represents(xs),
+                forall|xs: Seq<u32>| #[trigger] self.represents(xs) ==>
+                    out@ == xs.take(i + 1) && current == xs[i as int],
+            decreases self.gaps.len() - i,
+        ))]
+        while i < self.gaps.len() {
+            proof! {
+                let xs = choose|xs: Seq<u32>| self.represents(xs);
+                assert(current + self.gaps[i as int] == xs[i + 1]);
+                assert forall|ys: Seq<u32>| #[trigger] self.represents(ys) implies
+                    out@.push(ys[i + 1]) == ys.take(i + 2) by {
+                    assert(out@.push(ys[i + 1]) =~= ys.take(i + 2));
+                }
+            }
+            current += self.gaps[i];
+            out.push(current);
+            i += 1;
+        }
+        proof! {
+            assert forall|xs: Seq<u32>| #[trigger] self.represents(xs) implies out@ == xs by {
+                assert(xs.take(i + 1) =~= xs);
+            }
+        }
+        out
+    }
+}
+
+#[cfg(not(verus_only))]
+mod wire;
+
+#[cfg(test)]
+mod tests {
+    use quickcheck::quickcheck;
+
+    use super::{PositionList, lower_bound};
+
+    quickcheck! {
+        fn encoding_preserves_positions(values: Vec<u32>) -> bool {
+            let mut values = values;
+            values.sort_unstable();
+            let Some(list) = PositionList::from_positions(&values) else {
+                return values.is_empty();
+            };
+            let bytes = serde_json::to_vec(&list).unwrap();
+            let decoded: PositionList = serde_json::from_slice(&bytes).unwrap();
+            list == decoded && decoded.positions() == values
+        }
+
+        fn lower_bound_matches_partition(values: Vec<u32>, key: u32) -> bool {
+            let mut values = values;
+            values.sort_unstable();
+            let rows: Vec<_> = values.iter().map(|&k| (k, ())).collect();
+            lower_bound(&rows, key) == values.partition_point(|&k| k < key)
+        }
+    }
+
+    #[test]
+    fn rejects_decreasing_positions_and_corrupt_gaps() {
+        assert!(PositionList::from_positions(&[3, 2]).is_none());
+        let mut list = PositionList::single(1);
+        assert!(list.push(u32::MAX));
+        assert!(!list.push(0));
+        assert_eq!(list.positions(), [1, u32::MAX]);
+        assert!(
+            serde_json::from_str::<PositionList>(r#"{"first":1,"gaps":[4294967295]}"#).is_err()
+        );
+    }
+}

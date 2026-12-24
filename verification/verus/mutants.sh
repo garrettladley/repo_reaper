@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reintroduces planner bugs one at a time and checks that Verus rejects each.
+# Reintroduces kernel bugs one at a time and checks that Verus rejects each.
 #
 # Fails if a mutation no longer applies, if a mutant verifies, or if Verus stops
 # for any reason other than a failed proof.
@@ -27,7 +27,7 @@ mutant() {
 
     if ! FUNCTION=$function BEFORE=$3 AFTER=$4 perl -0777 -i -pe '
         my ($function, $before, $after) = @ENV{qw(FUNCTION BEFORE AFTER)};
-        /^(?:pub )?fn \Q$function\E\(.*?^\}\n/ms or die "no function $function\n";
+        /^([ \t]*)(?:pub )?fn \Q$function\E(?:<[^>]+>)?\(.*?^\1\}\n/ms or die "no function $function\n";
         my ($start, $body) = ($-[0], $&);
         my $count = () = $body =~ /\Q$before\E/g;
         $count == 1 or die "text to replace occurs $count times in $function\n";
@@ -98,6 +98,12 @@ mutant last-branch-skipped alternate \
 mutant trigram-window-overruns string_plan \
     'while i < string.len() - 2 {' \
     'while i < string.len() - 1 {'
+
+kernel=$here/../../crates/search-kernel/src
+mutant equal-key-skipped lower_bound 'rows[mid].0 < key' 'rows[mid].0 <= key'
+mutant zero-gap-rejected push 'position < self.last' 'position <= self.last'
+mutant wrong-position-gap push 'position - self.last' 'position - self.first'
+mutant decoder-drops-final-gap positions 'while i < self.gaps.len()' 'while i + 1 < self.gaps.len()'
 
 if [[ $failures -gt 0 ]]; then
     echo "$failures mutant checks failed"

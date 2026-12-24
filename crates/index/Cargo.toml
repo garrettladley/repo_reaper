@@ -13,6 +13,7 @@ test-support = []
 workspace = true
 
 [dependencies]
+repo-reaper-search-kernel.workspace = true
 repo-reaper-code-intelligence.workspace = true
 repo-reaper-documents.workspace = true
 repo-reaper-fs-walk.workspace = true
