@@ -31,6 +31,8 @@ pub struct CodeHints {
     pub quoted: HashSet<String>,
     pub multiline: bool,
     pub named_symbol: bool,
+    /// A declaration keyword followed by a single name.
+    pub declaration: bool,
     pub wants_docs: bool,
     pub wants_tests: bool,
     pub wants_config: bool,
@@ -78,6 +80,14 @@ impl CodeHints {
                     .as_bytes()
                     .windows(2)
                     .any(|w| w[0].is_ascii_alphabetic() && w[1].is_ascii_digit());
+        }
+        if !names.multiline && names.exact.len() == 2 {
+            let mut pair = first.split_ascii_whitespace();
+            names.declaration = pair
+                .next()
+                .is_some_and(repo_reaper_tokenizer::identifier::is_declaration_keyword)
+                && pair.next().is_some()
+                && pair.next().is_none();
         }
         for quoted in text.split('`').skip(1).step_by(2).filter(|s| s.len() <= 96) {
             names.quoted.extend(lexemes(quoted).map(str::to_lowercase));
@@ -148,6 +158,27 @@ mod tests {
 
     use super::CodeHints;
     use crate::AnalyzedQuery;
+
+    #[test]
+    fn declaration_hints_require_one_keyword_and_one_name() {
+        for text in [
+            "class Widget",
+            " fn  parse_bytes ",
+            "def\tencode",
+            "protocol 名前",
+        ] {
+            assert!(CodeHints::parse(text).declaration, "{text}");
+        }
+        for text in [
+            "fn",
+            "class name name",
+            "class\nWidget",
+            "Widget class",
+            "classification Widget",
+        ] {
+            assert!(!CodeHints::parse(text).declaration, "{text}");
+        }
+    }
 
     #[test]
     fn file_hints_preserve_leading_dots_and_unicode_extensions() {

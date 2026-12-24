@@ -34,8 +34,7 @@ with `--lines`. The scoring window spans a third of the line budget and maximize
 distinct term coverage. Its midpoint sits a quarter of the way down the
 excerpt when there is room, leaving more context for the code that follows.
 Ties favor earlier text. An issue title containing a complete filename stem
-can raise that file's score once. Short unquoted keyword lists keep their
-usual term weights. Path-only matches show the file header. `--files`
+can raise that file's score once. Path-only matches show the file header. `--files`
 skips excerpt reads and prints the file scores. `--json` emits an array
 with 1-based inclusive lines and 0-based, end-exclusive byte offsets.
 The source slice preserves line endings. Empty files have no excerpt.
@@ -100,6 +99,13 @@ such as `.env` or a specific line such as `.env:20`. The default source
 preference treats dotfiles and common settings formats as configuration.
 It also downweights versioned bundles such as `static/widget-3.1.js`
 as likely third-party code. These are filename heuristics.
+
+For a plain, single-line search with two or three distinct words, long
+files incur a smaller length penalty and individual identifiers get a
+smaller boost. A declaration search such as `class Widget` also doubles
+the symbol field weight. Queries with a recognized path, quoted phrase
+or backticked name retain the usual weights.
+
 Excerpt selection gives more relative weight
 to reproduction details in the body. Each stage keeps at most 128 matching terms by weighted
 inverse document frequency and uses a stable path tie-breaker. Quoted phrases

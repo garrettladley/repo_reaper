@@ -57,9 +57,7 @@ impl<'a> Hints<'a> {
                 "pub" | "pub(crate)" | "async" | "unsafe" | "export" | "extern" | "public"
                 | "static" | "protected" | "private" | "internal" | "abstract" | "default"
                 | "final" | "override" => continue,
-                "fn" | "func" | "def" | "fun" | "function" | "struct" | "class" | "interface"
-                | "type" | "enum" | "trait" | "impl" | "protocol" | "record" | "module"
-                | "object" | "macro_rules!" | "union" | "namespace" => {
+                word if repo_reaper_tokenizer::identifier::is_declaration_keyword(word) => {
                     if word == "func" && tail.starts_with('(') {
                         let Some((_, after)) = tail.split_once(')') else {
                             return;

@@ -31,6 +31,8 @@ mod neighbors;
 pub use neighbors::previous_at_least;
 mod ordered;
 mod packed;
+mod profile;
+pub use profile::{CodeWeights, code_weights};
 mod quote;
 pub use packed::{
     REGION_GAP, decode_length, encode_length, extend_header, field_words, header_parts,

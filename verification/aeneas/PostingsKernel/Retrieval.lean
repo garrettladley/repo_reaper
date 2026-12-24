@@ -146,6 +146,30 @@ theorem sum_explanations (scale : ℚ) (terms : List ℚ) :
   | nil => simp
   | cons term tail ih => simp [ih, mul_add]
 
+/-- Normalization as a function of length divided by the corpus mean. -/
+def normFor (base slope ratio : ℚ) := 8 / 5 * (base / 100 + slope / 100 * ratio)
+
+/-- The keyword profile moves the normalization two thirds of the way
+    toward the value for a mean-length file, preserving positivity. -/
+theorem list_normalization (ratio : ℚ) (h : 0 ≤ ratio) :
+    0 < normFor 94 6 ratio ∧ 0 < normFor 82 18 ratio ∧
+    3 * (normFor 94 6 ratio - 8/5) = normFor 82 18 ratio - 8/5 := by
+  unfold normFor
+  exact ⟨by positivity, by positivity, by ring⟩
+
+/-- Holding all other evidence fixed, a document at least as long as
+    the mean cannot lose term credit from this change of normalization. -/
+theorem long_file_term (scale freq ratio : ℚ)
+    (hs : 0 ≤ scale) (hf : 0 ≤ freq) (hr : 1 ≤ ratio) :
+    contribution scale freq (normFor 82 18 ratio) ≤
+      contribution scale freq (normFor 94 6 ratio) := by
+  obtain ⟨hl, hg, _⟩ := list_normalization ratio (by linarith)
+  unfold contribution
+  apply mul_le_mul_of_nonneg_left _ hs
+  apply div_le_div_of_nonneg_left (by positivity) (by positivity)
+  unfold normFor
+  linarith
+
 end Retrieval
 
 namespace Retrieval

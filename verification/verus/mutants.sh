@@ -137,6 +137,9 @@ mutant repeated-credit new_coverage_start 'if previous > left' 'if previous < le
 mutant over-budget context_share '1 + (before - after)' '2 + (before - after)' context
 mutant starve-tail context_share 'if rank < budget' 'if rank + 1 < budget' context
 mutant wrong-weights left_over '(hits - after) as u128' 'hits as u128' context
+mutant classify-single-keyword code_weights 'words, 2 | 3' 'words, 1 | 2 | 3' profile
+mutant allow-structured-list code_weights 'multiline || structured' 'multiline && structured' profile
+mutant overweight-declaration code_weights '{ 140 }' '{ 150 }' profile
 mutant skip-exact-boundary newline_block 'if counts[mid] <= row' 'if counts[mid] < row' lines
 mutant one-based-ordinal newline_block 'row - prior' 'row - prior + 1' lines
 mutant expire-late coverage_event 'previous <= start' 'previous < start' coverage

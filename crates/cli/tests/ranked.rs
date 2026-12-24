@@ -245,6 +245,56 @@ fn unicode_symbols_find_original_bytes_on_disk_and_in_cache() {
 }
 
 #[test]
+fn explanations_preserve_keyword_and_declaration_weights() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("a.unknown"), "class PageRouter {}").unwrap();
+    fs::write(root.join("b.unknown"), "x = PageRouter()").unwrap();
+    for (query, identifier, declaration) in [
+        ("class PageRouter", 1.20, 1.40),
+        ("widget PageRouter", 1.20, 0.70),
+        ("PageRouter", 1.90, 0.70),
+        ("class\nPageRouter", 0.19, 0.70),
+        ("src/PageRouter", 1.90, 0.70),
+        ("class `PageRouter`", 4.75, 0.70),
+    ] {
+        let output = hits(search(root, &[query, ".", "--json", "--explain"]));
+        let hit = output
+            .iter()
+            .find(|hit| hit["path"] == "a.unknown")
+            .unwrap();
+        let scores = &hit["scores"];
+        let terms = scores["terms"].as_array().unwrap();
+        let exact = terms
+            .iter()
+            .find(|term| term["term"] == "pagerouter")
+            .unwrap();
+        let fields = exact["matched_fields"].as_array().unwrap();
+        let symbol = fields
+            .iter()
+            .find(|field| field["field"] == "Symbol")
+            .unwrap();
+        assert!(
+            (exact["query_weight"].as_f64().unwrap() - identifier).abs() < 1e-12,
+            "{query}"
+        );
+        assert_eq!(symbol["field_weight"], declaration, "{query}");
+        let sum = |rows: &[Value]| {
+            rows.iter()
+                .map(|row| row["contribution"].as_f64().unwrap())
+                .sum::<f64>()
+        };
+        let total = sum(terms)
+            + sum(scores["static_quality"].as_array().unwrap())
+            + scores["positional_bonus"].as_f64().unwrap();
+        assert!(
+            (total - hit["score"].as_f64().unwrap()).abs() < 1e-10,
+            "{query}"
+        );
+    }
+}
+
+#[test]
 fn cold_warm_and_updated_results_match_direct_search() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

@@ -3,7 +3,7 @@
 use repo_reaper_documents::{DocumentMetadata, DocumentRole};
 use repo_reaper_index::{PostingList, RankedIndexReader, TermDocument, idf};
 use repo_reaper_query::{AnalyzedQuery, CodeHints, Mention, QueryTerm, QueryTermProvenance};
-use repo_reaper_search_kernel::{Cursor, REGION_GAP, minimum_span};
+use repo_reaper_search_kernel::{CodeWeights, Cursor, REGION_GAP, code_weights, minimum_span};
 use repo_reaper_types::{DocId, DocumentField, Term};
 
 use crate::{FieldContribution, ScoreAccumulator, TermExplanation, selection::Candidate};
@@ -15,6 +15,7 @@ struct Weights {
     body: f64,
     quoted: f64,
     component: f64,
+    identifier: f64,
 }
 
 // A title and its named symbols distinguish files. Within a file,
@@ -23,11 +24,13 @@ const FILE: Weights = Weights {
     body: 0.10,
     quoted: 2.50,
     component: 1.5,
+    identifier: 1.9,
 };
 const PASSAGE: Weights = Weights {
     body: 0.16,
     quoted: 1.55,
     component: 1.0,
+    identifier: 1.9,
 };
 
 /// Integer weights keep window updates exact and independent of summation order.
@@ -35,8 +38,7 @@ pub fn passage_terms<'a>(
     index: &impl RankedIndexReader,
     query: &'a AnalyzedQuery,
 ) -> impl ExactSizeIterator<Item = (&'a str, u16)> {
-    Plan::weighted(index, query, PASSAGE)
-        .terms
+    Plan::weighted_terms(index, query, PASSAGE)
         .into_iter()
         .map(|ev| {
             let weight = (ev.weight * ev.idf * 64.0)
@@ -65,7 +67,7 @@ fn importance(
         weight *= weights.quoted;
     }
     match mention {
-        Some(m) if m.symbol => weight *= 1.9,
+        Some(m) if m.symbol => weight *= weights.identifier,
         Some(m) if m.component => weight *= weights.component,
         None => weight *= 0.55,
         Some(_) => {}
@@ -142,25 +144,47 @@ pub(crate) struct Plan<'a> {
     names: &'a CodeHints,
     terms: Vec<Evidence<'a>>,
     average: f64,
+    fields: FieldWeights,
     broad: bool,
 }
 
 impl<'a> Plan<'a> {
     pub(crate) fn new(index: &impl RankedIndexReader, query: &'a AnalyzedQuery) -> Self {
-        Self::weighted(index, query, FILE)
-    }
-
-    fn weighted(
-        index: &impl RankedIndexReader,
-        query: &'a AnalyzedQuery,
-        weights: Weights,
-    ) -> Self {
         let names = query.code_hints();
+        let structured = !names.paths.is_empty()
+            || !names.quoted.is_empty()
+            || !query.phrases().is_empty()
+            || query.intent() == repo_reaper_query::QueryIntent::Path;
+        let profile = code_weights(
+            names.exact.len(),
+            names.multiline,
+            structured,
+            names.declaration,
+        );
+        let weights = Weights {
+            identifier: f64::from(profile.identifier) / 100.0,
+            ..FILE
+        };
         let broad = !names.multiline
             && names.exact.len() >= 4
             && names.quoted.is_empty()
             && !names.named_symbol
             && query.intent() == repo_reaper_query::QueryIntent::NaturalLanguage;
+        Self {
+            names,
+            terms: Self::weighted_terms(index, query, weights),
+            average: index.avg_doc_length().max(1.0),
+            fields: FieldWeights::from(profile),
+            broad,
+        }
+    }
+
+    fn weighted_terms(
+        index: &impl RankedIndexReader,
+        query: &'a AnalyzedQuery,
+        weights: Weights,
+    ) -> Vec<Evidence<'a>> {
+        let names = query.code_hints();
         // In a short list of keywords no single filename represents the
         // whole request. Use a heading for prose, issues and inline code.
         let use_heading = names.multiline || names.exact.len() >= 4 || !names.quoted.is_empty();
@@ -194,12 +218,7 @@ impl<'a> Plan<'a> {
             terms.truncate(MAX_TERMS);
             terms.sort_unstable_by_key(|t| t.term);
         }
-        Self {
-            names,
-            broad,
-            terms,
-            average: index.avg_doc_length().max(1.0),
-        }
+        terms
     }
 
     /// Start with the shorter list. Cap the number of documents that
@@ -267,48 +286,70 @@ fn matches_stem(doc: &DocumentMetadata, term: &str) -> bool {
         })
 }
 
-fn field_weight(field: DocumentField) -> f64 {
-    match field {
-        DocumentField::FileName => 2.4,
-        DocumentField::RelativePath => 0.4,
-        DocumentField::Extension => 0.05,
-        DocumentField::Content => 1.0,
-        DocumentField::Identifier => 0.15,
-        DocumentField::Symbol => 0.70,
-        DocumentField::Import => 0.05,
-        DocumentField::Comment => 0.24,
-        DocumentField::StringLiteral => 0.1,
-        DocumentField::Frontmatter => 0.25,
+struct FieldWeights {
+    base: f64,
+    length: f64,
+    by_field: [f64; DocumentField::ALL.len()],
+}
+
+impl From<CodeWeights> for FieldWeights {
+    fn from(weights: CodeWeights) -> Self {
+        let mut by_field = [0.0; DocumentField::ALL.len()];
+        for field in DocumentField::ALL {
+            by_field[field as usize] = match field {
+                DocumentField::FileName => 2.4,
+                DocumentField::RelativePath => 0.4,
+                DocumentField::Extension => 0.05,
+                DocumentField::Content => 1.0,
+                DocumentField::Identifier => 0.15,
+                DocumentField::Symbol => f64::from(weights.declaration) / 100.0,
+                DocumentField::Import => 0.05,
+                DocumentField::Comment => 0.24,
+                DocumentField::StringLiteral => 0.1,
+                DocumentField::Frontmatter => 0.25,
+            };
+        }
+        Self {
+            base: f64::from(weights.base) / 100.0,
+            length: f64::from(weights.length) / 100.0,
+            by_field,
+        }
     }
 }
 
-fn length_norm(length: usize, average: f64) -> f64 {
-    1.6 * (0.82 + 0.18 * length as f64 / average)
+impl FieldWeights {
+    fn field_weight(&self, field: DocumentField) -> f64 {
+        self.by_field[field as usize]
+    }
+
+    fn length_norm(&self, length: usize, average: f64) -> f64 {
+        1.6 * (self.base + self.length * length as f64 / average)
+    }
+
+    fn field_impact(&self, field: DocumentField, tf: usize, norm: f64) -> f64 {
+        let value = match field {
+            DocumentField::FileName | DocumentField::RelativePath | DocumentField::Extension => 1.0,
+            _ => saturation(tf, norm),
+        };
+        self.field_weight(field) * value
+    }
+
+    // Inline in the posting loop so the compiler can reuse scoring constants.
+    #[inline(always)]
+    fn impact(&self, posting: &TermDocument, norm: f64) -> f64 {
+        if !posting.is_fielded() {
+            return saturation(posting.term_freq(), norm);
+        }
+        posting
+            .matched_fields()
+            .map(|(field, tf, _)| self.field_impact(field, tf, norm))
+            .sum()
+    }
 }
 
 fn saturation(tf: usize, norm: f64) -> f64 {
     let frequency = tf as f64;
     2.6 * frequency / (frequency + norm)
-}
-
-fn field_impact(field: DocumentField, tf: usize, norm: f64) -> f64 {
-    let value = match field {
-        DocumentField::FileName | DocumentField::RelativePath | DocumentField::Extension => 1.0,
-        _ => saturation(tf, norm),
-    };
-    field_weight(field) * value
-}
-
-// Inline in the posting loop so the compiler can reuse scoring constants.
-#[inline(always)]
-fn impact(posting: &TermDocument, norm: f64) -> f64 {
-    if !posting.is_fielded() {
-        return saturation(posting.term_freq(), norm);
-    }
-    posting
-        .matched_fields()
-        .map(|(field, tf, _)| field_impact(field, tf, norm))
-        .sum()
 }
 
 // Several fields may describe the same occurrence. Diminishing returns
@@ -336,7 +377,8 @@ pub(crate) fn candidates<'a>(
         };
         let weight = evidence.weight * evidence.idf;
         for (id, posting) in postings.iter() {
-            let total = impact(posting, length_norm(posting.length(), plan.average));
+            let norm = plan.fields.length_norm(posting.length(), plan.average);
+            let total = plan.fields.impact(posting, norm);
             scores.add(id, weight * evidence_scale(total, plan.broad) * total);
             if evidence.heading
                 && posting.in_file_name()
@@ -404,8 +446,8 @@ pub(crate) fn explain(
         .filter_map(|ev| {
             let list = index.postings(ev.term)?;
             let posting = list.get(id)?;
-            let norm = length_norm(posting.length(), plan.average);
-            let total = impact(posting, norm);
+            let norm = plan.fields.length_norm(posting.length(), plan.average);
+            let total = plan.fields.impact(posting, norm);
             let scale = ev.weight * ev.idf * context * evidence_scale(total, plan.broad);
             let matched_fields = posting
                 .matched_fields()
@@ -413,8 +455,8 @@ pub(crate) fn explain(
                     field,
                     term_frequency: tf,
                     field_length: length,
-                    field_weight: field_weight(field),
-                    contribution: scale * field_impact(field, tf, norm),
+                    field_weight: plan.fields.field_weight(field),
+                    contribution: scale * plan.fields.field_impact(field, tf, norm),
                 })
                 .collect();
             Some(TermExplanation {
@@ -462,7 +504,8 @@ mod tests {
         }
 
         fn score_is_monotone_and_bounded(a: u16, b: u16, len: u32, avg: u32) -> bool {
-            let score = |freq| saturation(freq, length_norm(len as usize, f64::from(avg.max(1))));
+            let fields = FieldWeights::from(code_weights(1, false, false, false));
+            let score = |freq| saturation(freq, fields.length_norm(len as usize, f64::from(avg.max(1))));
             let low = score(usize::from(a.min(b)));
             let high = score(usize::from(a.max(b)));
             low >= 0.0 && low <= high && high <= 2.6 + f64::EPSILON
@@ -473,7 +516,18 @@ mod tests {
             let average = f64::from(avg.max(1)) / 3.0;
             let freq = tf as f64;
             let expected = 2.6 * freq / (freq + 1.6 * (0.82 + 0.18 * len as f64 / average));
-            saturation(tf, length_norm(len, average)).to_bits() == expected.to_bits()
+            let fields = FieldWeights::from(code_weights(1, false, false, false));
+            saturation(tf, fields.length_norm(len, average)).to_bits() == expected.to_bits()
+        }
+
+        fn list_norm_is_closer_to_the_average(len: u32, avg: u32) -> bool {
+            let avg = f64::from(avg.max(1));
+            let norm = |words| {
+                FieldWeights::from(code_weights(words, false, false, false))
+                    .length_norm(len as usize, avg)
+            };
+            let expected = (norm(1) + 3.2) / 3.0;
+            norm(2) == norm(3) && (norm(2) - expected).abs() <= expected * 1e-12
         }
     }
 

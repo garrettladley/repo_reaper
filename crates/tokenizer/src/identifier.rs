@@ -1,3 +1,29 @@
+/// Shared by source scanning and short queries such as `class Widget`.
+#[inline]
+pub fn is_declaration_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "fn" | "func"
+            | "def"
+            | "fun"
+            | "function"
+            | "struct"
+            | "class"
+            | "interface"
+            | "type"
+            | "enum"
+            | "trait"
+            | "impl"
+            | "protocol"
+            | "record"
+            | "module"
+            | "object"
+            | "macro_rules!"
+            | "union"
+            | "namespace"
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdentifierTokens {
     pub exact: String,
