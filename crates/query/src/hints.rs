@@ -48,6 +48,41 @@ fn named_symbol(word: &str) -> bool {
             .any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase())
 }
 
+// Look through introductory lines without dropping them from the query.
+// Keep multi-word Markdown summaries and qualified name prefixes intact.
+fn introduction(line: &str) -> bool {
+    let line = line.trim();
+    if line.ends_with([':', '：']) && !line.ends_with("::") {
+        return true;
+    }
+    if let Some(tag) = line.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
+        return tag.starts_with(char::is_alphabetic)
+            && tag
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'));
+    }
+    if line.starts_with('#') {
+        let label = line.trim_start_matches('#');
+        return label.starts_with(char::is_whitespace) && label.split_whitespace().nth(1).is_none();
+    }
+    false
+}
+
+fn mark_heading<'a>(
+    first: &'a str,
+    mut rest: impl Iterator<Item = &'a str>,
+) -> impl Iterator<Item = (&'a str, bool)> {
+    let mut next = Some(first);
+    let mut pending = true;
+    std::iter::from_fn(move || {
+        let line = next?;
+        next = rest.next();
+        let heading = pending && (next.is_none() || !introduction(line));
+        pending &= !heading;
+        Some((line, heading))
+    })
+}
+
 impl CodeHints {
     pub fn parse(text: &str) -> Self {
         Self::with_stop_words(text, None)
@@ -60,9 +95,9 @@ impl CodeHints {
             multiline: lines.peek().is_some(),
             ..CodeHints::default()
         };
-        let title = lexemes(first).map(|word| (word, true));
-        let rest = lines.flat_map(lexemes).map(|word| (word, false));
-        for (word, in_title) in title.chain(rest) {
+        let words = mark_heading(first, lines)
+            .flat_map(|(line, title)| lexemes(line).map(move |word| (word, title)));
+        for (word, in_title) in words {
             let lower = word.to_lowercase();
             if in_title {
                 names.note_title(word, &lower);
@@ -160,6 +195,42 @@ mod tests {
     use crate::AnalyzedQuery;
 
     #[test]
+    fn introductory_lines_are_searchable_but_do_not_set_the_topic() {
+        let text = "  <context> \r\n\n## Tests\nDetails：\n\nRebuild cacheEntry\nTrace follows";
+        let hints = CodeHints::parse(text);
+        assert!(!hints.wants_tests);
+        assert!(hints.multiline);
+        assert!(hints.title.contains("cache"));
+        assert!(hints.exact["cacheentry"].anchor);
+        for word in ["tests", "context", "details", "trace"] {
+            assert!(!hints.exact[word].in_title);
+            assert!(!hints.exact[word].anchor);
+        }
+    }
+
+    #[test]
+    fn preserve_complete_headings_and_single_line_searches() {
+        for line in [
+            "Type::",
+            "# Two words",
+            "#include",
+            "<list<T>>",
+            "<a> + <b>",
+            "foo.rs:17",
+        ] {
+            assert!(!super::introduction(line), "{line}");
+        }
+        for line in ["## Changelog", "Details:", "<name>"] {
+            let hints = CodeHints::parse(line);
+            assert!(!hints.multiline);
+            assert!(hints.exact.values().all(|m| m.in_title));
+        }
+        let only_labels = CodeHints::parse("Details:\n## Changelog");
+        assert!(only_labels.wants_docs);
+        assert!(only_labels.exact["changelog"].in_title);
+    }
+
+    #[test]
     fn declaration_hints_require_one_keyword_and_one_name() {
         for text in [
             "class Widget",
@@ -209,6 +280,13 @@ mod tests {
     }
 
     quickcheck::quickcheck! {
+        fn mark_one_heading_in_order(lines:Vec<String>) -> bool {
+            let Some((first, rest)) = lines.split_first() else { return true };
+            let picked = lines.iter().position(|s| !super::introduction(s)).unwrap_or(lines.len()-1);
+            let actual = super::mark_heading(first, rest.iter().map(String::as_str));
+            actual.eq(lines.iter().enumerate().map(|(i,s)| (s.as_str(), i == picked)))
+        }
+
         fn memoized_hints_match_fresh_parsing(text:String,word:String)->bool {
             let mut query = AnalyzedQuery::from_weights(&text, HashMap::new());
             let expected=CodeHints::parse(&text);
