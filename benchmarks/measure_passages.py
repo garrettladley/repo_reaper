@@ -1,0 +1,62 @@
+"""Isolate excerpt retrieval after indexing. Require exact JSON equality."""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+from measure import interleave
+from passages import validate
+
+
+def workloads():
+    # Many short rows expose per-line storage. A dense file stresses repeated
+    # terms and a source location bounds the part requiring lexical scoring.
+    tail = b'needleMarker\r\n'
+    sparse = b'\n' * (1 << 23) + tail + b'\n' * 256
+    yield 'sparse', sparse, 'needleMarker'
+    yield 'location', sparse, 'needleMarker input.code:8388609'
+    yield 'dense', 'alpha needleMarker β\r\n'.encode() * (1 << 16), 'alpha needleMarker'
+    yield 'long', b'a ' * (1 << 19) + tail, 'needleMarker'
+
+
+def measure(binaries, runs, name, text, query):
+    with tempfile.TemporaryDirectory(dir='target') as tmp:
+        tree = Path(tmp) / 'src'
+        tree.mkdir()
+        (tree / 'input.code').write_bytes(text)
+        commands = []
+        expected = None
+        for i, binary in enumerate(binaries):
+            cmd = [binary, '-d', str(tree), '--index-dir', str(Path(tmp) / f'cache-{i}'), '--json', query]
+            built = subprocess.check_output(cmd)
+            cmd.append('--frozen-index')
+            warm = subprocess.check_output(cmd)
+            if built != warm or (expected is not None and expected != warm):
+                raise ValueError(f'inconsistent output on {name}')
+            expected = warm
+            hit, = json.loads(warm)
+            validate(text, hit, 21)
+            if (text[hit['start_byte']:hit['end_byte']].decode() != hit['content']
+                    or 'needleMarker' not in hit['content']):
+                raise ValueError(f'missing or incorrect evidence on {name}')
+            commands.append(cmd)
+        for command, result in zip(commands, interleave(commands, runs)):
+            print(json.dumps(dict(workload=name, binary=command[0], bytes=len(text),
+                                  lines=text.count(b'\n'), **result)), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--binary', default='target/release/rr')
+    parser.add_argument('--baseline', action='append', default=[])
+    parser.add_argument('--runs', type=int, default=7)
+    args = parser.parse_args()
+    if args.runs < 1:
+        parser.error('expected a positive run count')
+    for name, text, query in workloads():
+        measure([*args.baseline, args.binary], args.runs, name, text, query)
+
+
+if __name__ == '__main__':
+    main()

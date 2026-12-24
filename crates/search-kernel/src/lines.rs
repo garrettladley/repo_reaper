@@ -11,6 +11,46 @@ verus! {
         if end <= 0 { 0 }
         else { newlines(bytes, end - 1) + if bytes[end - 1] == 10 { 1int } else { 0int } }
     }
+
+    pub open spec fn cumulative(counts: &[usize]) -> bool {
+        forall|i: int, j: int| 0 <= i < j < counts.len() ==>
+            #[trigger] counts[i] <= #[trigger] counts[j]
+    }
+}
+
+/// Locate a zero-based newline in cumulative block counts. Return the
+/// first block containing it and the zero-based ordinal within that block.
+/// A trailing partial block occupies index `counts.len()`.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(out =>
+    requires cumulative(counts),
+    ensures
+        out.0 <= counts.len(),
+        forall|i:int| 0 <= i < out.0 ==> #[trigger] counts[i] <= row,
+        forall|i:int| out.0 <= i < counts.len() ==> #[trigger] counts[i] > row,
+        out.0 == 0 ==> out.1 == row,
+        out.0 > 0 ==> counts[out.0 - 1] + out.1 == row,
+))]
+pub fn newline_block(counts: &[usize], row: usize) -> (usize, usize) {
+    let mut lo = 0;
+    let mut hi = counts.len();
+    #[cfg_attr(verus_only, verus_spec(
+        invariant
+            lo <= hi <= counts.len(), cumulative(counts),
+            forall|i:int| 0 <= i < lo ==> #[trigger] counts[i] <= row,
+            forall|i:int| hi <= i < counts.len() ==> #[trigger] counts[i] > row,
+        decreases hi - lo,
+    ))]
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if counts[mid] <= row {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    let prior = if lo == 0 { 0 } else { counts[lo - 1] };
+    (lo, row - prior)
 }
 
 /// Starting at the known one-based line of `from`, find the line of `to`.
@@ -164,6 +204,14 @@ mod tests {
         assert_eq!(checked_line_range(1, 0, 1), None);
     }
     quickcheck::quickcheck! {
+        fn checkpoint_ordinal(counts:Vec<usize>, row:usize) -> bool {
+            let mut counts = counts;
+            counts.sort_unstable();
+            let n = counts.iter().take_while(|&&c| c <= row).count();
+            let prior = counts[..n].last().copied().unwrap_or(0);
+            super::newline_block(&counts, row) == (n, row - prior)
+        }
+
         fn overlap_agrees_with_wide_endpoints(a:usize, n:usize, b:usize, m:usize) -> bool {
             let right = a as u128 + n as u128;
             let expected = if a <= b && b as u128 <= right {

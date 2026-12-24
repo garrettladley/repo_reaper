@@ -137,6 +137,8 @@ mutant repeated-credit new_coverage_start 'if previous > left' 'if previous < le
 mutant over-budget context_share '1 + (before - after)' '2 + (before - after)' context
 mutant starve-tail context_share 'if rank < budget' 'if rank + 1 < budget' context
 mutant wrong-weights left_over '(hits - after) as u128' 'hits as u128' context
+mutant skip-exact-boundary newline_block 'if counts[mid] <= row' 'if counts[mid] < row' lines
+mutant one-based-ordinal newline_block 'row - prior' 'row - prior + 1' lines
 mutant zero-gap-rejected push 'position < self.last' 'position <= self.last'
 mutant wrong-position-gap push 'position - self.last' 'position - self.first'
 mutant pack-field-overlap inline_field 'last * 16 + field' 'last * 15 + field' packed

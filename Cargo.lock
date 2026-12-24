@@ -1197,6 +1197,7 @@ name = "repo-reaper-passages"
 version = "0.1.0"
 dependencies = [
  "hegeltest",
+ "memchr",
  "quickcheck",
  "repo-reaper-index",
  "repo-reaper-query",

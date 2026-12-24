@@ -167,4 +167,14 @@ theorem unique_start (prior gap : Bytes) :
   simp only [List.count_append, List.count_singleton_self]
   omega
 
+/-- Selecting the computed zero-based newline within its block recovers
+    the global one-based newline, including after blocks with zero breaks. -/
+theorem checkpoint (prior localBytes : Bytes) (row ordinal : ℕ)
+    (whereInBlock : prior.count 10 + ordinal + 1 = row)
+    (selected : localBytes.count 10 = ordinal) :
+    (prior ++ localBytes).count 10 + 1 = row ∧
+    (prior ++ localBytes ++ [10]).count 10 = row := by
+  simp only [List.count_append, List.count_singleton_self]
+  omega
+
 end Retrieval.Source

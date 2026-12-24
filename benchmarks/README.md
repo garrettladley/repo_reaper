@@ -233,6 +233,19 @@ python3 benchmarks/repeat.py target/release/rr target/example/eval.json --count 
 
 ## Localizing a change within a file
 
+Measure the cost of reading and selecting a source range on a frozen
+snapshot with the following command. Both binaries need `--frozen-index`.
+
+```sh
+python3 benchmarks/measure_passages.py --binary target/release/rr --baseline target/before-rr --runs 9
+```
+
+Each binary builds a private snapshot. The runner checks the exact output
+against the build and the other binary before interleaving fresh processes.
+The inputs include eight million blank lines followed by a match, a direct
+line reference, repeated identifiers with CRLF and a single long line.
+Criterion's `passage/SIZE` group isolates selection in memory.
+
 Add `--lines 21` to the Python runner to collect source coordinates and
 measure localization. The CLI's `--evaluate --eval-format json --eval-passages`
 exports one predicted range per returned path, in query and rank order.

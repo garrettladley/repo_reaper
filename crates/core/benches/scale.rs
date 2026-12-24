@@ -340,6 +340,16 @@ fn scale(c: &mut Criterion) {
                 })
             });
         }
+        for (name, text) in [
+            ("sparse", format!("{}{rare}\n", "\n".repeat(1 << 18))),
+            ("dense", format!("{rare}\r\n").repeat(4096)),
+            ("empty-rows", "\n".repeat(1 << 18)),
+        ] {
+            passages.throughput(Throughput::Bytes(text.len() as u64));
+            passages.bench_function(name, |b| {
+                b.iter(|| plan.select(black_box(&text), FieldAnalyzer::Code, DEFAULT_LINES))
+            });
+        }
         passages.finish();
 
         let engine = RegexSearchEngine::new(&root);

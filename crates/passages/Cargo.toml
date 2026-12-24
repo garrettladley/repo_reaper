@@ -15,6 +15,7 @@ tracing = [
 workspace = true
 
 [dependencies]
+memchr = "2.8"
 repo-reaper-ranking.workspace = true
 repo-reaper-index.workspace = true
 repo-reaper-query.workspace = true
