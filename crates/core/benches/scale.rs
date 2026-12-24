@@ -4,7 +4,11 @@ use criterion::{Criterion, SamplingMode, Throughput, criterion_group, criterion_
 use repo_reaper_cache::{Layout, Status, prepare};
 use repo_reaper_core::{
     config::Config,
-    index::{FileSystemIndexCorpus, IndexMode, InvertedIndex, StaticQualitySignals},
+    index::{
+        FileSystemIndexCorpus, IndexMode, InvertedIndex, StaticQualitySignals,
+        inverted_file::{InvertedFileLayout, materialize_compressed_postings},
+        skips::SkipTable,
+    },
     passages::{DEFAULT_LINES, PassageQuery},
     query::AnalyzedQuery,
     ranking::RankingAlgo,
@@ -47,6 +51,45 @@ fn snapshots(c: &mut Criterion, root: &Path, size: &str, count: usize, config: &
             })
         });
     }
+    group.finish();
+}
+
+fn compressed(c: &mut Criterion, size: &str, index: &InvertedIndex) {
+    let mut group = c.benchmark_group(format!("compression/{size}"));
+    let rows = index
+        .postings_iter()
+        .map(|(_, list)| list.len() as u64)
+        .sum();
+    group.throughput(Throughput::Elements(rows));
+    group.bench_function("encode", |b| {
+        b.iter(|| materialize_compressed_postings(black_box(index)).unwrap())
+    });
+    group.bench_function("write", |b| {
+        let dir = tempfile::tempdir().unwrap();
+        b.iter(|| InvertedFileLayout::write(black_box(index), dir.path()).unwrap())
+    });
+    let (term, documents) = index
+        .postings_iter()
+        .max_by_key(|(term, list)| (list.len(), *term))
+        .unwrap();
+    let list = std::cell::OnceCell::new();
+    let load = || {
+        list.get_or_init(|| {
+            materialize_compressed_postings(index)
+                .unwrap()
+                .remove(term)
+                .unwrap()
+        })
+    };
+    group.throughput(Throughput::Elements(documents.len() as u64));
+    group.bench_function("decode", |b| {
+        let list = load();
+        b.iter(|| black_box(list).decode().unwrap())
+    });
+    group.bench_function("skips", |b| {
+        let list = load();
+        b.iter(|| SkipTable::build(black_box(list.bytes()), list.doc_count(), 32).unwrap())
+    });
     group.finish();
 }
 
@@ -144,6 +187,7 @@ fn scale(c: &mut Criterion) {
 
         let index = InvertedIndex::new_fielded(&root, &config, Some(&root));
         assert_eq!(index.num_docs(), *docs);
+        compressed(c, size, &index);
         let mut rank = c.benchmark_group(format!("rank/{size}"));
         let rare = fixture.examples[0]["query"].as_str().unwrap();
         for (kind, text) in [

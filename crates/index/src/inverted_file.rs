@@ -8,7 +8,7 @@ use repo_reaper_types::{DocId, Term};
 
 use crate::{
     InvertedIndex, TermDocument,
-    compression::{CompressedPostingList, DecodedPosting, decode_postings},
+    compression::{CompressedPostingList, append_frequencies, decode_postings},
     skips::SkipTable,
 };
 
@@ -63,36 +63,25 @@ impl InvertedFileLayout {
         })?;
 
         let mut postings_bytes = Vec::new();
-        let mut lexicon = Vec::new();
+        let mut lexicon = Vec::with_capacity(index.vocabulary_size());
         let mut terms = index.postings_iter().collect::<Vec<_>>();
-        terms.sort_by_key(|(term, _)| *term);
+        terms.sort_unstable_by_key(|(term, _)| *term);
 
         for (term, documents) in terms {
-            let decoded = documents
-                .into_iter()
-                .map(|(doc_id, term_document)| DecodedPosting {
-                    doc_id,
-                    term_freq: term_document.term_freq() as u32,
-                    positions: Vec::new(),
-                })
-                .collect::<Vec<_>>();
-            let compressed = CompressedPostingList::from_postings(&decoded).map_err(|source| {
-                InvertedFileError::Compression {
-                    term: term.0.clone(),
-                    source,
-                }
-            })?;
-            let offset = postings_bytes.len() as u64;
-            postings_bytes.extend_from_slice(compressed.bytes());
+            let offset = postings_bytes.len();
+            let collection_frequency =
+                append_frequencies(documents, &mut postings_bytes).map_err(|source| {
+                    InvertedFileError::Compression {
+                        term: term.0.clone(),
+                        source,
+                    }
+                })?;
             lexicon.push(LexiconEntry {
                 term: term.0.clone(),
-                offset,
-                byte_len: compressed.bytes().len() as u64,
+                offset: offset as u64,
+                byte_len: (postings_bytes.len() - offset) as u64,
                 document_frequency: documents.len(),
-                collection_frequency: documents
-                    .values()
-                    .map(|document| document.term_freq())
-                    .sum(),
+                collection_frequency,
             });
         }
 
@@ -150,6 +139,19 @@ impl InvertedFileLayout {
         self.lexicon.get(term)
     }
 
+    fn encoded(&self, entry: &LexiconEntry) -> Result<&[u8], InvertedFileError> {
+        let (start, end) = repo_reaper_search_kernel::posting_range(
+            entry.offset,
+            entry.byte_len,
+            self.postings.len(),
+        )
+        .ok_or_else(|| InvertedFileError::Compression {
+            term: entry.term.clone(),
+            source: crate::compression::CompressionError::UnexpectedEof,
+        })?;
+        Ok(&self.postings[start..end])
+    }
+
     pub fn postings_for(
         &self,
         term: &str,
@@ -157,12 +159,12 @@ impl InvertedFileLayout {
         let Some(entry) = self.lexicon.get(term) else {
             return Ok(None);
         };
-        let start = entry.offset as usize;
-        let end = start + entry.byte_len as usize;
-        let postings = decode_postings(&self.postings[start..end], entry.document_frequency)
-            .map_err(|source| InvertedFileError::Compression {
-                term: term.to_string(),
-                source,
+        let postings =
+            decode_postings(self.encoded(entry)?, entry.document_frequency).map_err(|source| {
+                InvertedFileError::Compression {
+                    term: term.to_string(),
+                    source,
+                }
             })?;
         Ok(Some(
             postings
@@ -185,18 +187,12 @@ impl InvertedFileLayout {
         let Some(entry) = self.lexicon.get(term) else {
             return Ok(None);
         };
-        let start = entry.offset as usize;
-        let end = start + entry.byte_len as usize;
-        SkipTable::build(
-            &self.postings[start..end],
-            entry.document_frequency,
-            block_size,
-        )
-        .map(Some)
-        .map_err(|source| InvertedFileError::Compression {
-            term: term.to_string(),
-            source,
-        })
+        SkipTable::build(self.encoded(entry)?, entry.document_frequency, block_size)
+            .map(Some)
+            .map_err(|source| InvertedFileError::Compression {
+                term: term.to_string(),
+                source,
+            })
     }
 }
 
@@ -206,15 +202,7 @@ pub fn materialize_compressed_postings(
     index
         .postings_iter()
         .map(|(term, documents)| {
-            let decoded = documents
-                .into_iter()
-                .map(|(doc_id, term_document)| DecodedPosting {
-                    doc_id,
-                    term_freq: term_document.term_freq() as u32,
-                    positions: Vec::new(),
-                })
-                .collect::<Vec<_>>();
-            CompressedPostingList::from_postings(&decoded)
+            CompressedPostingList::from_frequencies(documents)
                 .map(|compressed| (term.clone(), compressed))
                 .map_err(|source| InvertedFileError::Compression {
                     term: term.0.clone(),
@@ -253,5 +241,24 @@ mod tests {
         assert_eq!(layout.lexicon_len(), 2);
         assert!(layout.lexicon_entry("rust").is_some());
         assert!(layout.postings_for("rust").unwrap().is_some());
+    }
+
+    #[test]
+    fn checked_ranges_and_pinned_frequency_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let index =
+            InvertedIndex::from_documents(&[("a", &[("b", 128), ("a", 1)]), ("b", &[("a", 3)])]);
+        let entries = InvertedFileLayout::write(&index, dir.path()).unwrap();
+        assert_eq!(entries[0].collection_frequency, 4);
+        assert_eq!((entries[1].offset, entries[1].byte_len), (6, 4));
+        let mut layout = InvertedFileLayout::open(dir.path()).unwrap();
+        assert_eq!(layout.postings, [0, 1, 0, 1, 3, 0, 0, 128, 1, 0]);
+        for (offset, byte_len) in [(u64::MAX, 1), (1, u64::MAX), (9, 2)] {
+            let entry = layout.lexicon.get_mut("b").unwrap();
+            entry.offset = offset;
+            entry.byte_len = byte_len;
+            assert!(layout.postings_for("b").is_err());
+            assert!(layout.skip_table_for("b", 2).is_err());
+        }
     }
 }

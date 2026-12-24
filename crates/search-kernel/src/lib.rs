@@ -38,6 +38,8 @@ mod signature;
 pub use signature::{may_have_key, record_windows, six_key, triple_key};
 mod vocabulary;
 pub use vocabulary::TermMask;
+mod vbyte;
+pub use vbyte::{Word, posting_range, read_vbyte, short_posting, vbyte_head};
 mod window;
 pub use ordered::{lower_bound, remove, upsert};
 pub use segment::{component_end, may_split};

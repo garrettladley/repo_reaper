@@ -1,6 +1,6 @@
 use repo_reaper_types::DocId;
 
-use crate::compression::{CompressionError, decode_u32};
+use crate::compression::{CompressionError, decode_header, decode_u32};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SkipPointer {
@@ -28,12 +28,20 @@ impl SkipTable {
         doc_count: usize,
         block_size: usize,
     ) -> Result<Self, CompressionError> {
-        let mut pointers = Vec::new();
+        if block_size == 0 {
+            return Err(CompressionError::EmptyBlock);
+        }
+        if doc_count > encoded.len() / 3 {
+            return Err(CompressionError::UnexpectedEof);
+        }
+        let mut pointers = Vec::with_capacity(doc_count.saturating_sub(1) / block_size);
         let mut offset = 0;
-        let mut previous_doc = 0;
+        let mut previous_doc = 0u32;
+        let mut next_block = block_size;
 
         for ordinal in 0..doc_count {
-            if ordinal > 0 && ordinal % block_size == 0 {
+            if ordinal == next_block {
+                next_block = next_block.saturating_add(block_size);
                 pointers.push(SkipPointer {
                     target_doc_id: DocId::from_u32(previous_doc),
                     byte_offset: offset,
@@ -42,12 +50,16 @@ impl SkipTable {
                 });
             }
 
-            let doc_gap = decode_u32(encoded, &mut offset)?;
-            previous_doc += doc_gap;
-            let _term_frequency = decode_u32(encoded, &mut offset)?;
-            let position_count = decode_u32(encoded, &mut offset)?;
+            let (doc_gap, _, position_count) = decode_header(encoded, &mut offset)?;
+            previous_doc = previous_doc
+                .checked_add(doc_gap)
+                .ok_or(CompressionError::GapOverflow)?;
+            let mut position = 0u32;
             for _ in 0..position_count {
-                let _position_gap = decode_u32(encoded, &mut offset)?;
+                let gap = decode_u32(encoded, &mut offset)?;
+                position = position
+                    .checked_add(gap)
+                    .ok_or(CompressionError::GapOverflow)?;
             }
         }
 
