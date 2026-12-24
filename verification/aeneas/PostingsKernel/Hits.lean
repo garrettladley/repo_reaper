@@ -113,3 +113,51 @@ theorem frequency (rows : List (Run Meta Word)) (n : ℕ) :
   | cons x xs ih => simp [ih, Nat.add_assoc]
 
 end Retrieval.Hits
+
+namespace Retrieval.Lengths
+
+variable {Field : Type} [DecidableEq Field]
+
+/-- The bounded representation uses zero for absence, so a real length of
+    zero is stored as one. The executable kernel checks the word bounds. -/
+inductive Table (Field : Type)
+  | compact (slots : Field → ℕ)
+  | wide (counts : Field → Option ℕ)
+
+def unpack : ℕ → Option ℕ
+  | 0 => none
+  | n + 1 => some n
+
+def view : Table Field → Field → Option ℕ
+  | .compact slots => fun f => unpack (slots f)
+  | .wide counts => counts
+
+def put (s : Table Field) (item : Field × ℕ) : Table Field :=
+  match s with
+  | .compact slots =>
+    if item.2 < 65535 then
+      .compact (Function.update slots item.1 (item.2 + 1))
+    else .wide (Function.update (view s) item.1 (some item.2))
+  | .wide counts => .wide (Function.update counts item.1 (some item.2))
+
+theorem put_eq (s : Table Field) (item : Field × ℕ) :
+    view (put s item) = Function.update (view s) item.1 (some item.2) := by
+  cases s with
+  | wide counts => rfl
+  | compact slots =>
+    simp only [put]
+    split
+    · funext f
+      by_cases same : f = item.1 <;> simp [view, same, Function.update, unpack]
+    · rfl
+
+/-- Replacing a wide value with a short value need not repack the table.
+    Observations agree with a map after every sequence of writes. -/
+theorem map_equivalence (items : List (Field × ℕ)) (s : Table Field) :
+    view (items.foldl put s) =
+      items.foldl (fun (m : Field → Option ℕ) p => Function.update m p.1 (some p.2)) (view s) := by
+  induction items generalizing s with
+  | nil => rfl
+  | cons a rest ih => rw [List.foldl_cons, ih, put_eq, List.foldl_cons]
+
+end Retrieval.Lengths

@@ -1,5 +1,27 @@
+use std::collections::HashMap;
+
+use repo_reaper_documents::FieldLengths;
 use repo_reaper_index::TermDocument;
 use repo_reaper_types::DocumentField;
+
+#[test]
+fn document_lengths_read_and_write_the_original_map_format() {
+    for n in [0, 1, 65534, 65535, usize::MAX] {
+        let map = HashMap::from([
+            (DocumentField::Content, n),
+            (DocumentField::Identifier, 0),
+            (DocumentField::RelativePath, 17),
+        ]);
+        let bytes = postcard::to_stdvec(&map).unwrap();
+        let lengths = postcard::from_bytes::<FieldLengths>(&bytes).unwrap();
+        assert_eq!(lengths, map.clone().into());
+        let bytes = postcard::to_stdvec(&lengths).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<HashMap<DocumentField, usize>>(&bytes).unwrap(),
+            map
+        );
+    }
+}
 
 #[test]
 fn plain_counts_include_zero_and_machine_word_limits() {

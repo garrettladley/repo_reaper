@@ -19,6 +19,35 @@ pub fn narrow_counts(length: usize, frequency: usize) -> Option<(u32, u32)> {
     }
 }
 
+/// Preserve zero as a distinct length. A zero code means absent.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(code =>
+    ensures
+        code.is_some() <==> length < u16::MAX,
+        code matches Some(v) ==> v == length + 1,
+))]
+pub fn encode_length(length: usize) -> Option<u16> {
+    if length >= u16::MAX as usize {
+        None
+    } else {
+        Some(length as u16 + 1)
+    }
+}
+
+#[inline]
+#[cfg_attr(verus_only, verus_spec(length =>
+    ensures
+        length.is_none() <==> code == 0,
+        length matches Some(v) ==> v + 1 == code,
+))]
+pub fn decode_length(code: u16) -> Option<usize> {
+    if code == 0 {
+        None
+    } else {
+        Some(code as usize - 1)
+    }
+}
+
 /// Leave unindexed positions between disconnected source regions. A
 /// proximity window up to this width cannot span an omitted interval.
 pub const REGION_GAP: u32 = 8;

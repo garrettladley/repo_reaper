@@ -27,8 +27,8 @@ pub mod evaluation {
 
 pub mod index {
     pub use repo_reaper_documents::{
-        DocumentCatalog, DocumentMetadata, DocumentMetadataUpdate, DocumentRegistry, FieldSpan,
-        StaticQualitySignals, quality,
+        DocumentCatalog, DocumentMetadata, DocumentMetadataUpdate, DocumentRegistry, FieldLengths,
+        FieldSpan, StaticQualitySignals, quality,
     };
     pub use repo_reaper_engine::{SearchEngine, SearchEngineError};
     pub use repo_reaper_index::{

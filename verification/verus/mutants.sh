@@ -169,6 +169,8 @@ mutant skip-start-offset posting_range 'count > size as u64 - offset' 'count > s
 mutant accept-whole-numbers dotted_version '    digit && dot' '    digit || dot' marker
 mutant swap-adjacent-byte transpose_pair '0x0000_ff00' '0x0000_7f00' transpose
 mutant displaced-count count_first 'w.rotate_left(4)' 'w.rotate_left(3)' transpose
+mutant overflow-length encode_length 'length >= u16::MAX' 'length > u16::MAX' packed
+mutant count-absent decode_length 'if code == 0' 'if code == 1' packed
 
 if [[ $failures -gt 0 ]]; then
     echo "$failures mutant checks failed"

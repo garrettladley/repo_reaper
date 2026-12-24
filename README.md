@@ -263,6 +263,12 @@ Rust callers can read a posting's counts with `TermDocument::length()` and
 Both return `usize`. The in-memory representation stores common counts in
 32 bits and keeps wider counts out of line.
 
+`DocumentMetadata::field_lengths` and `DocumentMetadataUpdate::field_lengths`
+use `FieldLengths`. Pass `Default::default()` for an empty table or convert
+a `HashMap<DocumentField, usize>` with `.into()`. Use `.get(field)` to
+distinguish an absent field from an explicit zero. The serialized map
+format is unchanged.
+
 Position lists can store two 16-bit values per word. `PositionSlice::gap_count()`
 and `iter_gaps()` read both representations without allocating. `gaps()` now
 returns `Cow<'_, [u32]>` and expands paired values on demand. Recreate library

@@ -6,7 +6,7 @@ use std::{
 
 use repo_reaper_types::{DocId, DocumentFeature, DocumentField, FileType};
 
-use crate::{StaticQualitySignals, rows::Rows};
+use crate::{FieldLengths, StaticQualitySignals, rows::Rows};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FieldSpan {
@@ -21,7 +21,7 @@ pub struct DocumentMetadataUpdate {
     pub token_length: usize,
     pub file_size_bytes: u64,
     pub file_type: FileType,
-    pub field_lengths: HashMap<DocumentField, usize>,
+    pub field_lengths: FieldLengths,
     pub field_spans: Vec<FieldSpan>,
     pub features: Vec<DocumentFeature>,
     pub quality_signals: StaticQualitySignals,
@@ -35,7 +35,7 @@ impl DocumentMetadataUpdate {
             token_length,
             file_size_bytes,
             file_type: FileType::UnknownText,
-            field_lengths: HashMap::new(),
+            field_lengths: Default::default(),
             field_spans: Vec::new(),
             features: Vec::new(),
             quality_signals,
@@ -50,7 +50,7 @@ pub struct DocumentMetadata {
     pub token_length: usize,
     pub file_size_bytes: u64,
     pub file_type: FileType,
-    pub field_lengths: HashMap<DocumentField, usize>,
+    pub field_lengths: FieldLengths,
     #[serde(default)]
     pub field_spans: Vec<FieldSpan>,
     #[serde(default)]
@@ -88,7 +88,7 @@ impl DocumentMetadata {
     }
 
     pub fn field_length(&self, field: DocumentField) -> usize {
-        self.field_lengths.get(&field).copied().unwrap_or(0)
+        self.field_lengths.get(field).unwrap_or(0)
     }
 }
 
@@ -133,7 +133,7 @@ pub trait DocumentCatalog {
             token_length,
             file_size_bytes,
             file_type,
-            field_lengths,
+            field_lengths: field_lengths.into(),
             field_spans: Vec::new(),
             features: Vec::new(),
             quality_signals,
@@ -267,7 +267,7 @@ impl DocumentCatalog for DocumentRegistry {
             // At most u32::MAX document IDs, each field length fits in usize.
             let mut totals = [0u128; DocumentField::ALL.len()];
             for metadata in self.documents.values() {
-                for (&key, &length) in &metadata.field_lengths {
+                for (key, length) in metadata.field_lengths.iter() {
                     totals[key as usize] += length as u128;
                 }
             }
@@ -280,7 +280,7 @@ impl DocumentCatalog for DocumentRegistry {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashMap, path::PathBuf};
+    use std::path::PathBuf;
 
     use repo_reaper_types::{ByteSpan, DocumentFeature, DocumentField, FileType};
 
@@ -333,7 +333,7 @@ mod tests {
             token_length: 7,
             file_size_bytes: 30,
             file_type: FileType::Rust,
-            field_lengths: HashMap::new(),
+            field_lengths: Default::default(),
             field_spans: vec![span.clone()],
             features: vec![feature.clone()],
             quality_signals: StaticQualitySignals::default(),

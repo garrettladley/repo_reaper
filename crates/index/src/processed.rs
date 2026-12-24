@@ -47,7 +47,7 @@ impl ProcessedDocument {
         ProcessedDocument {
             terms,
             metadata: DocumentMetadataUpdate {
-                field_lengths: HashMap::new(),
+                field_lengths: Default::default(),
                 field_spans: Vec::new(),
                 features: Vec::new(),
                 token_length: length,
