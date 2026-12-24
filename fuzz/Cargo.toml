@@ -14,7 +14,9 @@ cargo-fuzz = true
 arbitrary = { version = "^1.4", features = ["derive"] }
 libfuzzer-sys = "^0.4"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
-repo-reaper-index = { path = "../crates/index", default-features = false }
+repo-reaper-index = { path = "../crates/index", default-features = false, features = ["test-support"] }
+repo-reaper-passages = { path = "../crates/passages" }
+repo-reaper-query = { path = "../crates/query" }
 repo-reaper-code-intelligence = { path = "../crates/code-intelligence", default-features = false }
 repo-reaper-types = { path = "../crates/types" }
 regex = "^1.12"
@@ -28,6 +30,13 @@ rust-stemmers = "^1.2"
 
 [profile.release]
 debug = 1
+
+[[bin]]
+name = "passage_windows"
+path = "fuzz_targets/passage_windows.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "verified_rows"

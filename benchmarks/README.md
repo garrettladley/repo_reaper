@@ -244,7 +244,9 @@ Each binary builds a private snapshot. The runner checks the exact output
 against the build and the other binary before interleaving fresh processes.
 The inputs include eight million blank lines followed by a match, a direct
 line reference, repeated identifiers with CRLF and a single long line.
-Criterion's `passage/SIZE` group isolates selection in memory.
+`dense` allows early termination on the first line. `partial` adds a
+filename-only term, and `late` adds a term on the last line. Both force a
+full scan. Criterion's `passage/SIZE` group isolates selection in memory.
 
 Add `--lines 21` to the Python runner to collect source coordinates and
 measure localization. The CLI's `--evaluate --eval-format json --eval-passages`

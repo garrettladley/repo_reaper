@@ -349,6 +349,15 @@ fn scale(c: &mut Criterion) {
             passages.bench_function(name, |b| {
                 b.iter(|| plan.select(black_box(&text), FieldAnalyzer::Code, DEFAULT_LINES))
             });
+            if name == "dense" {
+                let query = AnalyzedQuery::new_code_search(&format!("{rare} status"), &config);
+                let partial = PassageQuery::new(&index, &query, &config);
+                assert!(index.doc_freq(&repo_reaper_types::Term("status".into())) > 0);
+                assert!(!text.contains("status"));
+                passages.bench_function("partial", |b| {
+                    b.iter(|| partial.select(black_box(&text), FieldAnalyzer::Code, DEFAULT_LINES))
+                });
+            }
         }
         passages.finish();
 

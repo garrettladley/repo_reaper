@@ -1,4 +1,8 @@
-use std::{ops::Range, path::Path};
+use std::{
+    convert::Infallible,
+    ops::{ControlFlow, Range},
+    path::Path,
+};
 
 use repo_reaper_types::{AnalyzerField, FileType};
 
@@ -93,10 +97,26 @@ impl FieldAnalyzer {
         config: &Config,
         mut emit: impl FnMut(usize, &str),
     ) {
-        self.for_each_source_token(text, config, |word, token| {
-            // lexemes returns subslices of text in source order.
-            emit(word.as_ptr().addr() - text.as_ptr().addr(), token);
-        });
+        let _: ControlFlow<Infallible> =
+            self.try_for_each_occurrence(text, config, |offset, token| {
+                emit(offset, token);
+                ControlFlow::Continue(())
+            });
+    }
+
+    /// Stop visiting tokens as soon as the callback returns a break value,
+    /// including partway through an identifier's normalized components.
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.tokenize", level = "trace", skip_all, fields(bytes = text.len())))]
+    pub fn try_for_each_occurrence<B>(
+        self,
+        text: &str,
+        config: &Config,
+        mut emit: impl FnMut(usize, &str) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        self.try_analyze_words(scan(text), config, |word, token| {
+            // Lexemes are subslices of text in source order.
+            emit(word.raw.as_ptr().addr() - text.as_ptr().addr(), token)
+        })
     }
 
     pub fn for_each_fragment<'a>(
@@ -130,6 +150,18 @@ impl FieldAnalyzer {
         config: &Config,
         mut visit: impl FnMut(&Word<'a>, &str),
     ) {
+        let _: ControlFlow<Infallible> = self.try_analyze_words(words, config, |word, token| {
+            visit(word, token);
+            ControlFlow::Continue(())
+        });
+    }
+
+    fn try_analyze_words<'a, B>(
+        self,
+        words: impl Iterator<Item = Word<'a>>,
+        config: &Config,
+        mut visit: impl FnMut(&Word<'a>, &str) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
         let mut buffer = TokenBuffer::default();
         for entry in words {
             let word = entry.raw;
@@ -154,9 +186,9 @@ impl FieldAnalyzer {
             };
             if first == (0..word.len()) && !matches!(word, "_" | "-") {
                 match self {
-                    Self::Code => emit(normalized),
+                    Self::Code => emit(normalized)?,
                     Self::Prose if !config.stop_words.contains(normalized) => {
-                        emit(&config.stemmer.stem(normalized))
+                        emit(&config.stemmer.stem(normalized))?
                     }
                     Self::Prose => {}
                 }
@@ -182,9 +214,9 @@ impl FieldAnalyzer {
                 }
                 buffer.joined.as_str()
             };
-            emit(normalized);
+            emit(normalized)?;
             if buffer.joined != normalized {
-                emit(&buffer.joined);
+                emit(&buffer.joined)?;
             }
             if buffer.ranges.len() > 32 {
                 // Generated symbols can have thousands of components. Avoid a
@@ -201,7 +233,7 @@ impl FieldAnalyzer {
                         && value != normalized
                         && !seen.contains(value.as_ref())
                     {
-                        emit(&value);
+                        emit(&value)?;
                         seen.insert(value);
                     }
                 }
@@ -218,7 +250,7 @@ impl FieldAnalyzer {
                                 .iter()
                                 .any(|r| &components[r.clone()] == part)
                         {
-                            emit(part);
+                            emit(part)?;
                         }
                     }
                     Self::Prose => {
@@ -230,13 +262,14 @@ impl FieldAnalyzer {
                             && stem != normalized
                             && !seen_stems.contains(&stem)
                         {
-                            emit(&stem);
+                            emit(&stem)?;
                             seen_stems.push(stem);
                         }
                     }
                 }
             }
         }
+        ControlFlow::Continue(())
     }
 }
 
@@ -257,6 +290,43 @@ mod tests {
 
     use super::AnalyzerProfile;
     use crate::Config;
+
+    #[test]
+    fn interruptible_scans_can_stop_at_every_token_boundary() {
+        use std::ops::ControlFlow::{Break, Continue};
+
+        let config = test_config();
+        let long = (0..41)
+            .map(|i| format!("part{i}"))
+            .collect::<Vec<_>>()
+            .join("_");
+        let text = format!("the Running runningCat HTTP_csv İΔelta {long} last");
+        for analyzer in [super::FieldAnalyzer::Code, super::FieldAnalyzer::Prose] {
+            let mut expected = Vec::new();
+            analyzer.for_each_source_token(&text, &config, |source, term| {
+                expected.push((
+                    source.as_ptr().addr() - text.as_ptr().addr(),
+                    term.to_owned(),
+                ));
+            });
+            for stop in 1..=expected.len() + 1 {
+                let mut observed = Vec::new();
+                let result = analyzer.try_for_each_occurrence(&text, &config, |offset, term| {
+                    observed.push((offset, term.to_owned()));
+                    if observed.len() == stop {
+                        Break(offset)
+                    } else {
+                        Continue(())
+                    }
+                });
+                assert_eq!(observed, expected[..stop.min(expected.len())]);
+                assert_eq!(
+                    result,
+                    expected.get(stop - 1).map_or(Continue(()), |e| Break(e.0))
+                );
+            }
+        }
+    }
 
     #[test]
     fn unknown_language_extensions_keep_exact_terms() {

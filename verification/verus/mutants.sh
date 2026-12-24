@@ -139,6 +139,12 @@ mutant starve-tail context_share 'if rank < budget' 'if rank + 1 < budget' conte
 mutant wrong-weights left_over '(hits - after) as u128' 'hits as u128' context
 mutant skip-exact-boundary newline_block 'if counts[mid] <= row' 'if counts[mid] < row' lines
 mutant one-based-ordinal newline_block 'row - prior' 'row - prior + 1' lines
+mutant expire-late coverage_event 'previous <= start' 'previous < start' coverage
+mutant drop-next-line coverage_event 'previous == end' 'previous + 1 == end' coverage
+mutant drop-collisions push 'let next = self.heads[slot];' 'let next = NONE;' terms
+mutant skip-tail-of-chain get 'id = entry.next;' 'id = NONE;' terms
+mutant ignore-word get 'if entry.word == term' 'if entry.word != term' terms
+mutant wrong-weight total '    self.total' '    self.total - 1' terms
 mutant zero-gap-rejected push 'position < self.last' 'position <= self.last'
 mutant wrong-position-gap push 'position - self.last' 'position - self.first'
 mutant pack-field-overlap inline_field 'last * 16 + field' 'last * 15 + field' packed

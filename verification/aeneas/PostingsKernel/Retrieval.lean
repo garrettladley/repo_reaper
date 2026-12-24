@@ -1154,3 +1154,85 @@ theorem total (budget hits : ℕ) (pos : 0 < hits) :
   split at h <;> omega
 
 end Retrieval.Context
+
+namespace Retrieval.Passage
+
+def credit (terms : Finset α) (hits : α → Finset ℕ) (weight : α → ℕ)
+    (width start : ℕ) : ℕ :=
+  ∑ t ∈ terms, if ∃ e ∈ hits t, start < e ∧ e ≤ start + width then weight t else 0
+
+/-- A noninitial window can first attain a maximum only when a term
+    arrives at its right edge. Empty gaps require no work. -/
+theorem right_edge (terms : Finset α) (hits : α → Finset ℕ) (weight : α → ℕ)
+    (width start : ℕ) (pos : 0 < start)
+    (increased : credit terms hits weight width (start-1) < credit terms hits weight width start) :
+    ∃ t ∈ terms, start + width ∈ hits t := by
+  by_contra missed
+  apply Nat.not_le_of_lt increased
+  unfold credit
+  apply Finset.sum_le_sum
+  intro t ht
+  split
+  · rename_i present
+    obtain ⟨e, member, after, before⟩ := present
+    have ne : e ≠ start + width := fun eq => missed ⟨t, ht, eq ▸ member⟩
+    have prev : ∃ e ∈ hits t, start - 1 < e ∧ e ≤ start - 1 + width :=
+      ⟨e, member, by omega, by omega⟩
+    simp [prev]
+  · exact Nat.zero_le _
+
+/-- At a given right edge, superseded events can be discarded as long as
+    each term retains its newest event. This applies both to expiration
+    and to repeated occurrences on the same line. -/
+theorem latest (seen : Finset ℕ) (start width last : ℕ) (member : last ∈ seen)
+    (newest : ∀ e ∈ seen, e ≤ last) (before : last ≤ start + width) :
+    (∃ e ∈ seen, start < e ∧ e ≤ start + width) ↔ start < last := by
+  constructor
+  · rintro ⟨e, he, lower, _⟩
+    exact lt_of_lt_of_le lower (newest e he)
+  · intro lower
+    exact ⟨last, member, lower, before⟩
+
+/-- If a term was already present, renewing its final occurrence cannot
+    be the first time the score increases. All other live terms at this
+    step were live at the preceding cut as well. -/
+theorem renewed (before after : α → Finset ℕ) (terms : Finset α)
+    (weight : α → ℕ) (width a b : ℕ) (forward : a ≤ b)
+    (seen : ∀ t ∈ terms, ∀ e ∈ after t, b < e →
+      ∃ prior ∈ before t, b < prior ∧ prior ≤ a + width) :
+    credit terms after weight width b ≤ credit terms before weight width a := by
+  unfold credit
+  apply Finset.sum_le_sum
+  intro t ht
+  split
+  · rename_i present
+    obtain ⟨e, member, lower, _⟩ := present
+    obtain ⟨p, hp, lo, hi⟩ := seen t ht e member lower
+    have earlier : ∃ i ∈ before t, a < i ∧ i ≤ a + width := ⟨p, hp, by omega, hi⟩
+    simp [earlier]
+  · exact Nat.zero_le _
+
+/-- Once the best window contains every scoring term including the optional
+    location, continuing to tokenize cannot reveal a strictly better one. -/
+theorem ceiling (terms : Finset α) (observed full : α → Finset ℕ) (weight : α → ℕ)
+    (width best other : ℕ)
+    (complete : credit terms observed weight width best = ∑ t ∈ terms, weight t) :
+    credit terms full weight width other ≤ credit terms observed weight width best := by
+  rw [complete]
+  unfold credit
+  exact Finset.sum_le_sum fun _ _ => by split <;> simp
+
+/-- Restriction to a clipping interval preserves a global earliest peak
+    whenever the peak is inside. Candidates at earlier byte offsets must
+    have strictly less weight. -/
+theorem reuse_peak (weight : ℕ → ℕ) (lo hi a b peak : ℕ)
+    (inside : lo ≤ a ∧ a ≤ peak ∧ peak < b ∧ b ≤ hi)
+    (largest : ∀ i, lo ≤ i → i < hi → weight i ≤ weight peak)
+    (earliest : ∀ i, lo ≤ i → i < peak → weight i < weight peak) :
+    a ≤ peak ∧ peak < b ∧
+    (∀ i, a ≤ i → i < b → weight i ≤ weight peak) ∧
+    (∀ i, a ≤ i → i < peak → weight i < weight peak) := by
+  exact ⟨by omega, by omega, fun i left right => largest i (by omega) (by omega),
+    fun i left right => earliest i (by omega) right⟩
+
+end Retrieval.Passage

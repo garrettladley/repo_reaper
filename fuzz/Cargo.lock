@@ -402,6 +402,8 @@ dependencies = [
  "regex-syntax",
  "repo-reaper-code-intelligence",
  "repo-reaper-index",
+ "repo-reaper-passages",
+ "repo-reaper-query",
  "repo-reaper-regex-plan",
  "repo-reaper-regex-search",
  "repo-reaper-rg-input",
@@ -429,12 +431,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "repo-reaper-passages"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "repo-reaper-index",
+ "repo-reaper-query",
+ "repo-reaper-ranking",
+ "repo-reaper-search-kernel",
+ "repo-reaper-tokenizer",
+ "serde",
+]
+
+[[package]]
 name = "repo-reaper-plan-kernel"
 version = "0.1.0"
 
 [[package]]
 name = "repo-reaper-postings-kernel"
 version = "0.1.0"
+
+[[package]]
+name = "repo-reaper-query"
+version = "0.1.0"
+dependencies = [
+ "repo-reaper-tokenizer",
+ "repo-reaper-types",
+ "serde",
+]
+
+[[package]]
+name = "repo-reaper-ranking"
+version = "0.1.0"
+dependencies = [
+ "repo-reaper-documents",
+ "repo-reaper-index",
+ "repo-reaper-query",
+ "repo-reaper-search-kernel",
+ "repo-reaper-types",
+ "serde",
+]
 
 [[package]]
 name = "repo-reaper-regex-plan"

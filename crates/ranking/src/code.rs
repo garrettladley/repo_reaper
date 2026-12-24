@@ -8,7 +8,7 @@ use repo_reaper_types::{DocId, DocumentField, Term};
 
 use crate::{FieldContribution, ScoreAccumulator, TermExplanation, selection::Candidate};
 
-pub const MAX_TERMS: usize = 128;
+pub const MAX_TERMS: usize = repo_reaper_search_kernel::MAX_PASSAGE_TERMS;
 
 #[derive(Clone, Copy)]
 struct Weights {

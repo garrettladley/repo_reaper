@@ -16,7 +16,11 @@ def workloads():
     sparse = b'\n' * (1 << 23) + tail + b'\n' * 256
     yield 'sparse', sparse, 'needleMarker'
     yield 'location', sparse, 'needleMarker input.code:8388609'
-    yield 'dense', 'alpha needleMarker β\r\n'.encode() * (1 << 16), 'alpha needleMarker'
+    dense = 'alpha needleMarker β\r\n'.encode() * (1 << 16)
+    yield 'dense', dense, 'alpha needleMarker'
+    # "input" occurs only in the filename. No excerpt can cover every term.
+    yield 'partial', dense, 'alpha needleMarker input'
+    yield 'late', dense + b'lateMarker\n', 'alpha needleMarker lateMarker'
     yield 'long', b'a ' * (1 << 19) + tail, 'needleMarker'
 
 

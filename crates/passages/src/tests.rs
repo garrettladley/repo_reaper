@@ -11,10 +11,8 @@ fn config() -> Config {
 }
 
 fn plan(config: &Config) -> PassageQuery<'_> {
-    let terms = HashMap::from([("alpha", (0, 1)), ("beta", (1, 3)), ("quasar", (2, 4))]);
     PassageQuery {
-        mask: terms.keys().copied().collect(),
-        terms,
+        terms: vocabulary([("alpha", 1), ("beta", 3), ("quasar", 4)].into_iter()),
         config,
         locations: Vec::new(),
         max_focus: usize::MAX,
@@ -78,11 +76,11 @@ fn last_newline_does_not_create_an_empty_line() {
 
 #[test]
 fn maximum_weights_do_not_overflow() {
-    let mut windows = Windows::new(101, 2);
+    let mut windows = Windows::new(2);
     for end in 1..=100 {
         for id in 0..MAX_PASSAGE_TERMS {
-            windows.record(end, id, u16::MAX);
-            windows.record(end, id, u16::MAX);
+            windows.record(end, id, i32::from(u16::MAX));
+            windows.record(end, id, i32::from(u16::MAX));
         }
     }
     assert_eq!(
@@ -91,12 +89,43 @@ fn maximum_weights_do_not_overflow() {
     );
 }
 
+#[test]
+fn renewing_live_terms_agrees_with_independent_prefix_sums() {
+    use repo_reaper_search_kernel::{best_prefix, new_coverage_start};
+
+    let count = 5_000;
+    for width in [1, 7, 127, 1024, count] {
+        let mut windows = Windows::new(width);
+        let mut previous = [0; MAX_PASSAGE_TERMS + 1];
+        let mut deltas = vec![0; count + 1];
+        for end in 1..=count {
+            if (1_500..3_000).contains(&end) {
+                continue;
+            }
+            for id in [end % 3, end % MAX_PASSAGE_TERMS, MAX_PASSAGE_TERMS] {
+                let weight = if id == MAX_PASSAGE_TERMS {
+                    LOCATION_WEIGHT
+                } else {
+                    (id + 1) as i32
+                };
+                let start = new_coverage_start(previous[id], end, width);
+                deltas[start] += weight;
+                deltas[end] -= weight;
+                previous[id] = end;
+                windows.record(end, id, weight);
+            }
+        }
+        let best = best_prefix(&deltas[..=count - width]);
+        assert_eq!(windows.best(), (best, deltas[..=best].iter().sum()));
+    }
+}
+
 quickcheck::quickcheck! {
     fn matches_exhaustive_distinct_coverage(lines: Vec<u8>, w: usize) -> bool {
         let mut lines = lines;
         lines.push(0);
         let width = w % lines.len() + 1;
-        let mut windows = Windows::new(lines.len(), width);
+        let mut windows = Windows::new(width);
         for (i, &mask) in lines.iter().enumerate() {
             for id in 0..8 {
                 if mask & (1 << id) != 0 {

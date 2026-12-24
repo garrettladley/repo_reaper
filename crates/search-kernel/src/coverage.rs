@@ -31,6 +31,29 @@ pub fn new_coverage_start(previous: usize, end: usize, width: usize) -> usize {
     if previous > left { previous } else { left }
 }
 
+/// Advance a term's latest occurrence. Each new line supplies the first
+/// window that can end there and whether the term was absent from it.
+/// Additional occurrences on that same line cannot change coverage.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(out =>
+    requires 0 < end, previous <= end, width > 0,
+    ensures
+        out.is_none() == (previous == end),
+        out matches Some((start, fresh)) ==> (
+            start < end <= start + width &&
+            (start > 0 ==> start + width == end) &&
+            fresh == covers(start as int, previous, end, width) &&
+            (forall|s:int| 0 <= s < start ==> ! #[trigger] covers(s, previous, end, width))
+        ),
+))]
+pub fn coverage_event(previous: usize, end: usize, width: usize) -> Option<(usize, bool)> {
+    if previous == end {
+        return None;
+    }
+    let start = end.saturating_sub(width);
+    Some((start, previous <= start))
+}
+
 /// Center a high-scoring region one quarter of the way down the display.
 /// At either edge, shift the excerpt just enough to use the full budget.
 #[inline]

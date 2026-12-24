@@ -14,7 +14,7 @@ pub use batch::batch_width;
 mod context;
 pub use context::context_share;
 mod coverage;
-pub use coverage::{best_prefix, display_start, new_coverage_start};
+pub use coverage::{best_prefix, coverage_event, display_start, new_coverage_start};
 mod hits;
 pub use hits::{HitWidth, hit_width, pop_hit, prepend_hit};
 mod lines;
@@ -39,6 +39,8 @@ pub use packed::{
 pub use quote::closing_quote;
 mod segment;
 mod signature;
+mod terms;
+pub use terms::{MAX_PASSAGE_TERMS, QueryTerms};
 mod transpose;
 pub use signature::{may_have_key, record_windows, six_key, triple_key};
 pub use transpose::{count_first, count_last, transpose_pair};
