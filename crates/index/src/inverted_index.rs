@@ -1,3 +1,5 @@
+mod live;
+
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
@@ -72,6 +74,8 @@ pub struct InvertedIndex<R = DocumentRegistry> {
     // Only cosine scoring needs a full pass over the postings.
     #[serde(skip)]
     document_norms: OnceLock<HashMap<DocId, f64>>,
+    #[serde(skip)]
+    updates: Option<Box<live::LiveRows>>,
 }
 
 /// Term-local replacements for a search over a fixed, edited snapshot.
@@ -92,9 +96,16 @@ impl PostingOverlay {
         let Some(mut list) = base else {
             return additions;
         };
-        if self.retired.len() == 1 {
-            list.remove(*self.retired.iter().next().unwrap());
-        } else if !self.retired.is_empty() {
+        // A few edits of a long list can be removed by ID. Keep rows
+        // that will be overwritten in place to avoid moving their tails.
+        let count = self.retired.len();
+        if count == 1 || (count <= 32 && count * 8 < list.len()) {
+            for id in &self.retired {
+                if !additions.as_ref().is_some_and(|new| new.contains_key(id)) {
+                    list.remove(*id);
+                }
+            }
+        } else if count != 0 {
             list.discard(&self.retired);
         }
         if let Some(changes) = additions {
@@ -116,6 +127,7 @@ impl InvertedIndex<DocumentRegistry> {
             postings,
             documents,
             document_norms: OnceLock::new(),
+            updates: None,
         }
     }
 
@@ -170,6 +182,7 @@ impl InvertedIndex<DocumentRegistry> {
             postings,
             documents,
             document_norms: OnceLock::new(),
+            updates: None,
         }
     }
 
@@ -365,6 +378,9 @@ where
             return false;
         };
         self.document_norms.take();
+        if let Some(updates) = &mut self.updates {
+            updates.load(slot.key(), &list);
+        }
         slot.insert(list);
         true
     }
@@ -459,57 +475,68 @@ where
             .map_or(0, |documents| documents.len())
     }
 
+    /// Prepare for repeated sparse edits by mapping each document back to
+    /// its terms. Costs one pass over the postings and additional memory
+    /// proportional to their count and the vocabulary. Repeated calls reuse
+    /// the table. It is derived in memory and omitted from snapshots.
+    #[cfg_attr(
+        feature = "tracing",
+        tracing::instrument(name = "rr.index.prepare_updates", skip_all)
+    )]
+    pub fn prepare_updates(&mut self) {
+        self.updates.get_or_insert_with(|| {
+            Box::new(live::LiveRows::new(&self.postings, self.documents.len()))
+        });
+    }
+
+    /// Release the reverse table while retaining all applied edits.
+    pub fn clear_update_cache(&mut self) {
+        self.updates = None;
+    }
+
+    fn insert_processed(&mut self, row: ProcessedDocument) {
+        if let Some(updates) = &mut self.updates {
+            let id = self.documents.insert_or_update_with_features(row.metadata);
+            updates.replace(&mut self.postings, id, row.terms);
+        } else {
+            Self::insert_processed_document(&mut self.documents, &mut self.postings, row);
+        }
+    }
+
     pub fn update<F>(&mut self, path: &Path, transform_fn: &F)
     where
         F: Fn(&str) -> HashMap<Term, u32> + Sync,
     {
-        self.document_norms.take();
-        if let Some(doc_id) = self.documents.doc_id(path) {
-            self.remove_postings_for_doc(doc_id);
-        }
-
-        match crate::corpus::read_source(path) {
-            Ok(content) => {
-                let document = ProcessedDocument::plain(
-                    IndexCorpusDocument {
-                        path: path.to_path_buf(),
-                        file_size_bytes: content.len() as u64,
-                        content,
-                    },
-                    transform_fn,
-                );
-                Self::insert_processed_document(&mut self.documents, &mut self.postings, document);
-            }
-            Err(_) => {
-                self.documents.remove(path);
-            }
-        }
+        self.update_path(path, |doc| ProcessedDocument::plain(doc, transform_fn));
     }
 
     pub fn update_fielded(&mut self, path: &Path, config: &Config) {
-        self.document_norms.take();
-        if let Some(doc_id) = self.documents.doc_id(path) {
-            self.remove_postings_for_doc(doc_id);
-        }
+        self.update_path(path, |doc| {
+            ProcessedDocument::analyze(doc, config, IndexMode::Fielded, None)
+        });
+    }
 
-        match crate::corpus::read_source(path) {
-            Ok(content) => {
-                let document = ProcessedDocument::analyze(
-                    IndexCorpusDocument {
-                        path: path.to_path_buf(),
-                        file_size_bytes: content.len() as u64,
-                        content,
-                    },
-                    config,
-                    IndexMode::Fielded,
-                    None,
-                );
-                Self::insert_processed_document(&mut self.documents, &mut self.postings, document);
-            }
-            Err(_) => {
-                self.documents.remove(path);
-            }
+    fn update_path(
+        &mut self,
+        path: &Path,
+        process: impl FnOnce(IndexCorpusDocument) -> ProcessedDocument,
+    ) {
+        let Ok(content) = crate::corpus::read_source(path) else {
+            self.remove_document(path);
+            return;
+        };
+        let row = process(IndexCorpusDocument {
+            path: path.to_path_buf(),
+            file_size_bytes: content.len() as u64,
+            content,
+        });
+        self.document_norms.take();
+        if self.updates.is_none()
+            && let Some(id) = self.documents.doc_id(path)
+        {
+            self.remove_postings_for_doc(id);
         }
+        self.insert_processed(row);
     }
 
     /// Apply a batch of already read files under their logical (root-relative)
@@ -538,7 +565,11 @@ where
         self.document_norms.take();
         for path in removed {
             if let Some(doc) = self.documents.remove(path) {
-                retired.insert(doc.id);
+                if let Some(updates) = &mut self.updates {
+                    updates.remove(&mut self.postings, doc.id);
+                } else {
+                    retired.insert(doc.id);
+                }
             }
         }
         // Stable sorting followed by keeping the last value makes repeated
@@ -552,11 +583,13 @@ where
                 false
             }
         });
-        retired.extend(
-            changed
-                .iter()
-                .filter_map(|doc| self.documents.doc_id(&doc.path)),
-        );
+        if self.updates.is_none() {
+            retired.extend(
+                changed
+                    .iter()
+                    .filter_map(|doc| self.documents.doc_id(&doc.path)),
+            );
+        }
         if retired.len() == 1 {
             self.remove_postings_for_doc(*retired.iter().next().unwrap());
         } else if !retired.is_empty() {
@@ -568,9 +601,7 @@ where
         crate::corpus::ordered_map(
             changed.into_iter(),
             |doc| ProcessedDocument::analyze(doc, config, mode, None),
-            |processed| {
-                Self::insert_processed_document(&mut self.documents, &mut self.postings, processed)
-            },
+            |doc| self.insert_processed(doc),
         );
         retired
     }
@@ -599,7 +630,7 @@ where
             |(path, regions)| {
                 ProcessedDocument::fragments(path, regions, config, mode, selected.as_ref())
             },
-            |doc| Self::insert_processed_document(&mut self.documents, &mut self.postings, doc),
+            |doc| self.insert_processed(doc),
         );
     }
 
@@ -611,6 +642,10 @@ where
     }
 
     fn remove_postings_for_doc(&mut self, doc_id: DocId) {
+        if let Some(updates) = &mut self.updates {
+            updates.remove(&mut self.postings, doc_id);
+            return;
+        }
         self.postings.retain(|_, documents| {
             documents.remove(doc_id);
             !documents.is_empty()
@@ -668,6 +703,8 @@ mod tests {
 
     use super::InvertedIndex;
     use crate::{IndexSkipReason, idf};
+
+    mod live;
 
     type TestIndex = InvertedIndex<DocumentRegistry>;
 
