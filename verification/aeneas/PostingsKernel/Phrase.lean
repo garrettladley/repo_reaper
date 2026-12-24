@@ -41,6 +41,41 @@ theorem slots {α β : Type} (rows : List α) (metadata : α → Option β)
 
 end Retrieval.Phrase
 
+namespace Retrieval.PostingPair
+
+/-- When both lists have strictly increasing IDs, the first common
+    pair found by the kernel can be emitted once and both cursors
+    advanced without losing any other pair. -/
+theorem advance (a b : ℕ → ℕ) (na nb startA startB i j : ℕ)
+    (orderedA : ∀ x y, x < y → y < na → a x < a y)
+    (orderedB : ∀ x y, x < y → y < nb → b x < b y)
+    (withinA : startA ≤ i ∧ i < na) (withinB : startB ≤ j ∧ j < nb)
+    (same : a i = b j)
+    (first : ∀ p q, startA ≤ p → p < na → startB ≤ q → q < nb →
+      a p = b q → i ≤ p ∧ j ≤ q) (p q : ℕ) :
+    (startA ≤ p ∧ p < na ∧ startB ≤ q ∧ q < nb ∧ a p = b q) ↔
+      (p = i ∧ q = j) ∨ (i + 1 ≤ p ∧ p < na ∧ j + 1 ≤ q ∧ q < nb ∧ a p = b q) := by
+  constructor
+  · rintro ⟨pa, ap, qb, bq, hit⟩
+    obtain ⟨ip, jq⟩ := first p q pa ap qb bq hit
+    rcases ip.eq_or_lt with eq | lt
+    · left
+      refine ⟨eq.symm, ?_⟩
+      by_contra h
+      have := orderedB j q (by omega) bq
+      rw [← same, eq, hit] at this
+      exact (lt_irrefl _ this)
+    · right
+      have := orderedA i p lt ap
+      rw [same, hit] at this
+      have ne : j ≠ q := ne_of_apply_ne b this.ne
+      exact ⟨by omega, ap, by omega, bq, hit⟩
+  · rintro (⟨rfl, rfl⟩ | ⟨ip, ap, jq, bq, hit⟩)
+    · exact ⟨withinA.1, withinA.2, withinB.1, withinB.2, same⟩
+    · exact ⟨by omega, ap, by omega, bq, hit⟩
+
+end Retrieval.PostingPair
+
 namespace Retrieval.Literal
 
 /-- The complete-query credit is the saturation bound for one content
@@ -61,6 +96,15 @@ theorem capped (mass : ℚ) (n : ℕ) :
     phrase mass (n + 2) = 4 + budget mass := by
   have h : (4 : ℚ) ≤ 2 * ((n : ℚ) + 2) := by linarith [Nat.cast_nonneg (α := ℚ) n]
   norm_num [phrase, min_eq_right h]
+
+/-- Only the code ranking bonus may stop after two occurrences. -/
+theorem stop_early (mass : ℚ) (hits : ℕ) :
+    phrase mass (min hits 2) = phrase mass hits := by
+  match hits with
+  | 0 | 1 => rfl
+  | n + 2 =>
+    rw [min_eq_right (by omega : 2 ≤ n + 2)]
+    exact (capped mass 0).2.2.trans (capped mass n).2.2.symm
 
 /-- In the term breakdown only content receives whole-name credit.
     Multiplying the name by a file's role still accounts for it once. -/

@@ -59,7 +59,7 @@ pub use vocabulary::TermMask;
 mod vbyte;
 pub use vbyte::{Word, posting_range, read_vbyte, short_posting, vbyte_head};
 mod window;
-pub use ordered::{lower_bound, remove, upsert};
+pub use ordered::{lower_bound, next_common, remove, upsert};
 pub use segment::{component_end, join_shortens, may_split, unicode_flags};
 pub use window::{Cursor, PositionSlice, minimum_span};
 

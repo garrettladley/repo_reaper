@@ -60,7 +60,7 @@ impl Plan<'_> {
 
     pub(crate) fn phrase_bonus(&self, positional: f64) -> f64 {
         if positional > 0.0 {
-            positional.min(4.0) + self.whole_phrase
+            positional.min(super::PHRASE_BOOST * super::PHRASE_LIMIT as f64) + self.whole_phrase
         } else {
             0.0
         }

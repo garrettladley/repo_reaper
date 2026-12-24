@@ -47,6 +47,47 @@ pub fn lower_bound<T>(rows: &[(u32, T)], key: u32) -> usize {
     left
 }
 
+/// First pair of equal keys at or after the two offsets. If either index
+/// reaches the end there are no further pairs. Lists must be ordered.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(pair =>
+    requires
+        sorted(a), sorted(b),
+        start_a <= a.len(), start_b <= b.len(),
+    ensures
+        start_a <= pair.0 <= a.len(), start_b <= pair.1 <= b.len(),
+        pair.0 < a.len() && pair.1 < b.len() ==>
+            a[pair.0 as int].0 == b[pair.1 as int].0,
+        forall|p: int, q: int| start_a <= p < a.len() && start_b <= q < b.len() &&
+            #[trigger] a[p].0 == #[trigger] b[q].0 ==> pair.0 <= p && pair.1 <= q,
+))]
+pub fn next_common<T>(
+    a: &[(u32, T)],
+    b: &[(u32, T)],
+    start_a: usize,
+    start_b: usize,
+) -> (usize, usize) {
+    let (mut i, mut j) = (start_a, start_b);
+    #[cfg_attr(verus_only, verus_spec(
+        invariant
+            sorted(a), sorted(b),
+            start_a <= i <= a.len(), start_b <= j <= b.len(),
+            forall|p: int, q: int| start_a <= p < a.len() && start_b <= q < b.len() &&
+                #[trigger] a[p].0 == #[trigger] b[q].0 ==> i <= p && j <= q,
+        decreases a.len() - i, b.len() - j,
+    ))]
+    while i < a.len() && j < b.len() {
+        if a[i].0 < b[j].0 {
+            i += 1;
+        } else if b[j].0 < a[i].0 {
+            j += 1;
+        } else {
+            return (i, j);
+        }
+    }
+    (i, j)
+}
+
 /// Replace an existing key or insert a new one. Return its index.
 #[inline]
 #[cfg_attr(verus_only, verus_spec(at =>

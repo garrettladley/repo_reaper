@@ -58,11 +58,10 @@ pub(crate) fn prepare<'a, I: RankedIndexReader>(
 }
 
 impl<P: PostingList> Prepared<P> {
-    // All matches for a single phrase must occur in its smallest list.
-    // Keep the lists in phrase order for the actual adjacency check.
-    pub(crate) fn phrase_pivot(&self) -> Option<&P> {
+    /// The lists remain in phrase order, including repeated terms.
+    pub(crate) fn single_phrase(&self) -> Option<&[P]> {
         match self.phrases.as_slice() {
-            [lists] if self.terms.is_empty() => lists.iter().min_by_key(|list| list.len()),
+            [lists] if self.terms.is_empty() => Some(lists),
             _ => None,
         }
     }
@@ -128,18 +127,33 @@ impl<'a> Scratch<'a> {
             return 0;
         }
         if self.content() {
-            count_aligned(&mut self.cursors)
+            count_aligned::<{ usize::MAX }>(&mut self.cursors)
         } else {
             0
         }
     }
 }
 
-fn count_aligned(cursors: &mut [Cursor<'_>]) -> usize {
+#[inline]
+pub(crate) fn count_pair<const LIMIT: usize>(left: &TermDocument, right: &TermDocument) -> usize {
+    let Some(a) = left.field_positions(DocumentField::Content) else {
+        return 0;
+    };
+    let Some(b) = right.field_positions(DocumentField::Content) else {
+        return 0;
+    };
+    count_aligned::<LIMIT>(&mut [Cursor::from_slice(a), Cursor::from_slice(b)])
+}
+
+#[inline]
+fn count_aligned<const LIMIT: usize>(cursors: &mut [Cursor<'_>]) -> usize {
     let Some((first, others)) = cursors.split_first_mut() else {
         return 0;
     };
     let mut matches = 0;
+    if LIMIT == 0 {
+        return 0;
+    }
     loop {
         let mut expected = first.position();
         let mut aligned = true;
@@ -157,7 +171,7 @@ fn count_aligned(cursors: &mut [Cursor<'_>]) -> usize {
             }
         }
         matches += usize::from(aligned);
-        if !first.advance() {
+        if matches == LIMIT || !first.advance() {
             return matches;
         }
     }
@@ -207,7 +221,9 @@ mod tests {
             let expected = rows.first().map_or(0, |first| first.iter().filter(|&&start| {
                 rows.iter().enumerate().all(|(offset, row)| start.checked_add(offset as u32).is_some_and(|p|row.contains(&p)))
             }).count());
-            count_aligned(&mut cursors) == expected
+            let mut capped = cursors.clone();
+            count_aligned::<{usize::MAX}>(&mut cursors) == expected
+                && count_aligned::<2>(&mut capped) == expected.min(2)
         }
     }
 }

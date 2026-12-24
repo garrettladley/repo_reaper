@@ -16,6 +16,35 @@ pub trait PostingList {
     }
     fn get(&self, doc_id: DocId) -> Option<&TermDocument>;
     fn iter(&self) -> Self::Iter<'_>;
+
+    /// Visit each shared document once, preserving the argument order.
+    fn for_each_common(
+        &self,
+        other: &Self,
+        visit: impl FnMut(DocId, &TermDocument, &TermDocument),
+    ) {
+        common_by_lookup(self, other, visit);
+    }
+}
+
+fn common_by_lookup<P: PostingList + ?Sized>(
+    a: &P,
+    b: &P,
+    mut visit: impl FnMut(DocId, &TermDocument, &TermDocument),
+) {
+    if a.len() <= b.len() {
+        for (id, x) in a.iter() {
+            if let Some(y) = b.get(id) {
+                visit(id, x, y);
+            }
+        }
+    } else {
+        for (id, y) in b.iter() {
+            if let Some(x) = a.get(id) {
+                visit(id, x, y);
+            }
+        }
+    }
 }
 
 pub struct BTreePostingIter<'a>(std::collections::btree_map::Iter<'a, DocId, TermDocument>);
@@ -163,6 +192,27 @@ impl PostingList for OwnedPostingList {
     fn iter(&self) -> Self::Iter<'_> {
         self.into_iter()
     }
+
+    fn for_each_common(
+        &self,
+        other: &Self,
+        mut visit: impl FnMut(DocId, &TermDocument, &TermDocument),
+    ) {
+        let (a, b) = (&self.postings, &other.postings);
+        // A rare term should not force a scan of a much longer list.
+        if a.len().min(b.len()).saturating_mul(8) < a.len().max(b.len()) {
+            return common_by_lookup(self, other, visit);
+        }
+        let mut offsets = (0, 0);
+        loop {
+            let (i, j) = repo_reaper_search_kernel::next_common(a, b, offsets.0, offsets.1);
+            let (Some(x), Some(y)) = (a.get(i), b.get(j)) else {
+                break;
+            };
+            visit(DocId::from_u32(x.0), &x.1, &y.1);
+            offsets = (i + 1, j + 1);
+        }
+    }
 }
 
 impl<P: PostingList> PostingList for &P {
@@ -181,6 +231,14 @@ impl<P: PostingList> PostingList for &P {
 
     fn iter(&self) -> Self::Iter<'_> {
         P::iter(self)
+    }
+
+    fn for_each_common(
+        &self,
+        other: &Self,
+        visit: impl FnMut(DocId, &TermDocument, &TermDocument),
+    ) {
+        P::for_each_common(self, other, visit);
     }
 }
 
@@ -280,6 +338,49 @@ mod tests {
     use repo_reaper_types::{DocId, Term};
 
     use crate::{InvertedIndex, OwnedPostingList, PostingList, RankedIndexReader, TermDocument};
+
+    fn shared<P: PostingList>(a: &P, b: &P) -> Vec<(DocId, usize, usize)> {
+        let mut rows = Vec::new();
+        a.for_each_common(b, |id, x, y| rows.push((id, x.term_freq(), y.term_freq())));
+        rows
+    }
+
+    fn sample(ids: &[u8], n: usize) -> std::collections::BTreeMap<DocId, TermDocument> {
+        ids.iter()
+            .map(|&id| {
+                let key = if id == 255 {
+                    u32::MAX
+                } else {
+                    u32::from(id % 64)
+                };
+                (DocId::from_u32(key), TermDocument::unfielded(4, n))
+            })
+            .collect()
+    }
+
+    quickcheck::quickcheck! {
+        fn common_documents_preserve_both_postings(left: Vec<u8>, right: Vec<u8>) -> bool {
+            let a = sample(&left, 1);
+            let b = sample(&right, 2);
+            let expected: Vec<_> = a.keys().filter(|k| b.contains_key(k)).map(|&k| (k, 1, 2)).collect();
+            let tree = shared(&a, &b);
+            let a: OwnedPostingList = a.into_iter().collect();
+            let b: OwnedPostingList = b.into_iter().collect();
+            tree == expected && shared(&a, &b) == expected && shared(&&a, &&b) == expected
+        }
+    }
+
+    #[test]
+    fn common_documents_cover_skew_and_extreme_ids() {
+        let dense: OwnedPostingList = sample(&(0..=255).collect::<Vec<_>>(), 1)
+            .into_iter()
+            .collect();
+        let few: OwnedPostingList = sample(&[0, 255], 2).into_iter().collect();
+        let keys = [DocId::from_u32(0), DocId::from_u32(u32::MAX)];
+        assert_eq!(shared(&dense, &few), keys.map(|id| (id, 1, 2)));
+        assert_eq!(shared(&few, &dense), keys.map(|id| (id, 2, 1)));
+        assert_eq!(shared(&few, &few), keys.map(|id| (id, 2, 2)));
+    }
 
     #[test]
     fn in_memory_index_implements_ranked_reader_postings() {

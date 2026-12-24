@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use libfuzzer_sys::fuzz_target;
-use repo_reaper_search_kernel::{lower_bound, remove, upsert};
+use repo_reaper_search_kernel::{lower_bound, next_common, remove, upsert};
 
 fuzz_target!(|bytes: &[u8]| {
     let mut map = BTreeMap::new();
@@ -22,5 +22,26 @@ fuzz_target!(|bytes: &[u8]| {
         let next = rows.get(lower_bound(&rows, key)).copied();
         assert_eq!(next, map.range(key..).next().map(|(&k, &v)| (k, v)));
     }
-    assert!(rows.into_iter().eq(map));
+    assert!(rows.iter().copied().eq(map.iter().map(|(&k, &v)| (k, v))));
+
+    let other: BTreeMap<_, _> = bytes
+        .chunks_exact(2)
+        .take(1024)
+        .map(|pair| (u32::from(pair[1]) * 0x0101_0101, pair[0]))
+        .collect();
+    let right: Vec<_> = other.iter().map(|(&k, &v)| (k, v)).collect();
+    let mut expected = map.keys().filter(|k| other.contains_key(k));
+    let (mut i, mut j) = (0, 0);
+    loop {
+        (i, j) = next_common(&rows, &right, i, j);
+        assert!(i <= rows.len() && j <= right.len());
+        let (Some(a), Some(b)) = (rows.get(i), right.get(j)) else {
+            assert!(expected.next().is_none());
+            break;
+        };
+        assert_eq!(a.0, b.0);
+        assert_eq!(expected.next(), Some(&a.0));
+        i += 1;
+        j += 1;
+    }
 });

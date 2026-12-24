@@ -106,6 +106,8 @@ mutant first-branch-is-required required_literal \
 
 kernel=$here/../../crates/search-kernel/src
 mutant equal-key-skipped lower_bound 'rows[mid].0 < key' 'rows[mid].0 <= key' ordered
+mutant skip-common-key next_common 'a[i].0 < b[j].0' 'a[i].0 <= b[j].0' ordered
+mutant cross-smaller-key next_common 'b[j].0 < a[i].0' 'b[j].0 > a[i].0' ordered
 mutant update-wrong-key upsert 'rows[at] = (key, value)' 'rows[at] = (0, value)' ordered
 mutant remove-first-key remove 'rows.remove(at)' 'rows.remove(0)' ordered
 mutant leave-out-third-component join_shortens 'word.len() != a.len() + b.len() + c.len()' 'word.len() != a.len() + b.len()' segment

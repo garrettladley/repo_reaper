@@ -403,6 +403,8 @@ impl FieldWeights {
 }
 
 const SATURATION: f64 = 2.6;
+const PHRASE_BOOST: f64 = 2.0;
+const PHRASE_LIMIT: usize = 2;
 
 fn saturation(tf: usize, norm: f64) -> f64 {
     let frequency = tf as f64;
@@ -503,11 +505,25 @@ pub(crate) fn candidates<'a>(
         if rows.is_empty() || prepared.is_empty() {
             return rows;
         }
+        // Saved slots are valid only if every scored row had metadata.
+        let phrase = prepared.single_phrase().filter(|_| rows.len() == count);
+        if let Some([a, b]) = phrase
+            && a.len().min(b.len()) <= count
+        {
+            a.for_each_common(b, |id, left, right| {
+                let hits = crate::proximity::count_pair::<PHRASE_LIMIT>(left, right);
+                if hits > 0
+                    && let Some(slot) = slots.get(&id)
+                {
+                    rows[slot].score += plan.phrase_bonus(hits as f64 * config.phrase_boost);
+                }
+            });
+            return rows;
+        }
         let mut scratch = crate::proximity::Scratch::default();
         let mut bonus = |id| plan.phrase_bonus(prepared.bonus(id, &config, &mut scratch));
-        // Slots remain valid only if every scored row had metadata.
-        if rows.len() == count
-            && let Some(pivot) = prepared.phrase_pivot()
+        // A longer phrase must still occur in the shortest list.
+        if let Some(pivot) = phrase.and_then(|lists| lists.iter().min_by_key(|list| list.len()))
             && pivot.len() < count
         {
             for (id, _) in pivot.iter() {
@@ -523,13 +539,11 @@ pub(crate) fn candidates<'a>(
         return rows;
     }
     if let Some((a, b)) = plan.anchors(index) {
-        for (id, posting) in a.iter() {
-            if let Some(other) = b.get(id)
-                && let Some(extra) = nearby(posting, other)
-            {
+        a.for_each_common(&b, |id, posting, other| {
+            if let Some(extra) = nearby(posting, other) {
                 scores.multiply(id, 1.0 + extra);
             }
-        }
+        });
     }
     scores.into_iter().filter_map(candidate).collect()
 }
@@ -605,7 +619,7 @@ pub(crate) fn phrase_config(query: &AnalyzedQuery) -> Option<crate::ProximityCon
         && !query.code_hints().has_body())
     .then_some(crate::ProximityConfig {
         window: 0,
-        phrase_boost: 2.0,
+        phrase_boost: PHRASE_BOOST,
         proximity_boost: 0.0,
     })
 }
