@@ -1,6 +1,7 @@
 //! Field evidence for code navigation, including long issue descriptions.
 
 mod literal;
+mod phrase;
 
 use repo_reaper_documents::{DocumentMetadata, DocumentRole};
 use repo_reaper_index::{PostingList, RankedIndexReader, TermDocument, idf};
@@ -550,44 +551,29 @@ pub(crate) fn candidates<'a>(
     };
     if let Some(config) = phrase_config(query) {
         let (raw, slots) = scores.into_parts();
-        let count = raw.len();
-        let mut rows = raw.into_iter().filter_map(candidate).collect::<Vec<_>>();
         let prepared = crate::proximity::prepare(index, query, &config);
-        if rows.is_empty() || prepared.is_empty() {
-            return crate::selection::finish(rows, top_n);
-        }
-        // Saved slots are valid only if every scored row had metadata.
-        let phrase = prepared.single_phrase().filter(|_| rows.len() == count);
-        if let Some([a, b]) = phrase
-            && a.len().min(b.len()) <= count
-        {
-            a.for_each_common(b, |id, left, right| {
-                let hits = crate::proximity::count_pair::<PHRASE_LIMIT>(left, right);
-                if hits > 0
-                    && let Some(row) = slots.get_mut(id, &mut rows)
-                {
-                    row.score += plan.phrase_bonus(hits as f64 * config.phrase_boost);
+        let hits = phrase::collect(&raw, &slots, &prepared);
+        let factor = context_bound(plan.names);
+        let bonuses: [_; PHRASE_LIMIT + 1] =
+            std::array::from_fn(|n| plan.phrase_bonus(n as f64 * config.phrase_boost));
+        return crate::selection::finish_by(
+            raw.into_iter()
+                .zip(hits)
+                .map(|(row, n)| (row, bonuses[usize::from(n)])),
+            top_n,
+            |&((_, s), bonus)| {
+                if s < 0.0 {
+                    f64::INFINITY
+                } else {
+                    s * factor + bonus
                 }
-            });
-            return crate::selection::finish(rows, top_n);
-        }
-        let mut scratch = crate::proximity::Scratch::default();
-        let mut bonus = |id| plan.phrase_bonus(prepared.bonus(id, &config, &mut scratch));
-        // A longer phrase must still occur in the shortest list.
-        if let Some(pivot) = phrase.and_then(|lists| lists.iter().min_by_key(|list| list.len()))
-            && pivot.len() < count
-        {
-            for (id, _) in pivot.iter() {
-                if let Some(row) = slots.get_mut(id, &mut rows) {
-                    row.score += bonus(id);
-                }
-            }
-        } else {
-            for row in &mut rows {
-                row.score += bonus(row.metadata.id);
-            }
-        }
-        return crate::selection::finish(rows, top_n);
+            },
+            |(row, bonus)| {
+                let mut result = candidate(row)?;
+                result.score += bonus;
+                Some(result)
+            },
+        );
     }
     if let Some((a, b)) = plan.anchors(index) {
         a.for_each_common(&b, |id, posting, other| {

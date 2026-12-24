@@ -70,6 +70,23 @@ impl<P: PostingList> Prepared<P> {
         self.terms.is_empty() && self.phrases.is_empty()
     }
 
+    /// Code ranking caps the total credit across all phrases. Stop at that
+    /// many occurrences even if one phrase repeats throughout a file.
+    pub(crate) fn phrase_hits<'a, const LIMIT: usize>(
+        &'a self,
+        id: DocId,
+        scratch: &mut Scratch<'a>,
+    ) -> usize {
+        let mut hits = 0_usize;
+        for lists in &self.phrases {
+            hits = hits.saturating_add(scratch.phrase_count::<LIMIT>(lists, id));
+            if hits >= LIMIT {
+                return LIMIT;
+            }
+        }
+        hits
+    }
+
     pub fn bonus<'a>(
         &'a self,
         doc_id: DocId,
@@ -79,7 +96,9 @@ impl<P: PostingList> Prepared<P> {
         let phrases = self
             .phrases
             .iter()
-            .map(|lists| scratch.phrase_count(lists, doc_id) as f64 * config.phrase_boost)
+            .map(|lists| {
+                scratch.phrase_count::<{ usize::MAX }>(lists, doc_id) as f64 * config.phrase_boost
+            })
             .sum::<f64>();
         if self.terms.is_empty() || !scratch.find(&self.terms, doc_id) {
             return phrases;
@@ -122,12 +141,16 @@ impl<'a> Scratch<'a> {
         true
     }
 
-    fn phrase_count(&mut self, lists: &'a [impl PostingList], doc_id: DocId) -> usize {
+    fn phrase_count<const LIMIT: usize>(
+        &mut self,
+        lists: &'a [impl PostingList],
+        doc_id: DocId,
+    ) -> usize {
         if lists.len() < 2 || !self.find(lists, doc_id) {
             return 0;
         }
         if self.content() {
-            count_aligned::<{ usize::MAX }>(&mut self.cursors)
+            count_aligned::<LIMIT>(&mut self.cursors)
         } else {
             0
         }
@@ -199,7 +222,7 @@ pub fn phrase_match_count(
     else {
         return 0;
     };
-    Scratch::default().phrase_count(&lists, doc_id)
+    Scratch::default().phrase_count::<{ usize::MAX }>(&lists, doc_id)
 }
 
 #[cfg(test)]

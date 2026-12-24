@@ -111,6 +111,44 @@ theorem raw_bound {raw context cap prior : ℚ}
     raw * context + prior ≤ raw * cap + 11/10 :=
   add_le_add (mul_le_mul_of_nonneg_left h nonnegative) p
 
+/-- Phrase credit is applied after the context multiplier. Both the
+    candidate and its upper bound use the same per-row credit. -/
+theorem phrase_bound {raw context cap bonus prior : ℚ}
+    (nonnegative : 0 ≤ raw) (h : context ≤ cap) (p : prior ≤ 11/10) :
+    raw * context + bonus + prior ≤ raw * cap + bonus + 11/10 :=
+  add_le_add (add_le_add_left (mul_le_mul_of_nonneg_left h nonnegative) _) p
+
+/-- Stop within a phrase or between phrases at the same limit. -/
+def collectHits (cap : ℕ) : List ℕ → ℕ → ℕ
+  | [], seen => min cap seen
+  | n :: ns, seen =>
+    let next := seen + min cap n
+    if cap ≤ next then cap else collectHits cap ns next
+
+theorem capped_hits (cap : ℕ) (hits : List ℕ) (seen : ℕ) :
+    collectHits cap hits seen = min cap (seen + hits.sum) := by
+  induction hits generalizing seen with
+  | nil => simp [collectHits]
+  | cons n ns ih =>
+    rw [collectHits, List.sum_cons]
+    split
+    · omega
+    · rw [ih]
+      omega
+
+/-- Collecting hits for unfiltered rows and then resolving metadata
+    agrees with looking up each retained row's own phrase credit.
+    Rows that fail to resolve do not shift a later hit. -/
+theorem aligned_credit {Raw Bonus Row : Type} (rows : List Raw)
+    (credit : Raw → Bonus) (resolve : Raw → Option Row) (applyCredit : Row → Bonus → Row) :
+    (rows.zip (rows.map credit)).filterMap
+      (fun p => (resolve p.1).map (fun r => applyCredit r p.2)) =
+    rows.filterMap (fun x => (resolve x).map (fun r => applyCredit r (credit x))) := by
+  induction rows with
+  | nil => rfl
+  | cons x xs ih =>
+    cases h : resolve x <;> simpa [List.zip, h] using ih
+
 /-- For one posting list with distinct document IDs, the accumulator
     takes only the append branch. Mapping each score directly keeps the
     same order, even when some rows are later dropped by the reader. -/
