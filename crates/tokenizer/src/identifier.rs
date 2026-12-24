@@ -11,13 +11,9 @@ pub fn tokenize_identifier(identifier: &str) -> Option<IdentifierTokens> {
         return None;
     }
 
-    let parts = identifier
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-        .flat_map(split_identifier_segment)
-        .filter(|part| !part.is_empty())
-        .map(str::to_lowercase)
+    let parts = lexemes(identifier)
+        .flat_map(|word| component_ranges(word).map(move |range| word[range].to_ascii_lowercase()))
         .collect::<Vec<_>>();
-
     if parts.is_empty() {
         return None;
     }
@@ -46,58 +42,47 @@ pub fn identifier_token_stream(identifier: &str) -> Vec<String> {
     stream
 }
 
-fn split_identifier_segment(segment: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut start = 0;
-    let chars = segment.char_indices().collect::<Vec<_>>();
-
-    for idx in 1..chars.len() {
-        let previous = chars[idx - 1].1;
-        let current = chars[idx].1;
-        let next = chars.get(idx + 1).map(|(_, c)| *c);
-
-        if previous == '_' || previous == '-' {
-            start = chars[idx].0;
-            continue;
-        }
-
-        if current == '_' || current == '-' {
-            if start < chars[idx].0 {
-                parts.push(&segment[start..chars[idx].0]);
-            }
-            start = chars[idx].0 + current.len_utf8();
-            continue;
-        }
-
-        if is_identifier_boundary(previous, current, next) {
-            parts.push(&segment[start..chars[idx].0]);
-            start = chars[idx].0;
-        }
-    }
-
-    if start < segment.len() {
-        parts.push(&segment[start..]);
-    }
-
-    parts
+pub fn lexemes(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .filter(|word| !word.is_empty())
 }
 
-fn is_identifier_boundary(previous: char, current: char, next: Option<char>) -> bool {
-    if previous.is_ascii_lowercase() && current.is_ascii_uppercase() {
-        return true;
-    }
+/// All offsets are byte offsets within a single ASCII lexeme.
+pub(crate) fn component_ranges(word: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let bytes = word.as_bytes();
+    let mut start = 0;
+    std::iter::from_fn(move || {
+        while start < bytes.len() && matches!(bytes[start], b'_' | b'-') {
+            start += 1;
+            // A lone separator or a repeated trailing one is a token in the
+            // original analyzer. Preserve its position for persisted phrases.
+            if start == bytes.len() && (start == 1 || matches!(bytes[start - 2], b'_' | b'-')) {
+                return Some(start - 1..start);
+            }
+        }
+        if start == bytes.len() {
+            return None;
+        }
+        let end = repo_reaper_search_kernel::component_end(bytes, start);
+        let range = start..end;
+        start = end;
+        Some(range)
+    })
+}
 
-    if previous.is_ascii_alphabetic() && current.is_ascii_digit() {
-        return true;
+pub fn has_identifier_shape(word: &str) -> bool {
+    let mut lower = false;
+    let mut upper = false;
+    let mut digit = false;
+    for b in word.bytes() {
+        if matches!(b, b'_' | b'-') {
+            return true;
+        }
+        lower |= b.is_ascii_lowercase();
+        upper |= b.is_ascii_uppercase();
+        digit |= b.is_ascii_digit();
     }
-
-    if previous.is_ascii_digit() && current.is_ascii_alphabetic() {
-        return true;
-    }
-
-    previous.is_ascii_uppercase()
-        && current.is_ascii_uppercase()
-        && next.is_some_and(|next| next.is_ascii_lowercase())
+    (lower && upper) || (digit && (lower || upper))
 }
 
 fn push_unique(tokens: &mut Vec<String>, token: String) {

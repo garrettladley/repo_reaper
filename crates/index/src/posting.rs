@@ -65,7 +65,7 @@ pub(crate) struct TermBuilder {
 
 impl TermBuilder {
     /// Fields arrive consecutively and positions increase within a field.
-    pub fn record(&mut self, field: DocumentField, length: usize, position: usize) {
+    pub fn record(&mut self, field: DocumentField, position: usize) {
         let position = u32::try_from(position).expect("field exceeds the positional index range");
         self.frequency += 1;
         if let Some(previous) = self.fields.last_mut()
@@ -79,12 +79,19 @@ impl TermBuilder {
         }
         self.fields.push(FieldPosting {
             field,
-            length,
+            length: 0,
             positions: PositionList::single(position),
         });
     }
 
-    pub fn finish(self, length: usize) -> TermDocument {
+    pub fn finish(
+        mut self,
+        length: usize,
+        lengths: &[usize; DocumentField::ALL.len()],
+    ) -> TermDocument {
+        for entry in &mut self.fields {
+            entry.length = lengths[entry.field as usize];
+        }
         TermDocument {
             length,
             term_freq: self.frequency,
@@ -107,12 +114,12 @@ mod tests {
             for (i, field) in DocumentField::ALL.into_iter().enumerate() {
                 if mask & (1 << i) != 0 {
                     for position in [0, i + 1, i + 3] {
-                        builder.record(field, i + 4, position);
+                        builder.record(field, position);
                     }
                     length += i + 4;
                 }
             }
-            let posting = builder.finish(length);
+            let posting = builder.finish(length, &std::array::from_fn(|i| i + 4));
             assert_eq!(posting.length, length);
             assert_eq!(posting.term_freq, (mask as u32).count_ones() as usize * 3);
             for (i, field) in DocumentField::ALL.into_iter().enumerate() {

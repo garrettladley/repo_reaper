@@ -1158,7 +1158,9 @@ dependencies = [
 name = "repo-reaper-tokenizer"
 version = "0.1.0"
 dependencies = [
+ "quickcheck",
  "rayon",
+ "repo-reaper-search-kernel",
  "repo-reaper-types",
  "rust-stemmers",
  "stop-words",

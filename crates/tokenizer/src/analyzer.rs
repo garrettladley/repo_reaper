@@ -1,20 +1,16 @@
-use std::path::Path;
+use std::{ops::Range, path::Path};
 
 use repo_reaper_types::{AnalyzerField, FileType};
 
-use crate::{Config, content_tokens, tokenize_identifier};
+use crate::{
+    Config,
+    identifier::{component_ranges, has_identifier_shape, lexemes},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AnalyzerProfile {
     file_type: FileType,
-    exact_fields: FieldAnalyzer,
     content: FieldAnalyzer,
-    identifier: FieldAnalyzer,
-    symbol: FieldAnalyzer,
-    import: FieldAnalyzer,
-    comment: FieldAnalyzer,
-    string_literal: FieldAnalyzer,
-    frontmatter: FieldAnalyzer,
 }
 
 impl AnalyzerProfile {
@@ -23,33 +19,18 @@ impl AnalyzerProfile {
     }
 
     pub fn for_file_type(file_type: FileType) -> Self {
-        let exact_fields = FieldAnalyzer::exact_identifier();
-        let identifier = FieldAnalyzer::identifier();
-        let symbol = FieldAnalyzer::identifier();
-        let import = FieldAnalyzer::identifier();
         let content = if is_code(file_type) {
-            FieldAnalyzer::code_content()
+            FieldAnalyzer::Code
         } else {
-            FieldAnalyzer::prose()
+            FieldAnalyzer::Prose
         };
-        let comment = if file_type == FileType::Markdown {
-            FieldAnalyzer::prose()
-        } else {
-            FieldAnalyzer::comment()
-        };
-        let string_literal = FieldAnalyzer::string_literal();
-        let frontmatter = FieldAnalyzer::prose();
+        Self { file_type, content }
+    }
 
+    pub fn code_search() -> Self {
         Self {
-            file_type,
-            exact_fields,
-            content,
-            identifier,
-            symbol,
-            import,
-            comment,
-            string_literal,
-            frontmatter,
+            file_type: FileType::UnknownText,
+            content: FieldAnalyzer::Code,
         }
     }
 
@@ -59,16 +40,9 @@ impl AnalyzerProfile {
 
     pub fn analyzer_for(self, field: AnalyzerField) -> FieldAnalyzer {
         match field {
-            AnalyzerField::FileName | AnalyzerField::RelativePath | AnalyzerField::Extension => {
-                self.exact_fields
-            }
             AnalyzerField::Content => self.content,
-            AnalyzerField::Identifier => self.identifier,
-            AnalyzerField::Symbol => self.symbol,
-            AnalyzerField::Import => self.import,
-            AnalyzerField::Comment => self.comment,
-            AnalyzerField::StringLiteral => self.string_literal,
-            AnalyzerField::Frontmatter => self.frontmatter,
+            AnalyzerField::Comment | AnalyzerField::Frontmatter => FieldAnalyzer::Prose,
+            _ => FieldAnalyzer::Code,
         }
     }
 
@@ -78,114 +52,139 @@ impl AnalyzerProfile {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FieldAnalyzer {
-    split_identifiers: bool,
-    preserve_exact: bool,
-    remove_stop_words: bool,
-    stem: bool,
+pub enum FieldAnalyzer {
+    Code,
+    Prose,
 }
 
 impl FieldAnalyzer {
-    fn exact_identifier() -> Self {
-        Self {
-            split_identifiers: true,
-            preserve_exact: true,
-            remove_stop_words: false,
-            stem: false,
-        }
-    }
-
-    fn identifier() -> Self {
-        Self {
-            split_identifiers: true,
-            preserve_exact: true,
-            remove_stop_words: false,
-            stem: false,
-        }
-    }
-
-    fn code_content() -> Self {
-        Self {
-            split_identifiers: true,
-            preserve_exact: true,
-            remove_stop_words: false,
-            stem: false,
-        }
-    }
-
-    fn prose() -> Self {
-        Self {
-            split_identifiers: true,
-            preserve_exact: false,
-            remove_stop_words: true,
-            stem: true,
-        }
-    }
-
-    fn comment() -> Self {
-        Self {
-            split_identifiers: true,
-            preserve_exact: false,
-            remove_stop_words: true,
-            stem: true,
-        }
-    }
-
-    fn string_literal() -> Self {
-        Self {
-            split_identifiers: true,
-            preserve_exact: true,
-            remove_stop_words: false,
-            stem: false,
-        }
-    }
-
     pub fn analyze(self, text: &str, config: &Config) -> Vec<String> {
-        if self == Self::prose() {
-            return content_tokens(text, config);
-        }
-
-        text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-            .filter(|lexeme| !lexeme.is_empty())
-            .flat_map(|lexeme| self.analyze_lexeme(lexeme, config))
-            .collect()
+        let mut tokens = Vec::new();
+        self.for_each_token(text, config, |word| tokens.push(word.to_owned()));
+        tokens
     }
 
-    fn analyze_lexeme(self, lexeme: &str, config: &Config) -> Vec<String> {
-        let Some(identifier) = tokenize_identifier(lexeme) else {
-            return Vec::new();
-        };
+    pub fn for_each_token(self, text: &str, config: &Config, emit: impl FnMut(&str)) {
+        self.analyze_words(lexemes(text), config, emit);
+    }
 
-        let mut tokens = Vec::new();
+    pub fn for_each_fragment<'a>(
+        self,
+        fragments: impl Iterator<Item = &'a str>,
+        config: &Config,
+        emit: impl FnMut(&str),
+    ) {
+        self.analyze_words(fragments.flat_map(lexemes), config, emit);
+    }
 
-        if self.preserve_exact {
-            push_unique(&mut tokens, identifier.exact);
-            push_unique(&mut tokens, identifier.compound);
-        }
+    /// The identifier field is a filtered view of the source.
+    pub fn identifiers(text: &str, config: &Config, emit: impl FnMut(&str)) {
+        Self::Code.analyze_words(
+            lexemes(text).filter(|w| has_identifier_shape(w)),
+            config,
+            emit,
+        );
+    }
 
-        if self.split_identifiers {
-            for part in identifier.parts {
-                if self.remove_stop_words && config.stop_words.contains(&part) {
-                    continue;
+    fn analyze_words<'a>(
+        self,
+        words: impl Iterator<Item = &'a str>,
+        config: &Config,
+        mut emit: impl FnMut(&str),
+    ) {
+        let mut buffer = TokenBuffer::default();
+        for word in words {
+            let mut parts = component_ranges(word);
+            let Some(first) = parts.next() else { continue };
+            let normalized = if word.bytes().any(|b| b.is_ascii_uppercase()) {
+                buffer.lower.clear();
+                buffer.lower.push_str(word);
+                buffer.lower.make_ascii_lowercase();
+                buffer.lower.as_str()
+            } else {
+                word
+            };
+            if first == (0..word.len()) && !matches!(word, "_" | "-") {
+                match self {
+                    Self::Code => emit(normalized),
+                    Self::Prose if !config.stop_words.contains(normalized) => {
+                        emit(&config.stemmer.stem(normalized))
+                    }
+                    Self::Prose => {}
                 }
+                continue;
+            }
 
-                let token = if self.stem {
-                    config.stemmer.stem(&part).to_string()
-                } else {
-                    part
-                };
-                push_unique(&mut tokens, token);
+            buffer.ranges.clear();
+            buffer.ranges.push(first);
+            buffer.ranges.extend(parts);
+            buffer.joined.clear();
+            for range in &buffer.ranges {
+                buffer.joined.push_str(&normalized[range.clone()]);
+            }
+            emit(normalized);
+            if buffer.joined != normalized {
+                emit(&buffer.joined);
+            }
+            if buffer.ranges.len() > 32 {
+                // Generated symbols can have thousands of components. Avoid a
+                // quadratic scan while preserving first occurrence order.
+                let mut seen = std::collections::HashSet::new();
+                for range in &buffer.ranges {
+                    let part = &normalized[range.clone()];
+                    let value = match self {
+                        Self::Code => std::borrow::Cow::Borrowed(part),
+                        Self::Prose if config.stop_words.contains(part) => continue,
+                        Self::Prose => config.stemmer.stem(part),
+                    };
+                    if value != buffer.joined
+                        && value != normalized
+                        && !seen.contains(value.as_ref())
+                    {
+                        emit(&value);
+                        seen.insert(value);
+                    }
+                }
+                continue;
+            }
+            // Deduplicate within a lexeme. A later occurrence still contributes to tf.
+            let mut seen_stems = Vec::new();
+            for (i, range) in buffer.ranges.iter().enumerate() {
+                let part = &normalized[range.clone()];
+                match self {
+                    Self::Code => {
+                        if part != buffer.joined
+                            && !buffer.ranges[..i]
+                                .iter()
+                                .any(|r| &normalized[r.clone()] == part)
+                        {
+                            emit(part);
+                        }
+                    }
+                    Self::Prose => {
+                        if config.stop_words.contains(part) {
+                            continue;
+                        }
+                        let stem = config.stemmer.stem(part);
+                        if stem != buffer.joined
+                            && stem != normalized
+                            && !seen_stems.contains(&stem)
+                        {
+                            emit(&stem);
+                            seen_stems.push(stem);
+                        }
+                    }
+                }
             }
         }
-
-        tokens
     }
 }
 
-fn push_unique(tokens: &mut Vec<String>, token: String) {
-    if !tokens.iter().any(|existing| existing == &token) {
-        tokens.push(token);
-    }
+#[derive(Default)]
+struct TokenBuffer {
+    lower: String,
+    joined: String,
+    ranges: Vec<Range<usize>>,
 }
 
 fn is_code(file_type: FileType) -> bool {
@@ -210,6 +209,35 @@ mod tests {
 
     use super::AnalyzerProfile;
     use crate::Config;
+
+    quickcheck::quickcheck! {
+        fn streaming_matches_materialized_code_tokens(raw: Vec<u8>) -> bool {
+            let alphabet = b"abcXYZ09_- /.";
+            let text: String = raw.into_iter().map(|b| alphabet[b as usize % alphabet.len()] as char).collect();
+            let expected = crate::lexemes(&text)
+                .flat_map(crate::identifier_token_stream).collect::<Vec<_>>();
+            let config = Config { n_grams: 1, stemmer: Stemmer::create(Algorithm::English), stop_words: HashSet::new() };
+            super::FieldAnalyzer::Code.analyze(&text, &config) == expected
+        }
+    }
+
+    #[test]
+    fn many_parts_stay_ordered_and_duplicate_parts_are_per_lexeme() {
+        let config = test_config();
+        let word = "HydrateSockets_".repeat(300);
+        for analyzer in [super::FieldAnalyzer::Code, super::FieldAnalyzer::Prose] {
+            let once = analyzer.analyze(&word, &config);
+            assert_eq!(once.len(), 4);
+            assert_eq!(
+                analyzer.analyze(&format!("{word} {word}"), &config),
+                [once.clone(), once].concat()
+            );
+            assert_eq!(
+                analyzer.analyze("- -- ___ _", &config),
+                ["-", "--", "-", "___", "_", "_"]
+            );
+        }
+    }
 
     fn test_config() -> Config {
         Config {

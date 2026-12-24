@@ -1,63 +1,31 @@
 use std::collections::HashMap;
 
-use rayon::{iter::ParallelIterator, slice::ParallelSlice};
 use repo_reaper_types::Term;
 
-use crate::{Config, tokenize_identifier};
+use crate::{Config, FieldAnalyzer};
 
 pub fn n_gram_transform(content: &str, config: &Config) -> HashMap<Term, u32> {
-    content_tokens(content, config)
-        .par_windows(config.n_grams)
-        .map(|window| window.join(" "))
-        .map(Term)
-        .fold(HashMap::new, |mut acc: HashMap<Term, u32>, term| {
-            *acc.entry(term).or_insert(0) += 1;
-            acc
-        })
-        .reduce(HashMap::new, |mut a, b| {
-            for (term, count) in b {
-                *a.entry(term).or_insert(0) += count;
+    let mut counts: HashMap<Term, u32> = HashMap::new();
+    match config.n_grams {
+        0 => {}
+        1 => FieldAnalyzer::Prose.for_each_token(content, config, |word| {
+            if let Some(count) = counts.get_mut(word) {
+                *count += 1;
+            } else {
+                counts.insert(Term(word.to_owned()), 1);
             }
-            a
-        })
+        }),
+        n => {
+            for window in content_tokens(content, config).windows(n) {
+                *counts.entry(Term(window.join(" "))).or_default() += 1;
+            }
+        }
+    }
+    counts
 }
 
 pub fn content_tokens(content: &str, config: &Config) -> Vec<String> {
-    content
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-        .filter(|s| !s.is_empty())
-        .flat_map(|token| content_tokens_for_lexeme(token, config))
-        .collect()
-}
-
-fn content_tokens_for_lexeme(lexeme: &str, config: &Config) -> Vec<String> {
-    let Some(identifier) = tokenize_identifier(lexeme) else {
-        return Vec::new();
-    };
-
-    let has_identifier_shape = identifier.parts.len() > 1 || lexeme.contains(['_', '-']);
-    let mut tokens = Vec::new();
-
-    if has_identifier_shape {
-        push_unique(&mut tokens, identifier.exact);
-        push_unique(&mut tokens, identifier.compound);
-    }
-
-    for part in identifier.parts {
-        if config.stop_words.contains(&part) {
-            continue;
-        }
-
-        push_unique(&mut tokens, config.stemmer.stem(&part).to_string());
-    }
-
-    tokens
-}
-
-fn push_unique(tokens: &mut Vec<String>, token: String) {
-    if !tokens.iter().any(|existing| existing == &token) {
-        tokens.push(token);
-    }
+    FieldAnalyzer::Prose.analyze(content, config)
 }
 
 #[cfg(test)]
@@ -107,6 +75,11 @@ mod tests {
     fn unigrams_strips_special_characters() {
         let result = n_gram_transform("Rust 2023! @#%^&*", &test_config(1));
         assert_eq!(result, term_map(&[("rust", 1), ("2023", 1)]));
+    }
+
+    #[test]
+    fn zero_width_returns_no_terms() {
+        assert!(n_gram_transform("quick fox", &test_config(0)).is_empty());
     }
 
     #[test]

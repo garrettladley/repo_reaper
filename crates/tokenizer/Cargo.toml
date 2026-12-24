@@ -8,9 +8,11 @@ license = "MIT"
 workspace = true
 
 [dependencies]
+repo-reaper-search-kernel.workspace = true
 repo-reaper-types.workspace = true
-rayon.workspace = true
 rust-stemmers.workspace = true
 
 [dev-dependencies]
+rayon.workspace = true
+quickcheck = { version = "^1.1", default-features = false }
 stop-words.workspace = true

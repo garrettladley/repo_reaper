@@ -103,6 +103,8 @@ kernel=$here/../../crates/search-kernel/src
 mutant equal-key-skipped lower_bound 'rows[mid].0 < key' 'rows[mid].0 <= key' ordered
 mutant update-wrong-key upsert 'rows[at] = (key, value)' 'rows[at] = (0, value)' ordered
 mutant remove-first-key remove 'rows.remove(at)' 'rows.remove(0)' ordered
+mutant skip-second-byte component_end 'let mut i = start + 1;' 'let mut i = start + 2;' segment
+mutant lowercase-acronym-split component_end 'a_upper && b_upper' 'a_lower && b_upper' segment
 mutant zero-gap-rejected push 'position < self.last' 'position <= self.last'
 mutant wrong-position-gap push 'position - self.last' 'position - self.first'
 mutant decoder-drops-final-gap positions 'while i < self.gaps.len()' 'while i + 1 < self.gaps.len()'

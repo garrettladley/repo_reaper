@@ -72,7 +72,7 @@ impl AnalyzedQuery {
         expansion: QueryExpansionConfig,
     ) -> Self {
         let intent = classify_query_intent(query);
-        let profile = AnalyzerProfile::for_file_type(FileType::Rust);
+        let profile = AnalyzerProfile::code_search();
         let frequencies = profile
             .analyze(AnalyzerField::Content, query, config)
             .into_iter()

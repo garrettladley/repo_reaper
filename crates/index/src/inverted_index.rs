@@ -1,19 +1,19 @@
 use std::{collections::HashMap, path::Path, sync::OnceLock};
 
 use repo_reaper_documents::{
-    DocumentCatalog, DocumentMetadata, DocumentMetadataUpdate, DocumentRegistry, FieldSpan,
+    DocumentCatalog, DocumentMetadata, DocumentMetadataUpdate, DocumentRegistry,
     StaticQualitySignals,
 };
 pub use repo_reaper_search_kernel::PositionList;
-use repo_reaper_tokenizer::{AnalyzerProfile, Config};
-use repo_reaper_types::{DocId, DocumentFeature, DocumentFeatures, DocumentField, FileType, Term};
+use repo_reaper_tokenizer::Config;
+use repo_reaper_types::{DocId, DocumentField, FileType, Term};
 
 pub use crate::posting::TermDocument;
 use crate::{
     OwnedPostingList,
     corpus::{FileSystemIndexCorpus, IndexCorpus, IndexCorpusDocument, SkippedDocument},
+    fields::Fields,
     idf,
-    posting::TermBuilder,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -242,38 +242,23 @@ where
         config: &Config,
     ) -> ProcessedDocument {
         let file_type = FileType::detect(&document.path);
-        let profile = AnalyzerProfile::for_file_type(file_type);
-        let raw_fields = raw_document_fields(&document.path, &document.content);
-        let mut field_lengths = HashMap::new();
-        let mut terms = HashMap::<Term, TermBuilder>::new();
-        let mut token_length = 0;
-        for field in DocumentField::ALL {
-            let Some(value) = raw_fields.values.get(&field) else {
-                continue;
-            };
-            let tokens = profile.analyze(field.analyzer_field(), value, config);
-            let length = tokens.len();
-            if length == 0 {
-                continue;
-            }
-            token_length += length;
-            field_lengths.insert(field, length);
-            for (position, token) in tokens.into_iter().enumerate() {
-                terms
-                    .entry(Term(token))
-                    .or_default()
-                    .record(field, length, position);
-            }
-        }
+        let fields = Fields::analyze(&document.path, &document.content, file_type, config);
+        let token_length = fields.lengths.iter().sum();
+        let field_lengths = DocumentField::ALL
+            .into_iter()
+            .map(|field| (field, fields.lengths[field as usize]))
+            .filter(|&(_, length)| length > 0)
+            .collect();
         ProcessedDocument {
-            terms: terms
+            terms: fields
+                .terms
                 .into_iter()
-                .map(|(term, builder)| (term, builder.finish(token_length)))
+                .map(|(term, builder)| (term, builder.finish(token_length, &fields.lengths)))
                 .collect(),
             metadata: DocumentMetadataUpdate {
                 field_lengths,
-                field_spans: raw_fields.spans,
-                features: raw_fields.features,
+                field_spans: fields.spans,
+                features: fields.features,
                 token_length,
                 file_size_bytes: document.file_size_bytes,
                 file_type,
@@ -477,260 +462,6 @@ where
             .map(|(doc_id, squared_weight)| (doc_id, squared_weight.sqrt()))
             .collect()
     }
-}
-
-#[derive(Debug, Default)]
-struct RawDocumentFields {
-    values: HashMap<DocumentField, String>,
-    spans: Vec<FieldSpan>,
-    features: Vec<DocumentFeature>,
-}
-
-fn raw_document_fields(path: &Path, content: &str) -> RawDocumentFields {
-    let file_type = FileType::detect(path);
-    let features = document_features(path, content, file_type);
-    let mut fields = RawDocumentFields::default();
-
-    for feature in features.features() {
-        if feature.text.trim().is_empty() {
-            continue;
-        }
-
-        let field_value = fields.values.entry(feature.field).or_default();
-        if !field_value.is_empty() {
-            field_value.push('\n');
-        }
-        field_value.push_str(&feature.text);
-
-        if let Some(span) = feature.span {
-            fields.spans.push(FieldSpan {
-                field: feature.field,
-                start_byte: span.start,
-                end_byte: span.end,
-            });
-        }
-        if is_exportable_code_feature(feature.field) {
-            fields.features.push(feature.clone());
-        }
-    }
-
-    fields
-}
-
-fn is_exportable_code_feature(field: DocumentField) -> bool {
-    matches!(
-        field,
-        DocumentField::Symbol
-            | DocumentField::Import
-            | DocumentField::Comment
-            | DocumentField::StringLiteral
-            | DocumentField::Frontmatter
-    )
-}
-
-fn document_features(path: &Path, content: &str, file_type: FileType) -> DocumentFeatures {
-    let mut features = Vec::new();
-
-    if let Some(file_name) = path.file_name().and_then(|name| name.to_str()) {
-        features.push(DocumentFeature {
-            field: DocumentField::FileName,
-            text: file_name.to_string(),
-            span: None,
-        });
-    }
-
-    features.push(DocumentFeature {
-        field: DocumentField::RelativePath,
-        text: path.to_string_lossy().into_owned(),
-        span: None,
-    });
-
-    if let Some(extension) = path.extension().and_then(|extension| extension.to_str()) {
-        features.push(DocumentFeature {
-            field: DocumentField::Extension,
-            text: extension.to_string(),
-            span: None,
-        });
-    }
-
-    features.push(DocumentFeature {
-        field: DocumentField::Content,
-        text: content.to_string(),
-        span: None,
-    });
-    features.push(DocumentFeature {
-        field: DocumentField::Identifier,
-        text: extract_identifier_lexemes(content).join(" "),
-        span: None,
-    });
-
-    let parser_fields = repo_reaper_code_intelligence::extract(file_type, path, content)
-        .ok()
-        .flatten();
-    if let Some(parser_fields) = parser_fields {
-        features.extend(parser_fields.into_features());
-    } else {
-        features.extend(
-            extract_comments(content)
-                .into_iter()
-                .map(|text| DocumentFeature {
-                    field: DocumentField::Comment,
-                    text,
-                    span: None,
-                }),
-        );
-        features.extend(
-            extract_string_literals(content)
-                .into_iter()
-                .map(|text| DocumentFeature {
-                    field: DocumentField::StringLiteral,
-                    text,
-                    span: None,
-                }),
-        );
-    }
-
-    DocumentFeatures::new(file_type, features)
-}
-
-fn extract_identifier_lexemes(content: &str) -> Vec<String> {
-    let mut identifiers = Vec::new();
-    let mut current = String::new();
-
-    for character in content.chars() {
-        if character.is_ascii_alphanumeric() || character == '_' || character == '-' {
-            current.push(character);
-            continue;
-        }
-
-        if contains_identifier_signal(&current) {
-            identifiers.push(std::mem::take(&mut current));
-        } else {
-            current.clear();
-        }
-    }
-
-    if contains_identifier_signal(&current) {
-        identifiers.push(current);
-    }
-
-    identifiers
-}
-
-fn contains_identifier_signal(candidate: &str) -> bool {
-    let mut has_lower = false;
-    let mut has_upper = false;
-    let mut has_digit = false;
-
-    for character in candidate.chars() {
-        has_lower |= character.is_ascii_lowercase();
-        has_upper |= character.is_ascii_uppercase();
-        has_digit |= character.is_ascii_digit();
-
-        if character == '_' || character == '-' {
-            return true;
-        }
-    }
-
-    (has_lower && has_upper) || (has_digit && (has_lower || has_upper))
-}
-
-fn extract_comments(content: &str) -> Vec<String> {
-    let mut comments = Vec::new();
-    let mut in_block_comment = false;
-    let mut block_comment = String::new();
-
-    for line in content.lines() {
-        let mut rest = line;
-
-        loop {
-            if in_block_comment {
-                if let Some(end) = rest.find("*/") {
-                    block_comment.push_str(&rest[..end]);
-                    comments.push(std::mem::take(&mut block_comment));
-                    in_block_comment = false;
-                    rest = &rest[end + 2..];
-                    continue;
-                }
-
-                block_comment.push_str(rest);
-                block_comment.push('\n');
-                break;
-            }
-
-            let line_comment = rest.find("//");
-            let hash_comment = rest.find('#');
-            let block_start = rest.find("/*");
-            let comment_start = [line_comment, hash_comment, block_start]
-                .into_iter()
-                .flatten()
-                .min();
-
-            let Some(start) = comment_start else {
-                break;
-            };
-
-            if Some(start) == block_start {
-                rest = &rest[start + 2..];
-                if let Some(end) = rest.find("*/") {
-                    comments.push(rest[..end].to_string());
-                    rest = &rest[end + 2..];
-                    continue;
-                }
-
-                block_comment.push_str(rest);
-                block_comment.push('\n');
-                in_block_comment = true;
-                break;
-            }
-
-            comments.push(rest[start + 1..].to_string());
-            break;
-        }
-    }
-
-    if !block_comment.is_empty() {
-        comments.push(block_comment);
-    }
-
-    comments
-}
-
-fn extract_string_literals(content: &str) -> Vec<String> {
-    let mut literals = Vec::new();
-    let mut literal = String::new();
-    let mut quote = None;
-    let mut escaped = false;
-
-    for character in content.chars() {
-        if let Some(active_quote) = quote {
-            if escaped {
-                literal.push(character);
-                escaped = false;
-                continue;
-            }
-
-            if character == '\\' {
-                escaped = true;
-                continue;
-            }
-
-            if character == active_quote {
-                literals.push(std::mem::take(&mut literal));
-                quote = None;
-                continue;
-            }
-
-            literal.push(character);
-            continue;
-        }
-
-        if matches!(character, '"' | '\'' | '`') {
-            quote = Some(character);
-        }
-    }
-
-    literals
 }
 
 #[cfg(test)]

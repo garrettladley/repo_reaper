@@ -3,6 +3,7 @@
 pub mod compression;
 pub mod corpus;
 pub mod event_log;
+mod fields;
 pub mod inverted_file;
 pub mod inverted_index;
 mod posting;
