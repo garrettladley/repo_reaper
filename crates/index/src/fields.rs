@@ -1,14 +1,15 @@
 //! Borrow source fields and feed the analyzer in field order.
 
-use std::{collections::HashMap, path::Path};
+use std::path::Path;
 
+use indexmap::IndexMap;
 use repo_reaper_tokenizer::{Config, FieldAnalyzer};
 use repo_reaper_types::{DocumentFeature, DocumentField, FileType, Term};
 
-use crate::posting::TermBuilder;
+use crate::posting::{TermBuilder, TermDocument};
 
 pub(crate) struct Fields {
-    pub terms: HashMap<Term, TermBuilder>,
+    pub terms: Vec<(Term, TermDocument)>,
     pub lengths: [usize; DocumentField::ALL.len()],
     pub features: Vec<DocumentFeature>,
 }
@@ -17,23 +18,30 @@ impl Fields {
     pub fn analyze(path: &Path, content: &str, file_type: FileType, config: &Config) -> Self {
         let mut features = extract_features(path, content, file_type);
         features.retain(|feature| !feature.text.trim().is_empty());
-        let mut terms = HashMap::<Term, TermBuilder>::new();
+        // Reserve for the common small-file vocabulary. Bound speculation
+        // for repetitive files and let the map grow when necessary.
+        let capacity = (16 + content.len() / 24).min(4096);
+        let mut terms = IndexMap::<Term, TermBuilder>::with_capacity(capacity);
+        let mut identifiers = Vec::<usize>::new();
         let mut lengths = [0; DocumentField::ALL.len()];
         // Fielded queries use literal code tokens everywhere. Stemming even
         // one field can hide an exact occurrence or shift phrase positions.
         let analyzer = FieldAnalyzer::Code;
         for field in DocumentField::ALL {
             let length = &mut lengths[field as usize];
-            let mut emit = |term: &str| {
-                let builder = if let Some(builder) = terms.get_mut(term) {
-                    builder
-                } else {
-                    terms.entry(Term(term.to_owned())).or_default()
-                };
-                builder.record(field, *length);
+            let mut record = |token: &str| {
+                let id = terms.get_index_of(token).unwrap_or_else(|| {
+                    terms
+                        .insert_full(Term(token.to_owned()), TermBuilder::default())
+                        .0
+                });
+                terms[id].record(field, *length);
                 *length += 1;
+                id
             };
-
+            let mut emit = |term: &str| {
+                record(term);
+            };
             match field {
                 DocumentField::FileName => {
                     if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
@@ -48,8 +56,22 @@ impl Fields {
                         analyzer.for_each_token(ext, config, &mut emit);
                     }
                 }
-                DocumentField::Content => analyzer.for_each_token(content, config, &mut emit),
-                DocumentField::Identifier => FieldAnalyzer::identifiers(content, config, &mut emit),
+                DocumentField::Content => {
+                    FieldAnalyzer::for_each_code_token(content, config, |term, identifier| {
+                        let id = record(term);
+                        if identifier {
+                            identifiers.push(id);
+                        }
+                    })
+                }
+                DocumentField::Identifier => {
+                    // Entries are only appended, so token IDs remain valid
+                    // while content postings finish in field order.
+                    *length = identifiers.len();
+                    for (position, id) in identifiers.drain(..).enumerate() {
+                        terms[id].record(field, position);
+                    }
+                }
                 _ => {
                     let fragments = features
                         .iter()
@@ -59,6 +81,11 @@ impl Fields {
                 }
             }
         }
+        let length = lengths.iter().sum();
+        let terms = terms
+            .into_iter()
+            .map(|(term, builder)| (term, builder.finish(length, &lengths)))
+            .collect();
         Self {
             terms,
             lengths,
@@ -186,4 +213,59 @@ fn extract_string_literals(content: &str) -> Vec<String> {
     }
 
     literals
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use rust_stemmers::{Algorithm, Stemmer};
+
+    use super::*;
+
+    fn check_streams(text: &str) {
+        let config = Config {
+            n_grams: 1,
+            stemmer: Stemmer::create(Algorithm::English),
+            stop_words: HashSet::new(),
+        };
+        let fields = Fields::analyze(
+            Path::new("file.unseen"),
+            text,
+            FileType::UnknownText,
+            &config,
+        );
+        let content = FieldAnalyzer::Code.analyze(text, &config);
+        let mut identifiers = Vec::new();
+        FieldAnalyzer::identifiers(text, &config, |token| identifiers.push(token.to_owned()));
+        for (field, expected) in [
+            (DocumentField::Content, content),
+            (DocumentField::Identifier, identifiers),
+        ] {
+            let mut actual = vec![None; fields.lengths[field as usize]];
+            for (term, row) in &fields.terms {
+                if let Some(positions) = row.field_positions(field) {
+                    for pos in positions.positions() {
+                        assert!(actual[pos as usize].replace(&term.0).is_none());
+                    }
+                }
+            }
+            assert!(actual.into_iter().eq(expected.iter().map(Some)));
+        }
+    }
+
+    quickcheck::quickcheck! {
+        fn field_positions_match_separate_token_streams(text: String) -> bool {
+            check_streams(&text);
+            true
+        }
+    }
+
+    #[test]
+    fn pending_positions_survive_growth_and_repeated_words() {
+        let text = (0..2048)
+            .map(|i| format!("a_{i} a A42 İsim_ÖğeParser {}\n", "b-".repeat(i % 7)))
+            .collect::<String>();
+        check_streams(&text);
+    }
 }

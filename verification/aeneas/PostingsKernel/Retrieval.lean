@@ -641,3 +641,21 @@ theorem incidental_path (role boost low source : ℚ)
   exact lt_of_lt_of_le (mul_lt_of_lt_one_right hl lt) more
 
 end Retrieval
+
+namespace Retrieval
+
+/-- Annotate each emitted token once. Reading all tokens and then just
+    flagged ones preserves both independent streams with multiplicity and
+    order, hence also the ordinal positions in both posting lists. -/
+theorem fused_source {Word Term : Type} (words : List Word)
+    (eligible : Word → Bool) (emit : Word → List Term) :
+    let tagged := words.flatMap fun w => (emit w).map fun t => (t, eligible w)
+    tagged.map Prod.fst = words.flatMap emit ∧
+    (tagged.filter Prod.snd).map Prod.fst = (words.filter eligible).flatMap emit := by
+  induction words with
+  | nil => simp
+  | cons w ws ih =>
+    dsimp only at ih ⊢
+    cases e : eligible w <;> simp [e, List.filter_map, Function.comp_def, ih.1, ih.2]
+
+end Retrieval

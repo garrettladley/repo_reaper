@@ -305,11 +305,7 @@ where
             .filter(|&(_, length)| length > 0)
             .collect();
         ProcessedDocument {
-            terms: fields
-                .terms
-                .into_iter()
-                .map(|(term, builder)| (term, builder.finish(token_length, &fields.lengths)))
-                .collect(),
+            terms: fields.terms,
             metadata: DocumentMetadataUpdate {
                 field_lengths,
                 field_spans,

@@ -20,6 +20,7 @@ test-support = []
 workspace = true
 
 [dependencies]
+indexmap = "2.13"
 tracing = { workspace = true, optional = true }
 rayon.workspace = true
 repo-reaper-search-kernel.workspace = true

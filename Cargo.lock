@@ -1166,6 +1166,7 @@ dependencies = [
 name = "repo-reaper-index"
 version = "0.1.0"
 dependencies = [
+ "indexmap",
  "quickcheck",
  "rayon",
  "repo-reaper-code-intelligence",

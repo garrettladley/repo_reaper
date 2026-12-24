@@ -81,9 +81,9 @@ impl FieldAnalyzer {
         config: &Config,
         mut emit: impl FnMut(usize, &str),
     ) {
-        self.analyze_words(scan(text), config, |raw, token| {
+        self.analyze_words(scan(text), config, |word, token| {
             // lexemes returns subslices of text in source order.
-            emit(raw.as_ptr().addr() - text.as_ptr().addr(), token);
+            emit(word.raw.as_ptr().addr() - text.as_ptr().addr(), token);
         });
     }
 
@@ -94,6 +94,15 @@ impl FieldAnalyzer {
         mut emit: impl FnMut(&str),
     ) {
         self.analyze_words(fragments.flat_map(scan), config, |_, token| emit(token));
+    }
+
+    /// Emit the content stream and flag the subset belonging to the
+    /// identifier stream. A compound and its components share one flag.
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.tokenize.source", level = "trace", skip_all, fields(bytes = text.len())))]
+    pub fn for_each_code_token(text: &str, config: &Config, mut emit: impl FnMut(&str, bool)) {
+        Self::Code.analyze_words(scan(text), config, |word, token| {
+            emit(token, word.is_compound())
+        });
     }
 
     /// The identifier field is a filtered view of the source.
@@ -107,12 +116,12 @@ impl FieldAnalyzer {
         self,
         words: impl Iterator<Item = Word<'a>>,
         config: &Config,
-        mut visit: impl FnMut(&'a str, &str),
+        mut visit: impl FnMut(&Word<'a>, &str),
     ) {
         let mut buffer = TokenBuffer::default();
         for entry in words {
             let word = entry.raw;
-            let mut emit = |token: &str| visit(word, token);
+            let mut emit = |token: &str| visit(&entry, token);
             let normalized = if entry.unicode_lowercase() {
                 buffer.lower = word.to_lowercase();
                 buffer.lower.as_str()
