@@ -296,25 +296,30 @@ fn bench_search_comparison(c: &mut Criterion) {
 fn bench_index_update(c: &mut Criterion) {
     let config = bench_config();
 
-    c.bench_function("index_update/single_document", |b| {
-        b.iter_batched(
-            || {
-                let corpus = corpus_fixture();
-                let index = build_index(corpus.path(), &config);
-                (corpus, index)
-            },
-            |(corpus, mut index)| {
-                let path = corpus.path().join("src/module_0.rs");
-                fs::write(
-                    &path,
-                    "repository token parser update update update deterministic replacement",
-                )
-                .expect("rewrite synthetic corpus document");
+    let corpus = corpus_fixture();
+    let path = corpus.path().join("src/module_0.rs");
+    let transform = |content: &str| n_gram_transform(content, &config);
+    let original = InvertedIndex::new(corpus.path(), transform, None);
+    let id = original
+        .doc_id(&path)
+        .expect("existing document to replace");
+    fs::write(
+        &path,
+        "repository token parser update update update deterministic replacement",
+    )
+    .expect("rewrite synthetic corpus document");
 
-                index.update(&path, &|content: &str| n_gram_transform(content, &config));
-                black_box(index);
-            },
-            criterion::BatchSize::SmallInput,
+    let mut replaced = original.clone();
+    replaced.update(&path, &transform);
+    assert_eq!(replaced.num_docs(), DOC_COUNT);
+    assert_eq!(replaced.doc_id(&path), Some(id));
+    drop(replaced);
+
+    c.bench_function("index_update/single_document", |b| {
+        b.iter_batched_ref(
+            || original.clone(),
+            |index| index.update(black_box(&path), &transform),
+            criterion::BatchSize::PerIteration,
         );
     });
 }
