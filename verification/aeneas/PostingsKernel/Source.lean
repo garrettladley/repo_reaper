@@ -87,3 +87,40 @@ theorem opened_path (normal : Part → Prop) (root : List Part) (single : Option
     simpa [permitted] using And.intro ok file
 
 end Retrieval.Paths
+
+namespace Retrieval.Paths
+
+/-- Treat an unsuccessful checked read as an absent fast resolution.
+    A successful read must confirm the canonical name. Any incomplete
+    or failed build is discarded before the canonical retry. -/
+theorem checked_retry {Raw Path Result : Type} [DecidableEq Path]
+    (fast canonical : Raw → Option Path) (input : List Raw)
+    (build : Finset Path → Option Result)
+    (checked : ∀ x ∈ input, ∀ p, fast x = some p → canonical x = some p) :
+    ((collect fast input).bind build).or ((collect canonical input).bind build) =
+      (collect canonical input).bind build := by
+  have complete : ∀ xs : List Raw, (∀ x ∈ xs, x ∈ input) →
+      ∀ s, collect fast xs = some s → collect canonical xs = some s := by
+    intro xs
+    induction xs with
+    | nil => simp [collect]
+    | cons x xs ih =>
+      intro sub s success
+      cases f : fast x with
+      | none => simp [collect, f] at success
+      | some p =>
+        have c := checked x (sub x (by simp)) p f
+        cases rest : collect fast xs with
+        | none => simp [collect, f, rest] at success
+        | some tail =>
+          have same := ih (fun y h => sub y (by simp [h])) tail rest
+          simpa [collect, c, same] using
+            (show some (insert p tail) = some s from by
+              simpa [collect, f, rest] using success)
+  cases found : collect fast input with
+  | none => simp
+  | some s =>
+    rw [complete input (fun _ h => h) s found]
+    cases h : build s <;> simp [h]
+
+end Retrieval.Paths

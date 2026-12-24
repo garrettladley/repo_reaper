@@ -13,7 +13,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use decode::decode;
-pub use paths::read_paths;
+pub use paths::{read_paths, try_load_paths};
 use rayon::prelude::*;
 use repo_reaper_search_kernel::{adjacent_lines, checked_line_range};
 pub use scope::Scope;

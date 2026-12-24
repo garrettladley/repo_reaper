@@ -22,7 +22,10 @@ const MAX_PATH: usize = 64 * 1024;
     tracing::instrument(name = "rr.rg.paths", skip_all)
 )]
 pub fn read_paths(input: impl BufRead, scope: &Scope) -> Result<BTreeSet<PathBuf>> {
-    let raw = records(input)?;
+    resolve(records(input)?, scope)
+}
+
+fn resolve(raw: BTreeSet<String>, scope: &Scope) -> Result<BTreeSet<PathBuf>> {
     let verified: Vec<_> = raw
         .into_par_iter()
         .map(|name| {
@@ -35,6 +38,51 @@ pub fn read_paths(input: impl BufRead, scope: &Scope) -> Result<BTreeSet<PathBuf
         })
         .collect();
     verified.into_iter().collect()
+}
+
+/// Build a value by reading every candidate through the supplied scope.
+/// The builder must be repeatable and discard its work on a failed read.
+/// For ordinary names, the checked read establishes canonical spelling as
+/// well as containment. Resolve aliases and retry as a set on a mismatch.
+#[cfg_attr(
+    feature = "tracing",
+    tracing::instrument(name = "rr.rg.build_paths", skip_all)
+)]
+pub fn try_load_paths<T>(
+    input: impl BufRead,
+    scope: &Scope,
+    build: impl Fn(BTreeSet<PathBuf>, &Scope) -> Result<T>,
+) -> Result<T> {
+    let raw = records(input)?;
+    if let Ok(cwd) = std::env::current_dir()
+        && let Some(paths) = raw.iter().map(|s| direct(s, &cwd, scope)).collect()
+        && let Ok(value) = build(paths, scope)
+    {
+        return Ok(value);
+    }
+    build(resolve(raw, scope)?, scope)
+}
+
+fn direct(raw: &str, cwd: &Path, scope: &Scope) -> Option<PathBuf> {
+    let input = match raw.strip_prefix("./") {
+        // In particular, ".//a" is relative even though "/a" is absolute.
+        Some(part)
+            if matches!(
+                Path::new(part).components().next(),
+                Some(std::path::Component::Normal(_))
+            ) =>
+        {
+            part
+        }
+        Some(_) => return None,
+        None => raw,
+    };
+    let path = cwd.join(input);
+    let relative = scope.checked_relative(&path).ok()?;
+    // Path equality normalizes redundant separators and trailing dots.
+    // Let the platform resolver decide whether such names are valid.
+    let normalized = relative.components().collect::<PathBuf>();
+    (scope.prefix().join(&normalized).as_os_str() == path.as_os_str()).then_some(normalized)
 }
 
 fn records(mut input: impl BufRead) -> Result<BTreeSet<String>> {
@@ -60,9 +108,68 @@ fn records(mut input: impl BufRead) -> Result<BTreeSet<String>> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::BufReader;
+    use std::{cell::Cell, fs, io::BufReader};
 
     use super::*;
+
+    #[test]
+    fn shortcuts_keep_relative_spellings_relative() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scope = Scope::new(tmp.path()).unwrap();
+        let cwd = scope.prefix();
+        for name in ["a/b", "./a/b"] {
+            assert_eq!(direct(name, cwd, &scope).unwrap(), Path::new("a/b"));
+        }
+        for name in ["a/", "a/.", "a/../b", "./a//b", ".git/config", "../a"] {
+            assert!(direct(name, cwd, &scope).is_none(), "{name}");
+        }
+        let ambiguous = format!("./{}", cwd.join("b").display());
+        assert!(direct(&ambiguous, cwd, &scope).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retry_resolves_aliases_once_and_keeps_only_complete_results() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scope = Scope::new(tmp.path()).unwrap();
+        let root = scope.root();
+        fs::write(root.join("first"), "payload").unwrap();
+        std::os::unix::fs::symlink("first", root.join("link")).unwrap();
+        let attempts = Cell::new(0);
+        let names = |input: &[&str]| {
+            input
+                .iter()
+                .map(|name| format!("{}/{}\0", root.display(), name))
+                .collect::<String>()
+        };
+        let load = |names: BTreeSet<PathBuf>, scope: &Scope| {
+            attempts.set(attempts.get() + 1);
+            names
+                .into_iter()
+                .map(|p| scope.read(&p))
+                .collect::<Result<Vec<_>>>()
+        };
+        let simple = names(&["first", "first"]);
+        assert_eq!(
+            try_load_paths(simple.as_bytes(), &scope, load).unwrap(),
+            ["payload"]
+        );
+        assert_eq!(attempts.get(), 1);
+        attempts.set(0);
+        let aliases = names(&["first", "link"]);
+        assert_eq!(
+            try_load_paths(aliases.as_bytes(), &scope, load).unwrap(),
+            ["payload"]
+        );
+        assert_eq!(attempts.get(), 2);
+        assert!(try_load_paths(names(&["first", "absent"]).as_bytes(), &scope, load).is_err());
+        for spelling in ["first/", "first/.", "./first", "link", "link/.."] {
+            let input = names(&["first", spelling]);
+            let oracle = read_paths(input.as_bytes(), &scope).and_then(|p| load(p, &scope));
+            let actual = try_load_paths(input.as_bytes(), &scope, load);
+            assert_eq!(actual.ok(), oracle.ok(), "{spelling}");
+        }
+    }
 
     #[test]
     fn record_validation_is_bounded_and_does_not_trim_names() {

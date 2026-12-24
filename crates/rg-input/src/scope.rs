@@ -33,7 +33,7 @@ impl Scope {
         self.checked_relative(canonical).map(Path::to_owned)
     }
 
-    fn checked_relative<'a>(&self, canonical: &'a Path) -> Result<&'a Path> {
+    pub(super) fn checked_relative<'a>(&self, canonical: &'a Path) -> Result<&'a Path> {
         ensure!(
             if self.single {
                 canonical == self.root

@@ -152,15 +152,20 @@ impl<'a> Session<'a> {
         let scope = Scope::new(args.root())?;
         let supplied = crate::grep::read(args, &scope)?;
         let mut loaded = if args.paths0 {
-            let paths = repo_reaper_rg_input::read_paths(io::stdin().lock(), &scope)?;
             let selected =
                 field_terms(&args.ranking_algorithm, args.feedback_expansion, projection);
-            Loaded::uncached(InvertedIndex::try_from_paths(
-                paths,
-                |path| scope.read(path),
-                config,
-                args.ranking_algorithm.index_mode(),
-                selected.as_ref(),
+            Loaded::uncached(repo_reaper_rg_input::try_load_paths(
+                io::stdin().lock(),
+                &scope,
+                |paths, scope| {
+                    InvertedIndex::try_from_paths(
+                        paths,
+                        |path| scope.read(path),
+                        config,
+                        args.ranking_algorithm.index_mode(),
+                        selected.as_ref(),
+                    )
+                },
             )?)
         } else if args.stdin {
             Loaded::uncached(InvertedIndex::from_parts(
