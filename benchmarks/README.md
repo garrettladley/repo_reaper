@@ -1,8 +1,8 @@
 # Measuring issue retrieval
 
 This is a **localization** benchmark. The outcome is whether a search finds code
-changed by the fix. It does not measure patch generation, test success, real
-agent actions or real clicks.
+changed by the fix. The benchmark measures file and excerpt retrieval. It does
+not grade patches or tests, or use observed clicks.
 
 ## Reproduce
 
@@ -152,3 +152,31 @@ budget. Compare actual bytes in the report. The timings cover the search
 subprocesses, including JSON I/O and excluding offline label checks and
 Python event counting. This simulates an agent's search choices. It uses
 no observed click data or gold-derived queries.
+
+## Recorded search arguments
+
+An optional replay uses the [published Verified run](https://github.com/SWE-bench/experiments/tree/main/evaluation/verified/20250726_mini-v1.0.0_gpt-4.1-2025-04-14)
+and its public trajectory archive. Prepare the standard trees first. The
+additional fetch downloads only the selected Verified trajectories. Every
+file is checked against [the SHA-256 manifest](trajectories.sha256).
+
+```sh
+python3 benchmarks/swebench.py fetch --split dev --probes recorded
+python3 benchmarks/swebench.py agent --split dev --probes recorded --output target/recorded-dev.jsonl
+python3 benchmarks/report.py target/recorded-dev.jsonl
+```
+
+Read the initial exploration steps up to the first unsupported command or
+edit. Extract up to three distinct plain `grep` arguments from assistant
+actions. Discard all paths, flags and other arguments. No recorded command
+is run. Replay the strings as case-sensitive fixed searches across the
+same pre-fix tree as the synthetic sessions. This tests argument choice
+and reranking. The agent may have already browsed the tree before choosing
+those words, and a whole-tree replay can return different results from its
+original scoped command. This is a separate workload from issue-only search.
+
+Include every sampled Verified case in the split. No usable argument means
+zero candidates and a miss. `tasks_with_probes` counts sessions with an
+accepted argument, including zero-match searches. `given_probes` also
+reports file metrics conditional on an accepted argument when coverage
+is incomplete. Keep the full denominator visible.

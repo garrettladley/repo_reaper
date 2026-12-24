@@ -1,4 +1,4 @@
-"""Issue-only synthetic search sessions. Rank actual ripgrep output under a fixed context budget."""
+"""Rank actual ripgrep output for a sequence of fixed strings under a fixed context budget."""
 from collections import Counter
 import json
 import subprocess
@@ -45,7 +45,7 @@ def evaluate(cache, root, task, data, binary, algo, timeout, lines):
     binary = binary.resolve()
     query = data['queries']['issue']
     literals = data['literals']
-    # Replay just the issue text. None of the labels enter either command.
+    # Neither the fix nor the changed paths enter either command.
     with tempfile.TemporaryFile(dir=cache) as stream:
         candidates, cumulative, rg_seconds = replay(root, literals, stream, timeout)
         cmd = [binary, '--stdin', '--json', '--lines', str(lines), '--top-n', '10']

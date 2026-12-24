@@ -659,3 +659,17 @@ theorem fused_source {Word Term : Type} (words : List Word)
     cases e : eligible w <;> simp [e, List.filter_map, Function.comp_def, ih.1, ih.2]
 
 end Retrieval
+
+namespace Retrieval
+
+/-- For a fixed set of relevant files, no ordering or truncation can
+    increase the recall ceiling of the returned candidate pool. -/
+theorem candidate_ceiling {File : Type} [DecidableEq File]
+    (hits candidates gold : Finset File) (inside : hits ⊆ candidates) :
+    (hits ∩ gold).card ≤ (candidates ∩ gold).card := by
+  apply Finset.card_le_card
+  intro f hf
+  obtain ⟨h, g⟩ := Finset.mem_inter.mp hf
+  exact Finset.mem_inter.mpr ⟨inside h, g⟩
+
+end Retrieval

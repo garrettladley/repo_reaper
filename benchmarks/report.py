@@ -97,15 +97,27 @@ def summarize(rows, baseline=None, k=10):
             aggregate.update(paired(rows, current, previous, 'recall'))
         summary[query] = aggregate
     if 'agent' in summary:
+        sources = {row.get('probes', 'fixed') for row in rows.values()}
+        if len(sources) != 1:
+            raise ValueError('mixed probe sources')
+        summary['probes'] = sources.pop()
         def compare(query):
             return {ident: metrics(row['ranked'][query], row['relevant'], k)
                     for ident, row in rows.items()}
         summary['reranking'] = paired(rows, compare('agent').values(), compare('count'), 'recall')
         summary['rg_seconds'] = sum(v['rg_seconds'] for v in rows.values())
         summary['rerank_seconds'] = sum(v['rerank_seconds'] for v in rows.values())
-        summary['candidate_funnel'] = [statistics.mean(
-            v['candidate_counts'][min(i, len(v['candidate_counts']) - 1)] for v in rows.values())
-            for i in range(3)]
+        def candidates(row, i):
+            steps = row['candidate_counts']
+            return steps[min(i, len(steps) - 1)] if steps else 0
+        summary['candidate_funnel'] = [statistics.mean(candidates(v, i) for v in rows.values())
+                                       for i in range(3)]
+        active = {ident: v for ident, v in rows.items() if v['candidate_counts']}
+        summary['tasks_with_probes'] = len(active)
+        if active and len(active) < len(rows):
+            summary['given_probes'] = {
+                query: means([values for ident, values in compare(query).items() if ident in active])
+                for query in ('agent', 'count')}
     return summary
 
 
