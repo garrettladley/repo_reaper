@@ -13,7 +13,7 @@ use repo_reaper_types::{DocId, Term};
 
 use crate::{CorpusStats, InvertedIndex, TermDocument};
 
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 4;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 5;
 const SNAPSHOT_FILE: &str = "snapshot.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

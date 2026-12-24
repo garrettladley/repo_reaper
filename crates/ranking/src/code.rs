@@ -256,6 +256,8 @@ fn field_impact(field: DocumentField, tf: usize, length: usize, average: f64) ->
     field_weight(field) * value
 }
 
+// Inline in the posting loop so the compiler can reuse scoring constants.
+#[inline(always)]
 fn impact(posting: &TermDocument, average: f64) -> f64 {
     if !posting.is_fielded() {
         return saturation(posting.term_freq, posting.length, average);

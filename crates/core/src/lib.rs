@@ -34,9 +34,9 @@ pub mod index {
     pub use repo_reaper_index::{
         CorpusStats, FileSystemIndexCorpus, IndexBuildReport, IndexBuildResult, IndexCorpus,
         IndexCorpusDocument, IndexCorpusScan, IndexEvent, IndexSkipReason, InvertedIndex,
-        OwnedPostingList, PositionList, PostingList, RankedIndexReader, SkippedDocument,
-        TermDocument, TermFrequencySummary, compression, corpus, event_log, inverted_file,
-        inverted_index, reader, skips, snapshot,
+        OwnedPostingList, PositionList, PositionSlice, PostingList, RankedIndexReader,
+        SkippedDocument, TermDocument, TermFrequencySummary, compression, corpus, event_log,
+        inverted_file, inverted_index, reader, skips, snapshot,
     };
     pub use repo_reaper_types::{DocId, DocumentField, Term};
 

@@ -109,7 +109,7 @@ impl<'a> Scratch<'a> {
             let Some(positions) = doc.field_positions(DocumentField::Content) else {
                 return false;
             };
-            self.cursors.push(Cursor::new(positions));
+            self.cursors.push(Cursor::from_slice(positions));
         }
         true
     }

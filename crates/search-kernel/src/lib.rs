@@ -18,11 +18,13 @@ pub use mask::{align_starts, record_bit};
 mod neighbors;
 pub use neighbors::previous_at_least;
 mod ordered;
+mod packed;
+pub use packed::{field_words, inline_field, valid_positions};
 mod segment;
 mod window;
 pub use ordered::{lower_bound, remove, upsert};
 pub use segment::component_end;
-pub use window::{Cursor, minimum_span};
+pub use window::{Cursor, PositionSlice, minimum_span};
 
 /// A singleton needs no heap allocation. The most recent position makes append constant-time.
 #[cfg_attr(not(verus_only), derive(Debug, Clone, PartialEq, Eq, serde::Serialize))]
@@ -148,37 +150,7 @@ impl PositionList {
         ensures forall|xs: Seq<u32>| #[trigger] self.represents(xs) ==> result@ == xs,
     ))]
     pub fn positions(&self) -> Vec<u32> {
-        let mut out = Vec::new();
-        let mut current = self.first;
-        out.push(current);
-        let mut i = 0;
-        #[cfg_attr(verus_only, verus_spec(
-            invariant
-                i <= self.gaps.len(),
-                exists|xs: Seq<u32>| #[trigger] self.represents(xs),
-                forall|xs: Seq<u32>| #[trigger] self.represents(xs) ==>
-                    out@ == xs.take(i + 1) && current == xs[i as int],
-            decreases self.gaps.len() - i,
-        ))]
-        while i < self.gaps.len() {
-            proof! {
-                let xs = choose|xs: Seq<u32>| self.represents(xs);
-                assert(current + self.gaps[i as int] == xs[i + 1]);
-                assert forall|ys: Seq<u32>| #[trigger] self.represents(ys) implies
-                    out@.push(ys[i + 1]) == ys.take(i + 2) by {
-                    assert(out@.push(ys[i + 1]) =~= ys.take(i + 2));
-                }
-            }
-            current += self.gaps[i];
-            out.push(current);
-            i += 1;
-        }
-        proof! {
-            assert forall|xs: Seq<u32>| #[trigger] self.represents(xs) implies out@ == xs by {
-                assert(xs.take(i + 1) =~= xs);
-            }
-        }
-        out
+        self.as_slice().positions()
     }
 }
 

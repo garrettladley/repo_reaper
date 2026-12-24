@@ -5,15 +5,45 @@ use vstd::prelude::*;
 
 use super::PositionList;
 
+/// A first position and a borrowed run of deltas. The backing words can
+/// belong to a standalone list or a row containing several adjacent lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PositionSlice<'a> {
+    first: u32,
+    gaps: &'a [u32],
+}
+
 #[derive(Clone, Copy)]
 pub struct Cursor<'a> {
-    list: &'a PositionList,
+    list: PositionSlice<'a>,
     offset: usize,
     current: u32,
 }
 
 #[cfg(verus_only)]
 verus! {
+    impl<'a> PositionSlice<'a> {
+        pub closed spec fn start(&self) -> u32 { self.first }
+        pub closed spec fn deltas(&self) -> Seq<u32> { self.gaps@ }
+        pub closed spec fn represents(&self, xs: Seq<u32>) -> bool {
+            &&& xs.len() == self.gaps.len() + 1
+            &&& xs[0] == self.first
+            &&& forall|i: int| 0 <= i < self.gaps.len() ==>
+                xs[i] + #[trigger] self.gaps[i] == xs[i+1]
+        }
+    }
+    proof fn same_positions(view: PositionSlice, xs: Seq<u32>, ys: Seq<u32>, i:int)
+        requires view.represents(xs), view.represents(ys), 0 <= i < xs.len(),
+        ensures xs[i] == ys[i],
+        decreases i,
+    {
+        if i > 0 {
+            same_positions(view, xs, ys, i - 1);
+            assert(xs[i-1] + view.gaps[i-1] == xs[i]);
+            assert(ys[i-1] + view.gaps[i-1] == ys[i]);
+        }
+    }
+
     impl<'a> Cursor<'a> {
         pub closed spec fn value(&self) -> u32 { self.current }
         pub closed spec fn left(&self) -> int {
@@ -62,7 +92,112 @@ verus! {
 }
 
 #[cfg_attr(verus_only, verus_verify)]
+impl<'a> PositionSlice<'a> {
+    /// Borrow encoded positions without expanding or rescanning them. For
+    /// malformed external data an overflowing delta ends the readable prefix.
+    #[inline]
+    #[cfg_attr(verus_only, verus_spec(view =>
+        ensures view.start() == first, view.deltas() == gaps@,
+            forall|xs: Seq<u32>| #[trigger] view.represents(xs) <==>
+                xs.len() == gaps.len() + 1 && xs[0] == first &&
+                forall|i:int| 0 <= i < gaps.len() ==> xs[i] + #[trigger] gaps[i] == xs[i+1],
+    ))]
+    pub fn from_gaps(first: u32, gaps: &'a [u32]) -> Self {
+        Self { first, gaps }
+    }
+
+    #[inline]
+    #[cfg_attr(verus_only, verus_spec(first => ensures first == self.start(),))]
+    pub fn first(self) -> u32 {
+        self.first
+    }
+
+    #[inline]
+    #[cfg_attr(verus_only, verus_spec(gaps => ensures gaps@ == self.deltas(),))]
+    pub fn gaps(self) -> &'a [u32] {
+        self.gaps
+    }
+
+    #[cfg_attr(verus_only, verus_spec(result =>
+        requires exists|xs: Seq<u32>| #[trigger] self.represents(xs),
+        ensures forall|xs: Seq<u32>| #[trigger] self.represents(xs) ==> result@ == xs,
+    ))]
+    pub fn positions(&self) -> Vec<u32> {
+        let mut out = Vec::new();
+        let mut current = self.first;
+        out.push(current);
+        let mut i = 0;
+        #[cfg_attr(verus_only, verus_spec(
+            invariant
+                i <= self.gaps.len(),
+                exists|xs: Seq<u32>| #[trigger] self.represents(xs),
+                forall|xs: Seq<u32>| #[trigger] self.represents(xs) ==>
+                    out@ == xs.take(i + 1) && current == xs[i as int],
+            decreases self.gaps.len() - i,
+        ))]
+        while i < self.gaps.len() {
+            proof! {
+                let xs = choose|xs: Seq<u32>| self.represents(xs);
+                assert(current + self.gaps[i as int] == xs[i + 1]);
+                assert forall|ys: Seq<u32>| #[trigger] self.represents(ys) implies
+                    out@.push(ys[i + 1]) == ys.take(i + 2) by {
+                    assert(out@.push(ys[i + 1]) =~= ys.take(i + 2));
+                }
+            }
+            if self.gaps[i] > u32::MAX - current {
+                return out;
+            }
+            current += self.gaps[i];
+            out.push(current);
+            i += 1;
+        }
+        proof! {
+            assert forall|xs: Seq<u32>| #[trigger] self.represents(xs) implies out@ == xs by {
+                assert(xs.take(i + 1) =~= xs);
+            }
+        }
+        out
+    }
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+impl PositionList {
+    #[inline]
+    #[cfg_attr(verus_only, verus_spec(view =>
+        requires exists|xs: Seq<u32>| #[trigger] self.represents(xs),
+        ensures view.start() == self.start(), view.deltas() == self.deltas(),
+            forall|xs: Seq<u32>| #[trigger] view.represents(xs) ==> self.represents(xs),
+            forall|xs: Seq<u32>| #[trigger] self.represents(xs) ==> view.represents(xs),
+    ))]
+    pub fn as_slice(&self) -> PositionSlice<'_> {
+        let view = PositionSlice::from_gaps(self.first(), self.gaps());
+        proof! {
+            let xs = choose|xs: Seq<u32>| self.represents(xs);
+            assert(view.represents(xs));
+            assert forall|ys: Seq<u32>| #[trigger] view.represents(ys) implies self.represents(ys) by {
+                same_positions(view, xs, ys, (xs.len() - 1) as int);
+            }
+            assert forall|ys: Seq<u32>| #[trigger] self.represents(ys) implies view.represents(ys) by {}
+        }
+        view
+    }
+}
+
+#[cfg_attr(verus_only, verus_verify)]
 impl<'a> Cursor<'a> {
+    #[inline]
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires exists|xs: Seq<u32>| #[trigger] list.represents(xs),
+        ensures out.valid(), out.value() == list.start(),
+            forall|lo: u32, hi: u32| #[trigger] out.hits(lo,hi) <==>
+                exists|xs: Seq<u32>, i: int| #[trigger] list.represents(xs)
+                    && 0 <= i < xs.len() && lo <= #[trigger] xs[i] <= hi,
+    ))]
+    pub fn new(list: &'a PositionList) -> Self {
+        let view = list.as_slice();
+        Self::from_slice(view)
+    }
+
     #[inline]
     #[cfg_attr(verus_only, verus_spec(out =>
         requires exists|xs: Seq<u32>| #[trigger] list.represents(xs),
@@ -73,7 +208,7 @@ impl<'a> Cursor<'a> {
                 exists|xs: Seq<u32>, i: int| #[trigger] list.represents(xs)
                     && 0 <= i < xs.len() && lo <= #[trigger] xs[i] <= hi,
     ))]
-    pub fn new(list: &'a PositionList) -> Self {
+    pub fn from_slice(list: PositionSlice<'a>) -> Self {
         let cursor = Self {
             list,
             offset: 0,
@@ -124,7 +259,11 @@ impl<'a> Cursor<'a> {
             assert forall|xs: Seq<u32>| #[trigger] self.list.represents(xs) implies
                 self.current + self.list.gaps[self.offset as int] == xs[self.offset + 1] by {}
         }
-        self.current += self.list.gaps[self.offset];
+        let gap = self.list.gaps[self.offset];
+        if gap > u32::MAX - self.current {
+            return false;
+        }
+        self.current += gap;
         self.offset += 1;
         proof! {
             assert forall|lo: u32, hi: u32| #[trigger] old(self).hits(lo, hi) <==>
@@ -360,5 +499,20 @@ pub fn minimum_span(rows: &mut Vec<Cursor<'_>>) -> Option<u32> {
         }
         proof! { reduce(rows@, first as int, next); }
         rows[first] = next;
+    }
+}
+
+#[cfg(test)]
+mod borrowed_tests {
+    use super::{Cursor, PositionSlice};
+
+    #[test]
+    fn an_overflowing_delta_cannot_wrap_back_to_an_earlier_position() {
+        let view = PositionSlice::from_gaps(1, &[3, u32::MAX, 1]);
+        assert_eq!(view.positions(), [1, 4]);
+        let mut cursor = Cursor::from_slice(view);
+        assert!(cursor.seek(4));
+        assert!(!cursor.advance());
+        assert_eq!(cursor.position(), 4);
     }
 }

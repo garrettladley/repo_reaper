@@ -459,3 +459,43 @@ theorem location_scan (count width first last hint start : ℕ)
   omega
 
 end Retrieval.Passage
+
+namespace Retrieval.Packed
+
+/-- Model of a nonempty field. The finite word bounds and validity of the
+    prefix sums are checked in the executable kernel. -/
+structure Run where
+  tag : ℕ
+  last : ℕ
+  first : ℕ
+  gaps : List ℕ
+
+def words (r : Run) := r.tag :: r.last :: r.gaps.length :: r.first :: r.gaps
+
+def read? : List ℕ → Option (Run × List ℕ)
+  | id :: last :: n :: first :: rest =>
+    if n ≤ rest.length then some (⟨id, last, first, rest.take n⟩, rest.drop n)
+    else none
+  | _ => none
+
+/-- Decoding a run cannot consume a following field's first word. -/
+theorem read_append (r : Run) (tail : List ℕ) :
+    read? (words r ++ tail) = some (r, tail) := by
+  cases r
+  simp [read?, words]
+
+def unpack : ℕ → List ℕ → Option (List Run)
+  | 0, data => if data.isEmpty then some [] else none
+  | fuel + 1, data => do
+    let (field, rest) ← read? data
+    return field :: (← unpack fuel rest)
+
+/-- Combining every field into one word buffer preserves field order, lengths,
+    first positions and deltas, including distinct fields with identical gaps. -/
+theorem unpack_words (rs : List Run) :
+    unpack rs.length (rs.flatMap words) = some rs := by
+  induction rs with
+  | nil => rfl
+  | cons first rest ih => simp [unpack, read_append, ih]
+
+end Retrieval.Packed

@@ -42,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [plan_soundness, plan_structured, posting_edits, position_windows]
+        target: [plan_soundness, plan_structured, posting_edits, position_windows, indexed_matches, packed_fields]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly

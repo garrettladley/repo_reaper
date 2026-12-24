@@ -22,6 +22,7 @@ pub use inverted_index::{
     TermFrequencySummary,
 };
 pub use reader::{OwnedPostingList, PostingList, RankedIndexReader};
+pub use repo_reaper_search_kernel::PositionSlice;
 pub use weighting::idf;
 
 /// Identifies which field extractor produced a persisted index.
