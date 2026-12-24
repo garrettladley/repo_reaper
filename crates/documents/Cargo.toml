@@ -4,9 +4,13 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 
+[features]
+tracing = ["dep:tracing"]
+
 [lints]
 workspace = true
 
 [dependencies]
+tracing = { workspace = true, optional = true }
 repo-reaper-types.workspace = true
 serde.workspace = true

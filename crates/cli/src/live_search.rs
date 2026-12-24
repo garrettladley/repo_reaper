@@ -92,6 +92,7 @@ struct PreparedRankedSearch {
     fielded: bool,
 }
 
+#[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.prepare", level = "info", skip_all, fields(cache = options.index_dir.is_some(), reindex = options.reindex)))]
 fn prepare_ranked_search(
     directory: &PathBuf,
     config: Arc<ReaperConfig>,

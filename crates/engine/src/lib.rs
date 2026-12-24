@@ -40,6 +40,10 @@ impl SearchEngine {
         Ok(index.num_docs())
     }
 
+    #[cfg_attr(
+        feature = "tracing",
+        tracing::instrument(name = "rr.search", level = "info", skip_all, fields(top_n = top_n))
+    )]
     pub fn search(
         &self,
         algo: &RankingAlgo,
@@ -75,6 +79,10 @@ impl SearchEngine {
         Ok(())
     }
 
+    #[cfg_attr(
+        feature = "tracing",
+        tracing::instrument(name = "rr.refresh", level = "info", skip_all)
+    )]
     pub fn apply_event<F>(
         &self,
         event: &IndexEvent,

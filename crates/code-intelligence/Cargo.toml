@@ -5,6 +5,7 @@ edition = "2024"
 license = "MIT"
 
 [features]
+tracing = ["dep:tracing"]
 default = ["tree-sitter"]
 tree-sitter = [
     "dep:tree-sitter",
@@ -20,6 +21,7 @@ tree-sitter = [
 workspace = true
 
 [dependencies]
+tracing = { workspace = true, optional = true }
 repo-reaper-types.workspace = true
 serde.workspace = true
 thiserror.workspace = true

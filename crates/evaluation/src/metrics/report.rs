@@ -17,6 +17,7 @@ impl TestSet {
             .aggregate
     }
 
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.evaluate", level = "info", skip_all, fields(queries = self.queries.len(), top_n = top_n)))]
     pub fn evaluate_report(
         &self,
         inverted_index: &InvertedIndex,

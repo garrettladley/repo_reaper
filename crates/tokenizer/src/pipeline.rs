@@ -4,6 +4,7 @@ use repo_reaper_types::Term;
 
 use crate::{Config, FieldAnalyzer};
 
+#[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.ngrams", level = "trace", skip_all, fields(bytes = content.len(), n = config.n_grams)))]
 pub fn n_gram_transform(content: &str, config: &Config) -> HashMap<Term, u32> {
     let mut counts: HashMap<Term, u32> = HashMap::new();
     match config.n_grams {

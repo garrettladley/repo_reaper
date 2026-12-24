@@ -81,6 +81,7 @@ pub fn config_hash(config: &Config) -> u64 {
     hasher.finish()
 }
 
+#[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.snapshot.write", level = "info", skip_all, fields(documents = index.num_docs())))]
 pub fn write_snapshot(
     index: &InvertedIndex,
     index_dir: &Path,
@@ -114,6 +115,10 @@ pub fn write_snapshot(
     Ok(metadata)
 }
 
+#[cfg_attr(
+    feature = "tracing",
+    tracing::instrument(name = "rr.snapshot.load", level = "info", skip_all)
+)]
 pub fn load_snapshot(
     index_dir: &Path,
     source_root: &Path,

@@ -50,6 +50,7 @@ pub struct QueryPhrase {
 }
 
 impl AnalyzedQuery {
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.query.analyze", level = "info", skip_all, fields(bytes = query.len())))]
     pub fn new(query: &str, config: &Config) -> Self {
         let profile = AnalyzerProfile::for_file_type(FileType::UnknownText);
         Self::from_frequencies_and_phrases_with_intent(
@@ -66,6 +67,7 @@ impl AnalyzedQuery {
         Self::new_code_search_with_expansion(query, config, QueryExpansionConfig::default())
     }
 
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.query.code", level = "info", skip_all, fields(bytes = query.len())))]
     pub fn new_code_search_with_expansion(
         query: &str,
         config: &Config,

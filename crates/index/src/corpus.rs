@@ -101,6 +101,10 @@ impl FileSystemIndexCorpus {
             .unwrap_or(path)
     }
 
+    #[cfg_attr(
+        feature = "tracing",
+        tracing::instrument(name = "rr.document.read", level = "debug", skip_all)
+    )]
     fn read(&self, path: &Path) -> Result<IndexCorpusDocument, SkippedDocument> {
         let content = fs::read_to_string(path).map_err(|error| SkippedDocument {
             path: path.to_owned(),

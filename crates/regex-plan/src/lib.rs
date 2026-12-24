@@ -14,6 +14,7 @@ const MAX_UNROLLED_CHARS: usize = 64;
 ///
 /// A pattern `regex` would reject matches nothing, but gets [`Plan::All`] so
 /// that the matcher stays responsible for reporting the error.
+#[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.regex.plan", level = "info", skip_all, fields(bytes = pattern.len())))]
 pub fn plan_pattern(pattern: &str) -> Plan {
     match regex_syntax::parse(pattern) {
         Ok(hir) => plan(&shape(&hir)),

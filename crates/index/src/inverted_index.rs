@@ -165,6 +165,7 @@ impl InvertedIndex<DocumentRegistry> {
         Self::build_with(corpus, |doc| Self::analyze_fielded_document(doc, config))
     }
 
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.index.build", level = "info", skip_all, fields(workers = rayon::current_num_threads())))]
     fn build_with(
         corpus: &impl IndexCorpus,
         analyze: impl Fn(IndexCorpusDocument) -> ProcessedDocument + Sync,
@@ -174,6 +175,13 @@ impl InvertedIndex<DocumentRegistry> {
         let report = corpus.process(analyze, |doc| {
             Self::insert_processed_document(&mut documents, &mut postings, doc);
         });
+        #[cfg(feature = "tracing")]
+        tracing::info!(
+            files = report.indexed_document_count,
+            skipped = report.skipped_document_count(),
+            terms = postings.len(),
+            "index ready"
+        );
         IndexBuildResult {
             index: Self::from_parts(postings, documents),
             report,
@@ -237,6 +245,7 @@ where
         }
     }
 
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.index.document", level = "debug", skip_all, fields(bytes = document.content.len())))]
     fn analyze_fielded_document(
         document: IndexCorpusDocument,
         config: &Config,

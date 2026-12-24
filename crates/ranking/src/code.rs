@@ -262,6 +262,7 @@ fn evidence_scale(total: f64, broad: bool) -> f64 {
     }
 }
 
+#[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.rank.code", level = "info", skip_all, fields(terms = query.len())))]
 pub(crate) fn candidates<'a>(
     index: &'a impl RankedIndexReader,
     query: &AnalyzedQuery,

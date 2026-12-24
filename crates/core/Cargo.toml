@@ -5,6 +5,17 @@ edition = "2024"
 license = "MIT"
 
 [features]
+tracing = [
+    "repo-reaper-code-intelligence/tracing",
+    "repo-reaper-documents/tracing",
+    "repo-reaper-engine/tracing",
+    "repo-reaper-evaluation/tracing",
+    "repo-reaper-index/tracing",
+    "repo-reaper-query/tracing",
+    "repo-reaper-ranking/tracing",
+    "repo-reaper-regex-search/tracing",
+    "repo-reaper-tokenizer/tracing",
+]
 default = ["tree-sitter"]
 tree-sitter = [
     "repo-reaper-code-intelligence/tree-sitter",

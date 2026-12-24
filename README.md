@@ -33,6 +33,22 @@ components without requiring a parser. Recognized prose is stemmed.
 See [the benchmark protocol](benchmarks/README.md) for reproducing issue
 localization, procedural workloads, latency and peak memory measurements.
 
+## Tracing
+
+Build the CLI with `cargo build --release --bin rr --features tracing`. The
+default build has no tracing dependency. With this feature, `--trace` or
+`RR_TRACE=info` writes phase durations and counts to stderr. Use
+`RR_TRACE=debug` for document reads and parsing, and `RR_TRACE=trace` for
+tokenization. The latter two can produce many events. These spans omit the
+query, file paths and source text. Report uninstrumented timings separately.
+
+```sh
+RAYON_NUM_THREADS=3 target/release/rr --trace -d crates 'where are terms ranked'
+```
+
+Libraries expose the same `tracing` feature. The application installs the
+subscriber. The verified inner loops have no instrumentation.
+
 ## Correctness
 
 An index lookup must never drop a file the regex matches. That is checked at

@@ -5,10 +5,25 @@ edition = "2024"
 license = "MIT"
 default-run = "repo-reaper-cli"
 
+[features]
+tracing = [
+    "dep:tracing",
+    "dep:tracing-subscriber",
+    "repo-reaper-engine/tracing",
+    "repo-reaper-evaluation/tracing",
+    "repo-reaper-index/tracing",
+    "repo-reaper-query/tracing",
+    "repo-reaper-ranking/tracing",
+    "repo-reaper-regex-search/tracing",
+    "repo-reaper-tokenizer/tracing",
+]
+
 [lints]
 workspace = true
 
 [dependencies]
+tracing-subscriber = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
 repo-reaper-engine.workspace = true
 repo-reaper-evaluation.workspace = true
 repo-reaper-index = { workspace = true, features = ["tree-sitter"] }

@@ -21,6 +21,10 @@ mod live_search;
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 struct Args {
+    /// Emit phase durations and counts to stderr
+    #[cfg(feature = "tracing")]
+    #[arg(long, global = true)]
+    trace: bool,
     /// The directory to watch
     #[clap(short, long, default_value = ".", global = true)]
     directory: PathBuf,
@@ -122,8 +126,31 @@ impl Args {
     }
 }
 
+#[cfg(feature = "tracing")]
+fn init_tracing(requested: bool) -> Result<()> {
+    use tracing_subscriber::fmt::format::FmtSpan;
+    let level = match std::env::var("RR_TRACE").as_deref() {
+        Ok("trace") => tracing::Level::TRACE,
+        Ok("debug") => tracing::Level::DEBUG,
+        Ok("info" | "1" | "true") => tracing::Level::INFO,
+        _ if requested => tracing::Level::INFO,
+        _ => return Ok(()),
+    };
+    tracing_subscriber::fmt()
+        .with_max_level(level)
+        .with_span_events(FmtSpan::CLOSE)
+        .with_writer(io::stderr)
+        .try_init()
+        .map_err(|err| anyhow::anyhow!("failed to enable tracing: {err}"))
+}
+
 pub fn run_cli() -> Result<()> {
     let args = Args::parse();
+    #[cfg(feature = "tracing")]
+    let _span = {
+        init_tracing(args.trace)?;
+        tracing::info_span!("rr.cli").entered()
+    };
 
     let config = || {
         Arc::new(ReaperConfig {

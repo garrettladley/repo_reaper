@@ -36,6 +36,10 @@ impl<C> TrigramIndex<C>
 where
     C: RegexCorpus,
 {
+    #[cfg_attr(
+        feature = "tracing",
+        tracing::instrument(name = "rr.regex.build", level = "info", skip_all)
+    )]
     pub fn with_corpus(corpus: C) -> Self {
         let mut documents = DocumentRegistry::new();
         let mut postings = Postings::new();
@@ -206,6 +210,7 @@ where
         MmapRegexPostings::write_masked(directory, &self.postings)
     }
 
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.regex.literal", level = "info", skip_all, fields(bytes = literal.len(), documents = self.num_docs())))]
     pub fn search_literal(&self, literal: &str) -> LiteralSearchResult {
         if literal.is_empty() {
             return LiteralSearchResult {
@@ -225,6 +230,7 @@ where
 
     /// Use the conservative plan for general patterns and positional hints for
     /// exact literals. Every retained document still goes through the matcher.
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.regex.indexed", level = "info", skip_all, fields(bytes = pattern.len(), documents = self.num_docs())))]
     pub fn search_regex(&self, pattern: &str) -> Result<RegexSearchResult, RegexSearchError> {
         let regex = regex::Regex::new(pattern).map_err(RegexSearchError::InvalidPattern)?;
         let candidates = match literal_pattern(pattern) {
@@ -243,6 +249,8 @@ where
         verify: impl Fn(&Path, &str, &mut Vec<RegexSearchMatch>),
     ) -> LiteralSearchResult {
         let candidate_count = candidates.len();
+        #[cfg(feature = "tracing")]
+        tracing::info!(candidates = candidate_count, "verifying candidates");
         let mut paths = candidates
             .into_iter()
             .filter_map(|id| self.document(id).map(|doc| doc.path.as_path()))

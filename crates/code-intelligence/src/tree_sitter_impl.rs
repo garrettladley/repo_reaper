@@ -89,6 +89,7 @@ static_language_query!(
     "queries/markdown.scm"
 );
 
+#[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.syntax.parse", level = "debug", skip_all, fields(language = ?file_type, bytes = content.len())))]
 pub fn extract(
     file_type: FileType,
     path: &Path,

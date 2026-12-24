@@ -4,6 +4,10 @@ use std::path::{Path, PathBuf};
 
 use ignore::WalkBuilder;
 
+#[cfg_attr(
+    feature = "tracing",
+    tracing::instrument(name = "rr.walk", level = "info", skip_all, fields(respect_gitignore = respect_gitignore))
+)]
 pub fn filesystem_files(root: &Path, respect_gitignore: bool) -> Vec<Result<PathBuf, WalkError>> {
     let mut builder = WalkBuilder::new(root);
     builder

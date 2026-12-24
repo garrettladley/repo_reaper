@@ -30,6 +30,15 @@ pub enum DocumentRole {
 }
 
 impl StaticQualitySignals {
+    #[cfg_attr(
+        feature = "tracing",
+        tracing::instrument(
+            name = "rr.document.quality",
+            level = "trace",
+            skip_all,
+            fields(file_size_bytes = file_size_bytes)
+        )
+    )]
     pub fn analyze(path: &Path, content: &str, file_size_bytes: u64) -> Self {
         let mut normalized_path = path.to_string_lossy().into_owned();
         normalized_path.make_ascii_lowercase();

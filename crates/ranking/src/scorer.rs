@@ -197,6 +197,7 @@ impl RankingAlgo {
         }
     }
 
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.rank", level = "info", skip_all, fields(terms = query.len(), documents = index.num_docs(), top_n = top_n)))]
     pub fn rank<I: RankedIndexReader + Sync>(
         &self,
         index: &I,
@@ -207,6 +208,12 @@ impl RankingAlgo {
             return None;
         }
         let mut candidates = self.candidates(index, query);
+        #[cfg(feature = "tracing")]
+        tracing::info!(
+            candidates = candidates.len(),
+            returned = top_n.min(candidates.len()),
+            "ranked files"
+        );
         if candidates.is_empty() {
             return None;
         }

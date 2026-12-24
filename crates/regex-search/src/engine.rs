@@ -40,6 +40,7 @@ impl RegexSearchEngine {
 
     /// Inspect files concurrently, then emit results in path and byte order.
     /// Only the current batch of hits is kept live. Output errors stop the scan.
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.regex.scan", level = "info", skip_all, fields(bytes = pattern.len())))]
     pub fn visit(
         &self,
         pattern: &str,
@@ -47,6 +48,8 @@ impl RegexSearchEngine {
     ) -> Result<usize, RegexSearchError> {
         let regex = Regex::new(pattern).map_err(RegexSearchError::InvalidPattern)?;
         let paths = self.candidate_files();
+        #[cfg(feature = "tracing")]
+        tracing::info!(files = paths.len(), "scanning files");
         let mut count = 0;
         // Stream a single large file without materializing all of its ranges.
         if paths.len() < 8 || rayon::current_num_threads() == 1 {

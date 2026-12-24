@@ -68,6 +68,7 @@ impl FieldAnalyzer {
         tokens
     }
 
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.tokenize", level = "trace", skip_all, fields(bytes = text.len())))]
     pub fn for_each_token(self, text: &str, config: &Config, emit: impl FnMut(&str)) {
         self.analyze_words(lexemes(text), config, emit);
     }
