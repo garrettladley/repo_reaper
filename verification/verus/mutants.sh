@@ -119,6 +119,8 @@ mutant lose-case-change unicode_flags '((packed >> shift) & 3) << 4' '((packed >
 mutant skip-a-position advance 'self.offset += 1;' 'self.offset += 2;' window
 mutant seek-misses-equal seek 'while self.current < target' 'while self.current <= target' window
 mutant seek-wrong-extreme extremes 'rows[i].current < rows[first].current' 'rows[i].current > rows[first].current' window
+mutant miss-underscore word_lanes "letters | digits | under" "letters | digits" word
+mutant shift-delimiter word_ends "bits >> 3)" "bits >> 4)" word
 mutant missed-adjacency phrase_and_span 'hits += 1;' 'hits += 0;' window
 mutant widen-cover minimum_span 'best = width;' 'best = u32::MAX;' window
 mutant skip-equal-weight previous_at_least 'weights[p - 1] < weights[i]' 'weights[p - 1] <= weights[i]' neighbors

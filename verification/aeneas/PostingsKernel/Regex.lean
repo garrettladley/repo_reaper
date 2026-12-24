@@ -146,3 +146,50 @@ theorem run_windows {C B : Type} (encode : C → List B)
       List.append_assoc _ (bytes.take start), List.take_append_drop]
 
 end Retrieval.Regex
+
+namespace Retrieval.Regex.Word
+
+/-- Positions outside the file are delimiters. A Unicode word can include
+    additional characters, so only the implication from an ASCII word
+    byte to a word character at that neighboring byte is required. -/
+def pair (isWord : ℤ → Prop) (i : ℤ) : Prop :=
+  ¬ isWord (i-1) ∧ isWord i ∧ isWord (i+1) ∧ ¬ isWord (i+2)
+
+theorem necessary {ascii boundary : ℤ → Prop} {i : ℤ}
+    (subset : ∀ j, ascii j → boundary j)
+    (a : ascii i) (b : ascii (i+1)) (hit : pair boundary i) : pair ascii i :=
+  ⟨hit.1 ∘ subset _, a, b, hit.2.2.2 ∘ subset _⟩
+
+/-- The low three lanes come from the preceding chunk, the high eight
+    from the current chunk. The next delimiter can fall in the zero
+    padding added beyond the final input byte. -/
+def lane (w : ℤ → Prop) (chunk lane : ℕ) := w (8 * (chunk : ℤ) + lane - 3)
+
+theorem carry (w : ℤ → Prop) (chunk n : ℕ) :
+    lane w (chunk+1) n = lane w chunk (n+8) := by
+  unfold lane
+  congr 1
+  omega
+
+theorem window {w : ℤ → Prop} {length i : ℕ} (inside : i + 2 ≤ length)
+    (hit : pair w i) :
+    ∃ chunk n, chunk ≤ length / 8 ∧ n < 8 ∧ chunk * 8 + n = i + 2 ∧
+      ¬lane w chunk n ∧ lane w chunk (n+1) ∧ lane w chunk (n+2) ∧
+      ¬lane w chunk (n+3) := by
+  let c := (i + 2) / 8
+  let j := (i + 2) % 8
+  refine ⟨c, j, ?_, ?_, ?_, ?_⟩
+  · unfold c; omega
+  · unfold j; omega
+  · unfold c j; omega
+  · have h (d : ℕ) : lane w c (j+d) = w ((i : ℤ) - 1 + d) := by
+      unfold lane c j
+      congr 1
+      omega
+    rw [show lane w c j = w ((i : ℤ) - 1) by simpa using h 0, h 1, h 2, h 3]
+    convert hit using 1
+    unfold pair
+    push_cast
+    ring_nf
+
+end Retrieval.Regex.Word

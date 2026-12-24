@@ -52,16 +52,18 @@ mod terms;
 pub use slots::DocumentSlots;
 pub use terms::{MAX_PASSAGE_TERMS, MAX_QUERY_TERMS, QueryTerms};
 mod transpose;
-pub use signature::{may_have_key, record_windows, six_key, triple_key};
+pub use signature::{mark_key, may_have_key, record_windows, six_key, triple_key};
 pub use transpose::{count_first, count_last, transpose_pair};
 mod vocabulary;
 pub use vocabulary::TermMask;
 mod vbyte;
 pub use vbyte::{Word, posting_range, read_vbyte, short_posting, vbyte_head};
 mod window;
+mod word;
 pub use ordered::{lower_bound, next_common, remove, upsert};
 pub use segment::{component_end, join_shortens, may_split, unicode_flags};
 pub use window::{Cursor, PositionSlice, minimum_span, phrase_and_span};
+pub use word::{word_ends, word_lanes};
 
 /// A singleton needs no heap allocation. The most recent position makes append constant-time.
 #[cfg_attr(not(verus_only), derive(Debug, Clone, PartialEq, Eq, serde::Serialize))]

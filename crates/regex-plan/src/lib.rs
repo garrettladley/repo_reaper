@@ -1,6 +1,6 @@
 //! Trigram candidate plans for regex patterns.
 
-use regex_syntax::hir::{Class, Hir, HirKind, Repetition};
+use regex_syntax::hir::{Class, Hir, HirKind, Look, Repetition};
 pub use repo_reaper_plan_kernel::{Plan, Shape, Trigram, plan};
 
 /// Classes up to this size are enumerated, which covers case folding.
@@ -31,6 +31,33 @@ pub fn plan_with_literal(pattern: &str) -> (Plan, String) {
     let shape = shape(&hir);
     let run = repo_reaper_plan_kernel::required_literal(&shape);
     (plan(&shape), run.iter().collect())
+}
+
+/// Recognize only two literal ASCII word bytes with a word boundary
+/// on both sides. Either boundary mode excludes a neighboring ASCII
+/// letter, digit or underscore. Leave every other shape unrestricted.
+pub fn short_word(pattern: &str) -> Option<[u8; 2]> {
+    let hir = regex_syntax::parse(pattern).ok()?;
+    let HirKind::Concat(parts) = hir.kind() else {
+        return None;
+    };
+    let [before, word, after] = parts.as_slice() else {
+        return None;
+    };
+    let boundary = |h: &Hir| matches!(h.kind(), HirKind::Look(Look::WordAscii | Look::WordUnicode));
+    if !boundary(before) || !boundary(after) {
+        return None;
+    }
+    let HirKind::Literal(bytes) = word.kind() else {
+        return None;
+    };
+    let &[a, b] = bytes.0.as_ref() else {
+        return None;
+    };
+    [a, b]
+        .iter()
+        .all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+        .then_some([a, b])
 }
 
 /// Returns the text of a pattern that matches one fixed string and nothing else.

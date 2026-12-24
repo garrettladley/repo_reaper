@@ -1,5 +1,7 @@
 //! Reuse compact per-file filters across requests on a fixed checkout.
 
+mod short;
+
 use std::{
     io,
     path::{Path, PathBuf},
@@ -10,6 +12,7 @@ use regex::Regex;
 use repo_reaper_fs_walk::{PathOrder, with_files};
 use repo_reaper_regex_plan::plan_with_literal;
 use repo_reaper_search_kernel::{may_have_key, record_windows, six_key, triple_key};
+use short::ShortWords;
 
 use crate::{
     RegexCandidatePlan as Plan, RegexMatchRef, RegexSearchError, Trigram,
@@ -97,7 +100,7 @@ impl RegexBatch {
             signature_bytes = files
                 .iter()
                 .filter_map(|f| f.filter.get())
-                .map(|s| s.0.len() * 2)
+                .map(|s| s.0.len() * 2 + size_of::<ShortWords>())
                 .sum::<usize>(),
             "prepared batch"
         );
@@ -106,14 +109,14 @@ impl RegexBatch {
     }
 }
 
-struct Signature(Box<[u16]>);
+struct Signature(Box<[u16]>, ShortWords);
 
 impl Signature {
     fn new(text: &str) -> Self {
         let words = (text.len() / 4).clamp(8, 4096).next_power_of_two();
         let mut bits = vec![0; words];
         record_windows(&mut bits, text.as_bytes());
-        Self(bits.into_boxed_slice())
+        Self(bits.into_boxed_slice(), ShortWords::new(text.as_bytes()))
     }
 }
 
@@ -134,6 +137,7 @@ fn wide(&[a, b, c, d, e, f]: &[u8; 6]) -> u16 {
 
 enum Filter {
     All,
+    Word([u8; 2]),
     Keys(Vec<u16>),
     Any(Vec<Self>),
     Every(Vec<Self>),
@@ -153,6 +157,11 @@ impl From<Plan> for Filter {
 impl Filter {
     fn compile(pattern: &str) -> Self {
         let (plan, run) = plan_with_literal(pattern);
+        if run.len() == 2
+            && let Some(word) = repo_reaper_regex_plan::short_word(pattern)
+        {
+            return Self::Word(word);
+        }
         if run.len() < 6 {
             return Self::from(plan);
         }
@@ -168,6 +177,7 @@ impl Filter {
     fn matches(&self, sig: &Signature) -> bool {
         match self {
             Self::All => true,
+            Self::Word(word) => sig.1.contains(*word),
             Self::Keys(keys) => keys.iter().all(|k| may_have_key(&sig.0, *k)),
             Self::Any(items) => items.iter().any(|p| p.matches(sig)),
             Self::Every(items) => items.iter().all(|p| p.matches(sig)),
@@ -234,6 +244,42 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(count, 1);
+        }
+    }
+
+    #[test]
+    fn word_boundaries_require_unbroken_ascii_pairs() {
+        for pattern in [r"\bid\b", r"(?-u:\bid\b)", r"\bi\x64\b", r"(?-u:\b)id\b"] {
+            assert!(
+                matches!(Filter::compile(pattern), Filter::Word(_)),
+                "{pattern}"
+            );
+            for text in [
+                "id",
+                ".id ",
+                "abcdef id",
+                "_é id",
+                "id😀",
+                "id\0",
+                "012345.id",
+            ] {
+                assert!(signature_admits(pattern, text));
+            }
+            assert!(!signature_admits(pattern, "identity invalid_id"));
+        }
+        for pattern in [
+            r"\bid",
+            r"id\b",
+            r"\Bid\B",
+            r"(?i)\bid\b",
+            r"\bid\b|ok",
+            r"\bi\.\b",
+            r"\bβ\b",
+        ] {
+            assert!(
+                !matches!(Filter::compile(pattern), Filter::Word(_)),
+                "{pattern}"
+            );
         }
     }
 
