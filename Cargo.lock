@@ -1105,6 +1105,7 @@ dependencies = [
  "repo-reaper-query",
  "repo-reaper-ranking",
  "repo-reaper-regex-search",
+ "repo-reaper-rg-input",
  "repo-reaper-tokenizer",
  "repo-reaper-types",
  "repo-reaper-workload",

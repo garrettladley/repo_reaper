@@ -11,15 +11,19 @@ import measure
 from swebench import cases, digest, task_dir
 
 
-def benchmark(cache, task, binaries, runs):
+def benchmark(cache, task, binaries, runs, transport='lines'):
     root = task_dir(cache, task) / 'tree'
     issue = task['issue']
     # Use one selector for both binaries. Neither command receives patch data.
     words = agent.suggest(binaries[-1], issue, 90)
-    commands = [[str(binary), '--stdin', '--json', '--lines', '21', '-n10', '--', issue]
+    option = '--paths0' if transport == 'paths' else '--stdin'
+    commands = [[str(binary), option, '--json', '--lines', '21', '-n10', '--', issue]
                 for binary in binaries]
     with tempfile.TemporaryFile(dir=cache) as stream:
-        paths, _, _ = agent.replay(root, words, stream, 90)
+        if transport == 'paths':
+            paths, _ = agent.path_stream(root, words, stream, 90)
+        else:
+            paths, _, _ = agent.replay(root, words, stream, 90)
         if not paths:
             raise ValueError(f"empty candidate pool for {task['id']}")
         fd = stream.fileno()
@@ -36,7 +40,7 @@ def benchmark(cache, task, binaries, runs):
             measurements = measure.interleave(commands, runs, fd)
         finally:
             os.chdir(previous)
-        return [dict(id=task['id'], binary=str(path), bytes=os.fstat(fd).st_size,
+        return [dict(id=task['id'], transport=transport, binary=str(path), bytes=os.fstat(fd).st_size,
                      candidates=len(paths), input_hash=digest(json.dumps([issue, words])),
                      **summary) for path, summary in zip(binaries, measurements)]
 
@@ -47,6 +51,7 @@ def main():
     parser.add_argument('--baseline', type=Path)
     parser.add_argument('--cache', type=Path, default=Path('target/swe'))
     parser.add_argument('--runs', type=int, default=7)
+    parser.add_argument('--transport', choices=['lines', 'paths'], default='lines')
     parser.add_argument('ids', nargs='+')
     args = parser.parse_args()
     if args.runs < 1:
@@ -56,7 +61,7 @@ def main():
     for ident in args.ids:
         if ident not in tasks:
             parser.error(f'unknown instance {ident}')
-        for row in benchmark(args.cache, tasks[ident], binaries, args.runs):
+        for row in benchmark(args.cache, tasks[ident], binaries, args.runs, args.transport):
             print(json.dumps(row), flush=True)
 
 

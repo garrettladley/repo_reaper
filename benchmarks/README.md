@@ -329,6 +329,11 @@ startup and output serialization. It excludes query selection, ripgrep,
 event generation and pipe backpressure. The input hash covers the issue
 and literals. Ripgrep's traversal order and summary timings can vary.
 
+Pass `--transport paths` to time the same queries using NUL-delimited file
+names and whole-file ranking. The Criterion groups `paths/<size>/resolve`
+and `paths/<size>/read` separate path parsing and canonicalization from
+reopening and reading validated files. These two groups omit ranking.
+
 ## Recorded search arguments
 
 An optional replay uses the [published Verified run](https://github.com/SWE-bench/experiments/tree/main/evaluation/verified/20250726_mini-v1.0.0_gpt-4.1-2025-04-14)

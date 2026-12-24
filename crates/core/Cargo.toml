@@ -41,6 +41,7 @@ repo-reaper-types.workspace = true
 
 [dev-dependencies]
 repo-reaper-cache.workspace = true
+repo-reaper-rg-input.workspace = true
 repo-reaper-workload = { path = "../workload", version = "0.1.0" }
 criterion = "^0.5"
 rayon.workspace = true

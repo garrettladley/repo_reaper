@@ -18,6 +18,35 @@ use repo_reaper_core::{
 use repo_reaper_workload::{SCALES, SEED, generate};
 use rust_stemmers::{Algorithm, Stemmer};
 
+fn candidates(c: &mut Criterion, root: &Path, size: &str, index: &InvertedIndex) {
+    use rayon::prelude::*;
+    use repo_reaper_rg_input::{Scope, read_paths};
+
+    let scope = Scope::new(root).unwrap();
+    let mut raw = Vec::new();
+    for doc in index.documents() {
+        raw.extend_from_slice(root.join(&doc.path).to_str().unwrap().as_bytes());
+        raw.push(0);
+    }
+    let mut group = c.benchmark_group(format!("paths/{size}"));
+    group.sampling_mode(SamplingMode::Flat);
+    group.throughput(Throughput::Elements(index.num_docs() as u64));
+    group.bench_function("resolve", |b| {
+        b.iter(|| read_paths(black_box(raw.as_slice()), &scope).unwrap())
+    });
+    group.bench_function("read", |b| {
+        let paths = read_paths(&raw[..], &scope).unwrap();
+        assert_eq!(paths.len(), index.num_docs());
+        b.iter(|| {
+            paths
+                .par_iter()
+                .map(|p| scope.read(p).unwrap().len())
+                .sum::<usize>()
+        });
+    });
+    group.finish();
+}
+
 fn snapshots(c: &mut Criterion, root: &Path, size: &str, count: usize, config: &Config) {
     let layout = Layout {
         mode: IndexMode::Lexical,
@@ -222,6 +251,7 @@ fn scale(c: &mut Criterion) {
 
         let index = InvertedIndex::new_fielded(&root, &config, Some(&root));
         assert_eq!(index.num_docs(), *docs);
+        candidates(c, &root, size, &index);
         compressed(c, size, &index);
         let mut rank = c.benchmark_group(format!("rank/{size}"));
         let rare = fixture.examples[0]["query"].as_str().unwrap();
