@@ -5,7 +5,7 @@ import re
 import subprocess
 
 
-def searches(issue):
+def searches(issue, *, formats=False):
     title = next(line.strip(' #\t') for line in issue.splitlines() if line.strip(' #\t'))
     words = re.findall(r'[^\W\d]\w{2,}', issue)
     counts = Counter(words)
@@ -20,11 +20,21 @@ def searches(issue):
     literals = sorted((w for w in counts if len(w) <= 64), key=priority, reverse=True)[:3]
     if not literals:
         literals = [title[:64]]
-    return {
+    queries = {
         'title': title,
         'literals': ' '.join(literals),
         'issue': issue,
-    }, literals
+    }
+    if formats:
+        # Paired observations of this issue. No target paths or project metadata.
+        queries.update(
+            request='Find the code relevant to this issue:\n\n' + issue,
+            markdown='## Summary\n\n' + issue,
+            tagged='<issue>\n' + issue + '\n</issue>',
+            subject='Subject: ' + issue,
+            collapsed=' '.join(issue.split()),
+        )
+    return queries, literals
 
 
 def ripgrep(root, literals):

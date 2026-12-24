@@ -187,8 +187,8 @@ def evaluation_tree(cache, task, transient):
         yield dest
 
 
-def session(cache, task, strategy, binary, timeout):
-    queries, literals = searches(task['issue'])
+def session(cache, task, strategy, binary, timeout, formats=False):
+    queries, literals = searches(task['issue'], formats=formats)
     elapsed = 0.0
     if strategy == 'recorded':
         literals = trajectories.probes(trajectories.checked(cache, task['id']))
@@ -225,7 +225,7 @@ def direct_probes(root, selection):
 
 
 def evaluate(cache, task, binary, algo, timeout, lines=None, pipeline=False, strategy='fixed',
-             transport='lines', context_lines=None, dest=None, selection=None):
+             transport='lines', context_lines=None, dest=None, selection=None, formats=False):
     dest = dest or task_dir(cache, task)
     data = json.loads((dest / f"{task['id']}.json").read_text())
     if 'language' in task:
@@ -234,6 +234,10 @@ def evaluate(cache, task, binary, algo, timeout, lines=None, pipeline=False, str
         raise ValueError('prepared evidence differs from pinned input')
     if 'issue' in task and data['queries']['issue'] != task['issue']:
         raise ValueError('prepared issue differs from pinned input')
+    if formats:
+        if searches(task['issue']) != (data['queries'], data['literals']):
+            raise ValueError('prepared queries differ from pinned input')
+        data['queries'], _ = searches(task['issue'], formats=True)
     if pipeline or strategy != 'fixed':
         data['issue_hash'] = digest(task['issue'])
         data['probes'] = strategy
@@ -354,7 +358,8 @@ def run(args, selected):
                 if old is None:
                     pending.append((job, tag, output))
                     continue
-                _, fingerprint, _ = selection or session(job.cache, task, job.probes, job.binary, job.timeout)
+                _, fingerprint, _ = selection or session(job.cache, task, job.probes, job.binary,
+                                                         job.timeout, job.formats)
                 if old['base'] != task['base'] or old['query_hash'] != fingerprint:
                     raise ValueError('cannot resume a different benchmark')
             if not pending:
@@ -364,7 +369,7 @@ def run(args, selected):
                 for job, tag, output in pending[::1 if turn % 2 == 0 else -1]:
                     row = evaluate(job.cache, task, job.binary, job.algo, job.timeout, job.lines,
                                    job.action == 'agent', job.probes, job.transport, job.context_lines, dest,
-                                   probes)
+                                   probes, job.formats)
                     row.update(binary=tag, algo=job.algo, split=job.split, mode=job.action)
                     if job.action == 'run':
                         row['corpus_policy'] = CORPUS_POLICY
@@ -386,6 +391,8 @@ def main():
     parser.add_argument('--algo')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--resume', action='store_true')
+    parser.add_argument('--formats', action='store_true',
+                        help='also search five presentations of each issue in the same index')
     parser.add_argument('--transient', action='store_true',
                         help='materialize missing pre-fix trees one at a time and release them after scoring')
     parser.add_argument('--reference', nargs=2, type=Path, metavar=('BINARY', 'OUTPUT'),
@@ -399,6 +406,8 @@ def main():
     budget.add_argument('--lines', type=int, help='measure predicted ranges at this per-file line budget')
     budget.add_argument('--context-lines', type=int, help='measure ranges sharing this many lines per query')
     args = parser.parse_args()
+    if args.formats and (args.action != 'run' or args.probes != 'fixed'):
+        parser.error('--formats requires run with fixed probes')
     if args.transient and args.action not in ('run', 'agent'):
         parser.error('--transient requires run or agent')
     if args.reference and args.action != 'run':

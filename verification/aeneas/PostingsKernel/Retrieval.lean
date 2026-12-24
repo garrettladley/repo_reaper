@@ -326,6 +326,19 @@ theorem query_projection {Term Block Stats Result : Type} [DecidableEq Term]
     List.map_congr_left fun t ht => by simp [needed t ht]
   rw [same]
 
+/-- Adding other presentations of an issue to the batch can enlarge its
+    shared vocabulary. It cannot change a previous ranking when document
+    statistics and term blocks are independent of the batch. -/
+theorem extend_queries {Term Block Stats Result : Type} [DecidableEq Term]
+    (get : Term → Option Block) (terms : List Term) (kept extra : Finset Term)
+    (needed : ∀ t ∈ terms, t ∈ kept) (stats : Stats)
+    (rank : Stats → List (Option Block) → Result) :
+    rank stats (terms.map (fun t => if t ∈ kept ∪ extra then get t else none)) =
+      rank stats (terms.map (fun t => if t ∈ kept then get t else none)) := by
+  exact (query_projection get terms (kept ∪ extra)
+      (fun t h => Finset.mem_union_left extra (needed t h)) stats rank).trans
+    (query_projection get terms kept needed stats rank).symm
+
 /-- After comparing the manifest, exactly unchanged rows are reused. A path
     absent from the new tree is dropped. Hash equality implies content equality
     is an assumption, as are a stable input tree and deterministic analysis. -/

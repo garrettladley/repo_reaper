@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from issues import searches
 from report import summarize
 from swebench import PER_REPO, cohort, evaluate, evaluation_tree, isolated_environment, run, session, task_dir
 
@@ -32,7 +33,8 @@ class ExtendedRetrievalTest(unittest.TestCase):
         self.args = argparse.Namespace(cache=root, output=root / 'new.jsonl', binary=root / 'new',
                                        reference=[root / 'old', root / 'old.jsonl'], split='dev',
                                        action='run', timeout=10, algo='code', lines=None, context_lines=210,
-                                       probes='fixed', transport='lines', transient=True, resume=False)
+                                       probes='fixed', transport='lines', transient=True, resume=False,
+                                       formats=False)
         self.args.binary.write_bytes(b'new')
         self.args.reference[0].write_bytes(b'old')
 
@@ -89,8 +91,10 @@ class ExtendedRetrievalTest(unittest.TestCase):
             dest.mkdir()
             (dest / 'id').write_text(task['id'])
 
-        def evaluate(cache, task, binary, algo, timeout, lines, pipeline, strategy, transport, total, dest, selection):
+        def evaluate(cache, task, binary, algo, timeout, lines, pipeline, strategy, transport, total, dest,
+                     selection, formats):
             self.assertIsNone(selection)
+            self.assertFalse(formats)
             self.assertEqual((dest / 'id').read_text(), task['id'])
             self.assertEqual((algo, lines, total), ('code', None, 210) if binary.name == 'new'
                              else (None, None, None))
@@ -125,6 +129,48 @@ class ExtendedRetrievalTest(unittest.TestCase):
             self.args.binary.write_bytes(b'different')
             with self.assertRaises(ValueError):
                 run(self.args, self.tasks)
+
+    def test_formats_share_labels_and_do_not_resume_a_plain_run(self):
+        self.args.formats = True
+        self.args.context_lines = None
+        self.args.transient = False
+        issue = 'Broken `buildFile`\r\n\n  Deuxième ligne.'
+        task = dict(self.tasks[0], issue=issue, repo='owner/name', dataset='multi')
+        dest = task_dir(self.root, task)
+        (dest / 'tree').mkdir(parents=True)
+        original, literals = searches(issue)
+        data = dict(queries=original, literals=literals, relevant={'hidden.py': []}, rg=[])
+        prepared = dest / (task['id'] + '.json')
+        prepared.write_text(json.dumps(data))
+        queries, same = searches(issue, formats=True)
+        self.assertEqual(same, literals)
+        self.assertEqual({k: queries[k] for k in original}, original)
+        self.assertEqual(queries['collapsed'], 'Broken `buildFile` Deuxième ligne.')
+        for style in ('markdown', 'request', 'subject', 'tagged'):
+            self.assertIn(issue, queries[style])
+
+        def search(argv, **kwargs):
+            payload = Path(argv[argv.index('--eval-data') + 1]).read_text()
+            self.assertNotIn('hidden.py', payload)
+            examples = json.loads(payload)['examples']
+            self.assertEqual([row['query'] for row in examples], list(queries.values()))
+            self.assertTrue(all(row['results'] == [] for row in examples))
+            result = [dict(query=q, retrieved_docs=[]) for q in queries.values()]
+            return json.dumps(dict(file_retrieval=dict(queries=result)))
+
+        with patch('swebench.subprocess.check_output', side_effect=search) as cmd, redirect_stderr(io.StringIO()):
+            run(self.args, [task])
+            self.assertEqual(cmd.call_count, 2)
+            self.args.resume = True
+            run(self.args, [task])
+            self.assertEqual(cmd.call_count, 2)
+            self.args.formats = False
+            with self.assertRaisesRegex(ValueError, 'different benchmark'):
+                run(self.args, [task])
+        self.assertEqual(json.loads(prepared.read_text()), data)
+        row = json.loads(self.args.output.read_text())
+        self.assertEqual(row['relevant'], data['relevant'])
+        self.assertEqual(set(row['ranked']), {*queries, 'rg'})
 
     def test_direct_queries_hide_issue_and_fix_and_share_one_selector(self):
         self.args.probes = 'suggested'

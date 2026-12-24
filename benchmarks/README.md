@@ -30,6 +30,25 @@ For a paired comparison, repeat `run` with a new output name and pass
 binary and `--algo NAME` for a named ranker. A stopped run can use `--resume`.
 Reserve `--split test` for evaluating a fixed design.
 
+## Check sensitivity to issue formatting
+
+Add `--formats` to a direct `run` with fixed probes. This reuses each
+revision and its labels for all eight ranked searches in one batch.
+
+```sh
+python3 benchmarks/swebench.py run --split dev --formats --output target/formats-dev.jsonl
+python3 benchmarks/report.py target/formats-dev.jsonl -k 10
+```
+
+Compare each format with `issue` within its repository. The five extra
+queries put a request, a Markdown heading, an XML tag or an email subject
+label around the issue, or collapse all whitespace to single spaces.
+The last transformation can erase meaningful whitespace in code. These
+are dependent observations of **one** issue. A single-line issue can even
+be unchanged by collapsing whitespace. Keep the scores separate and
+compare executables with `--formats` enabled on both. Agent sessions
+and probe-only runs have their own query protocol.
+
 ## Additional task sources
 
 Keep the default 800 issues unchanged. Two optional panels use the same
