@@ -163,6 +163,7 @@ mutant widen-last-digit read_long_word 'byte >= 16' 'byte >= 17' vbyte
 mutant skip-middle-digit short_posting 'if (a | b | c)' 'if (a | c)' vbyte
 mutant discard-low-bit vbyte_head 'value % 128' 'value % 127' vbyte
 mutant skip-start-offset posting_range 'count > size as u64 - offset' 'count > size as u64' vbyte
+mutant accept-whole-numbers dotted_version '    digit && dot' '    digit || dot' marker
 
 if [[ $failures -gt 0 ]]; then
     echo "$failures mutant checks failed"

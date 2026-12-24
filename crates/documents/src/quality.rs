@@ -3,7 +3,7 @@ use std::{
     path::{Component, Path},
 };
 
-use repo_reaper_search_kernel::header_marker;
+use repo_reaper_search_kernel::{dotted_version, header_marker};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct StaticQualitySignals {
@@ -64,11 +64,11 @@ impl StaticQualitySignals {
             role,
             vendor,
             mut generated,
+            config_or_manifest,
+            entry_point,
         } = classify(&normalized_path, file_name, original_name);
         generated |= content.len() > 16384 && !content.as_bytes()[..8192].contains(&b'\n');
-        let entry_point = is_entry_point(file_name);
         let readme = file_name == "readme.md" || file_name == "readme";
-        let config_or_manifest = is_config_or_manifest(file_name);
         let mut public_entry_point = false;
         let mut reference_count = 0;
         for (number, line) in content.lines().enumerate() {
@@ -198,6 +198,8 @@ struct Classification {
     role: DocumentRole,
     generated: bool,
     vendor: bool,
+    config_or_manifest: bool,
+    entry_point: bool,
 }
 
 fn classify(path: &str, name: &str, original: &str) -> Classification {
@@ -223,8 +225,13 @@ fn classify(path: &str, name: &str, original: &str) -> Classification {
     let mut example = false;
     for component in path.rsplit('/').skip(1) {
         match component {
-            "vendor" | "node_modules" | "third_party" | "target" | "dist" | "build" => {
-                vendor = true
+            "vendor" | "node_modules" | "third_party" | "third-party" | "target" | "dist"
+            | "build" => vendor = true,
+            "static" | "assets" | "public" => {
+                vendor |= stem.rsplit_once(['-', '_']).is_some_and(|(name, value)| {
+                    !name.is_empty()
+                        && dotted_version(value.strip_prefix('v').unwrap_or(value).as_bytes())
+                });
             }
             "gen" | "generated" => generated = true,
             "tests" | "test" | "testing" | "__tests__" | "spec" | "specs" | "fixtures"
@@ -254,31 +261,15 @@ fn classify(path: &str, name: &str, original: &str) -> Classification {
         role,
         generated,
         vendor,
+        entry_point: stem.len() < name.len() && matches!(stem, "main" | "lib" | "mod" | "index"),
+        config_or_manifest: matches!(name, "dockerfile" | "makefile" | "justfile" | "readme.md")
+            || matches!(
+                suffix,
+                "yaml" | "yml" | "toml" | "json" | "conf" | "cfg" | "ini"
+            )
+            || name.starts_with('.')
+            || name.contains(".config."),
     }
-}
-
-fn is_entry_point(file_name: &str) -> bool {
-    matches!(
-        file_name.rsplit_once('.'),
-        Some(("main" | "lib" | "mod" | "index", _))
-    )
-}
-
-fn is_config_or_manifest(file_name: &str) -> bool {
-    matches!(
-        file_name,
-        "cargo.toml"
-            | "pyproject.toml"
-            | "package.json"
-            | "tsconfig.json"
-            | "dockerfile"
-            | "makefile"
-            | "justfile"
-            | "readme.md"
-    ) || file_name.ends_with(".yaml")
-        || file_name.ends_with(".yml")
-        || file_name.ends_with(".toml")
-        || file_name.ends_with(".json")
 }
 
 fn public_declaration(line: &str) -> bool {
@@ -314,6 +305,56 @@ mod tests {
     use std::path::Path;
 
     use super::StaticQualitySignals;
+
+    #[test]
+    fn releases_are_vendor_hints_only_in_asset_directories() {
+        let is_vendor = |path: &str| StaticQualitySignals::analyze(Path::new(path), "", 0).vendor;
+        for path in [
+            "docs/static/widget-1.7.js",
+            "public/Lib_v2.3.1.css",
+            "ui/ASSETS/tool-V10.0.bin",
+            "third-party/client.src",
+        ] {
+            assert!(is_vendor(path), "{path}");
+        }
+        for path in [
+            "src/widget-1.7.js",
+            "static/widget-1.js",
+            "public/report-2.0-beta.src",
+            "assets/chart-1..2.js",
+            "static/my-widget.js",
+            "static/-2.0.src",
+        ] {
+            assert!(!is_vendor(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn configuration_hints_respect_filename_boundaries() {
+        let config =
+            |path: &str| StaticQualitySignals::analyze(Path::new(path), "", 0).config_or_manifest;
+        for path in [
+            "client.INI",
+            "service.conf",
+            "app.cfg",
+            "build.config.zz",
+            ".style.dist.abc",
+            ".editorconfig",
+            "pkg/.env.local",
+            "package.json",
+        ] {
+            assert!(config(path), "{path}");
+        }
+        for path in [
+            "config.zz",
+            "reconfig.zz",
+            "configuration/bar.abc",
+            "x.dist.txt",
+            "data.conflict",
+        ] {
+            assert!(!config(path), "{path}");
+        }
+    }
 
     #[test]
     fn only_header_notices_and_generated_paths_trigger_the_penalty() {

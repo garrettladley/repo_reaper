@@ -20,7 +20,7 @@ mod record;
 pub use lines::{adjacent_lines, advance_line, checked_line_range, line_in_block};
 pub use record::path_size;
 mod marker;
-pub use marker::header_marker;
+pub use marker::{dotted_version, header_marker};
 mod mask;
 pub use mask::{align_starts, record_bit};
 mod neighbors;

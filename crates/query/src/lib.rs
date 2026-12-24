@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-pub use hints::{CodeHints, Mention};
+pub use hints::{CodeHints, Mention, has_file_suffix};
 pub use probes::suggest_literals;
 use repo_reaper_tokenizer::{AnalyzerProfile, Config, n_gram_transform};
 use repo_reaper_types::{AnalyzerField, FileType, Term};

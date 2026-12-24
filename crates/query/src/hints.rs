@@ -3,6 +3,13 @@ use std::collections::{HashMap, HashSet};
 
 use repo_reaper_tokenizer::{lexemes, tokenize_identifier};
 
+/// A plausible source basename for path and line hints. This includes
+/// dotfiles and avoids interpreting a numeric version as an extension.
+pub fn has_file_suffix(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, suffix)| suffix.chars().any(char::is_alphabetic))
+}
+
 /// How an exact normalized word occurs in the query.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
@@ -81,12 +88,12 @@ impl CodeHints {
             .filter(|s| s.contains('.') && s.len() < 1024)
             .take(128)
         {
-            let path = reference.trim_matches(['.', '/', '\\']).replace('\\', "/");
+            let path = reference
+                .trim_start_matches(['/', '\\'])
+                .trim_end_matches(['.', '/', '\\'])
+                .replace('\\', "/");
             let file = path.rsplit('/').next().unwrap_or_default();
-            if let Some((stem, ext)) = file.rsplit_once('.')
-                && !stem.is_empty()
-                && ext.bytes().any(|c| c.is_ascii_alphabetic())
-            {
+            if has_file_suffix(file) {
                 names.paths.entry(file.to_owned()).or_default().push(path);
             }
         }
@@ -124,6 +131,15 @@ mod tests {
 
     use super::CodeHints;
     use crate::AnalyzedQuery;
+
+    #[test]
+    fn file_hints_preserve_leading_dots_and_unicode_extensions() {
+        let hints = CodeHints::parse(r"Read .buildrc, src/.env:2 and .github\ci.設定. 2.1:55");
+        assert_eq!(hints.paths[".buildrc"], [".buildrc"]);
+        assert_eq!(hints.paths[".env"], ["src/.env"]);
+        assert_eq!(hints.paths["ci.設定"], [".github/ci.設定"]);
+        assert_eq!(hints.paths.len(), 3);
+    }
 
     #[test]
     fn concurrent_readers_and_expansions_share_the_original_analysis() {

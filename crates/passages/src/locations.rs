@@ -61,8 +61,7 @@ impl<'a> Location<'a> {
             return None;
         }
         let name = path.rsplit(['/', '\\']).next()?;
-        let (stem, ext) = name.rsplit_once('.')?;
-        if stem.is_empty() || !ext.chars().any(char::is_alphabetic) {
+        if !repo_reaper_query::has_file_suffix(name) {
             return None;
         }
         let path = if path.contains('\\') {

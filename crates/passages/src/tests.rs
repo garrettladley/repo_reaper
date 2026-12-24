@@ -140,6 +140,18 @@ fn explicit_locations_stay_within_their_file_and_block() {
 }
 
 #[test]
+fn a_dotfile_reference_targets_just_that_basename() {
+    let hints = Location::parse(".env:42 and .settings/ci.設定#L24");
+    assert_eq!(hints.len(), 2);
+    assert_eq!(
+        hints[0].within(Path::new(".settings/ci.設定"), 20, 5),
+        Some(5)
+    );
+    assert_eq!(hints[1].within(Path::new("src/.env"), 41, 2), Some(2));
+    assert_eq!(hints[1].within(Path::new("src/local.env"), 41, 2), None);
+}
+
+#[test]
 fn malformed_and_unrelated_text_cannot_create_an_anchor() {
     let malformed = "2025.10.1:17 3:30 line 123 file.rs:0 file.go:-1 fn(15) main.cpp:12345678901 log.js:4x file.c#L";
     assert!(Location::parse(malformed).is_empty());

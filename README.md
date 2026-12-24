@@ -87,7 +87,12 @@ and content matches. An explicit path or a request for tests or documentation
 changes how it weights those files. In a multi-line issue the first nonempty
 line and inline code have more influence on file selection. Stack traces use
 path suffixes, so a checkout prefix can differ. A trace mentioning a test
-preserves its role weighting. Excerpt selection gives more relative weight
+preserves its role weighting. A direct path query can target a dotfile
+such as `.env` or a specific line such as `.env:20`. The default source
+preference treats dotfiles and common settings formats as configuration.
+It also downweights versioned bundles such as `static/widget-3.1.js`
+as likely third-party code. These are filename heuristics.
+Excerpt selection gives more relative weight
 to reproduction details in the body. Each stage keeps at most 128 matching terms by weighted
 inverse document frequency and uses a stable path tie-breaker. Quoted phrases
 in single-line searches get a bounded proximity bonus. For other searches

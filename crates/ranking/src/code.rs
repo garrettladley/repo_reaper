@@ -502,6 +502,21 @@ mod tests {
     }
 
     #[test]
+    fn an_explicit_path_or_configuration_request_overrides_source_preference() {
+        use repo_reaper_documents::{DocumentCatalog, DocumentRegistry, StaticQualitySignals};
+        let mut docs = DocumentRegistry::new();
+        for path in ["service.conf", "tool.cfg", ".buildrc", "release.config.z"] {
+            let id = docs.insert_or_update(Path::new(path).into(), 0, 0);
+            let mut doc = docs.get(id).unwrap().clone();
+            doc.quality_signals = StaticQualitySignals::analyze(&doc.path, "", 0);
+            let score = |q| context_weight(&CodeHints::parse(q), &doc);
+            assert!(score("worker retries") < 1.0);
+            assert!(score("configure worker retries") > 1.0);
+            assert!(score(path) > 1.0);
+        }
+    }
+
+    #[test]
     fn file_and_passage_weights_preserve_incidental_evidence() {
         let names = CodeHints::parse("fix `alpha` beta\ngamma");
         let info = QueryTerm {
