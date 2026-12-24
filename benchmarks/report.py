@@ -107,6 +107,7 @@ def summarize(rows, baseline=None, k=10):
         summary['reranking'] = paired(rows, compare('agent').values(), compare('count'), 'recall')
         summary['rg_seconds'] = sum(v['rg_seconds'] for v in rows.values())
         summary['rerank_seconds'] = sum(v['rerank_seconds'] for v in rows.values())
+        summary['suggest_seconds'] = sum(v.get('suggest_seconds', 0.0) for v in rows.values())
         def candidates(row, i):
             steps = row['candidate_counts']
             return steps[min(i, len(steps) - 1)] if steps else 0

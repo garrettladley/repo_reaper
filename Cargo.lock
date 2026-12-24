@@ -1212,6 +1212,7 @@ version = "0.1.0"
 name = "repo-reaper-query"
 version = "0.1.0"
 dependencies = [
+ "quickcheck",
  "rayon",
  "repo-reaper-tokenizer",
  "repo-reaper-types",

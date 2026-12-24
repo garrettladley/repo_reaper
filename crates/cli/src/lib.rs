@@ -48,6 +48,9 @@ struct Args {
     /// Read JSON string queries on stdin and emit one JSON array per line using a fixed index
     #[arg(long, conflicts_with_all = ["evaluate", "stats", "stdin", "rg_json", "query_log"])]
     batch: bool,
+    /// Suggest fixed search strings from an issue without opening the repository
+    #[arg(long, requires = "query", conflicts_with_all = ["files", "explain", "rg_json", "stdin", "index_dir", "path", "query_log"])]
+    suggest: bool,
     /// Include per-term, field, positional and quality scores in JSON
     #[arg(long, requires = "json_output")]
     explain: bool,
@@ -142,6 +145,7 @@ enum CliMode<'a> {
     Evaluate,
     Stats,
     Batch,
+    Suggest { issue: &'a str },
     RankedOneShot { query: &'a str },
     Live,
 }
@@ -180,6 +184,9 @@ impl Args {
         }
 
         if let Some(query) = &self.query {
+            if self.suggest {
+                return CliMode::Suggest { issue: query };
+            }
             return CliMode::RankedOneShot { query };
         }
 
@@ -266,6 +273,20 @@ pub fn run_cli() -> Result<ExitCode> {
         CliMode::Batch => {
             ranked::batch(&args, &config())?;
             true
+        }
+        CliMode::Suggest { issue } => {
+            let literals = repo_reaper_query::suggest_literals(issue, &config(), args.top_n);
+            let mut out = BufWriter::new(io::stdout().lock());
+            if args.json {
+                serde_json::to_writer(&mut out, &literals)?;
+                writeln!(out)?;
+            } else {
+                for literal in &literals {
+                    writeln!(out, "{literal}")?;
+                }
+            }
+            out.flush()?;
+            !literals.is_empty()
         }
         CliMode::RankedOneShot { query } => ranked::run(&args, &config(), query)?,
         CliMode::Live => {

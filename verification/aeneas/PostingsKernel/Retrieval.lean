@@ -673,3 +673,36 @@ theorem candidate_ceiling {File : Type} [DecidableEq File]
   exact Finset.mem_inter.mpr ⟨inside h, g⟩
 
 end Retrieval
+
+namespace Retrieval
+
+/-- Normalized keys in priority order, with first occurrence winning. -/
+def unseen {Key : Type} [DecidableEq Key] (seen : Finset Key) : List Key → List Key
+  | [] => []
+  | k :: ks => if k ∈ seen then unseen seen ks else k :: unseen (insert k seen) ks
+
+theorem unseen_spec {Key : Type} [DecidableEq Key] (seen : Finset Key) (ks : List Key) :
+    (unseen seen ks).Nodup ∧ ∀ k, k ∈ unseen seen ks ↔ k ∈ ks ∧ k ∉ seen := by
+  induction ks generalizing seen with
+  | nil => simp [unseen]
+  | cons x xs ih =>
+    by_cases h : x ∈ seen
+    · rw [unseen, ite_eq_left h]
+      refine ⟨(ih seen).1, fun k => ?_⟩
+      rw [(ih seen).2, List.mem_cons]
+      grind
+    · rw [unseen, ite_eq_right h]
+      obtain ⟨unique, members⟩ := ih (insert x seen)
+      refine ⟨List.nodup_cons.mpr ⟨by simp [members], unique⟩, fun k => ?_⟩
+      simp only [List.mem_cons, members, Finset.mem_insert]
+      grind
+
+theorem probe_budget {Key : Type} [DecidableEq Key] (ks : List Key) (n : ℕ) :
+    let selected := (unseen ∅ ks).take n
+    selected.Nodup ∧ selected.length ≤ n ∧ ∀ k ∈ selected, k ∈ ks := by
+  dsimp only
+  obtain ⟨unique, members⟩ := unseen_spec ∅ ks
+  exact ⟨unique.sublist (List.take_sublist _ _), by simp,
+    fun k h => ((members k).mp (List.mem_of_mem_take h)).1⟩
+
+end Retrieval

@@ -27,6 +27,28 @@ fn hits(output: Output) -> Vec<Value> {
 }
 
 #[test]
+fn suggests_literal_arguments_without_opening_the_checkout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let query = "readPacket alpha_beta\nfooter";
+    let result = search(
+        tmp.path(),
+        &["--suggest", "--json", "-n2", "-d", "absent", query],
+    );
+    assert_eq!(hits(result), ["readPacket", "alpha_beta"]);
+    let plain = search(tmp.path(), &["--suggest", "-n1", query]);
+    assert_eq!(plain.stdout, b"readPacket\n");
+    let empty = search(tmp.path(), &["--suggest", "--json", "1 2 3"]);
+    assert_eq!(empty.status.code(), Some(1));
+    assert_eq!(empty.stdout, b"[]\n");
+    assert_eq!(
+        search(tmp.path(), &["--suggest", "--stdin", query])
+            .status
+            .code(),
+        Some(2)
+    );
+}
+
+#[test]
 fn cli_excerpts_are_exact_root_relative_and_explained() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

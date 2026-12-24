@@ -131,6 +131,13 @@ and reconciles on the next query. Query logging is opt-in with
 
 ## Rank ripgrep results
 
+To choose starting points from an issue, run
+`target/release/rr --suggest --json -n3 -- 'Handle readPacket errors in parse_header'`.
+This reads only the text you supply. It favors title mentions and code-like
+names, breaking ties by first appearance. The result is an array of literal
+strings. Pass each as a separate `rg -F -e` argument. With plain output there
+is one suggestion per line. Exit status 1 means there were no suggestions.
+
 ```sh
 rg --json -C 3 -F 'doc_freq' crates | target/release/rr --stdin --json 'weight rare terms' crates
 target/release/rr --rg-json matches.jsonl 'weight rare terms' crates

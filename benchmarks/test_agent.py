@@ -3,8 +3,23 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
 
-from agent import replay
+from agent import replay, suggest
+
+
+class SuggestTest(unittest.TestCase):
+    def test_only_issue_reaches_the_selector(self):
+        with patch('agent.subprocess.run') as proc:
+            proc.return_value = SimpleNamespace(returncode=0, stdout=b'["foo","bar"]')
+            self.assertEqual(suggest('rr', '--leading-flag', 10), ['foo', 'bar'])
+            self.assertEqual(proc.call_args.args[0],
+                             ['rr', '--suggest', '--json', '-n3', '--', '--leading-flag'])
+            for bad in [b'["a","a"]', b'[null]', b'[""]', b'["a","b","c","d"]', b'[]']:
+                proc.return_value = SimpleNamespace(returncode=0, stdout=bad)
+                with self.assertRaises(ValueError):
+                    suggest('rr', 'select terms', 10)
 
 
 @unittest.skipUnless(shutil.which('rg'), 'needs ripgrep')

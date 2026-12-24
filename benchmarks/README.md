@@ -153,6 +153,16 @@ subprocesses, including JSON I/O and excluding offline label checks and
 Python event counting. This simulates an agent's search choices. It uses
 no observed click data or gold-derived queries.
 
+The default `--probes fixed` keeps query selection constant across versions.
+To evaluate query selection as well, use the same split with
+`--probes suggested`. This asks `rr --suggest --json -n3` for search strings
+from the issue text alone, before replaying the same fixed-string commands.
+The selector favors the title, inline code, calls and identifier shapes.
+The timing includes a separate process for suggestion. Compare the candidate
+funnel and total time alongside recall. A larger pool gives the ranker more
+opportunities and costs more to process. Compare reranking to `count`
+within each pool.
+
 ## Recorded search arguments
 
 An optional replay uses the [published Verified run](https://github.com/SWE-bench/experiments/tree/main/evaluation/verified/20250726_mini-v1.0.0_gpt-4.1-2025-04-14)

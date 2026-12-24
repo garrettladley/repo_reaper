@@ -153,15 +153,21 @@ def prepare(cache, task):
     print(task['id'], data['files'], data['bytes'], 'excluded targets:', data['missing'], flush=True)
 
 
-def session(cache, task, strategy):
+def session(cache, task, strategy, binary, timeout):
     queries, literals = searches(task['issue'])
+    elapsed = 0.0
     if strategy == 'recorded':
         literals = trajectories.probes(trajectories.checked(cache, task['id']))
         inputs = dict(issue=task['issue'], probes=strategy, literals=literals,
                       source=trajectories.DIGESTS[task['id']])
+    elif strategy == 'suggested':
+        start = time.perf_counter()
+        literals = agent.suggest(binary, task['issue'], timeout)
+        elapsed = time.perf_counter() - start
+        inputs = dict(issue=task['issue'], probes=strategy, literals=literals)
     else:
         inputs = queries
-    return literals, digest(json.dumps(inputs, sort_keys=True))
+    return literals, digest(json.dumps(inputs, sort_keys=True)), elapsed
 
 
 def evaluate(cache, task, binary, algo, timeout, lines=None, pipeline=False, strategy='fixed'):
@@ -170,9 +176,11 @@ def evaluate(cache, task, binary, algo, timeout, lines=None, pipeline=False, str
     if pipeline:
         if data['queries']['issue'] != task['issue']:
             raise ValueError('prepared issue differs from pinned input')
-        data['literals'], data['query_hash'] = session(cache, task, strategy)
+        data['literals'], data['query_hash'], elapsed = session(cache, task, strategy, binary, timeout)
         data['probes'] = strategy
         agent.evaluate(cache, dest / 'tree', task, data, binary, algo, timeout, lines)
+        data['suggest_seconds'] = elapsed
+        data['seconds'] += elapsed
         data.pop('queries')
         data.pop('literals')
         data.pop('rg')
@@ -234,7 +242,7 @@ def run(args, selected):
         for task in selected:
             if task['id'] in previous:
                 old = previous[task['id']]
-                _, fingerprint = session(args.cache, task, args.probes)
+                _, fingerprint, _ = session(args.cache, task, args.probes, args.binary, args.timeout)
                 if old['base'] != task['base'] or old['query_hash'] != fingerprint:
                     raise ValueError('cannot resume a different benchmark')
                 continue
@@ -255,13 +263,15 @@ def main():
     parser.add_argument('--algo')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--resume', action='store_true')
-    parser.add_argument('--probes', choices=['fixed', 'recorded'], default='fixed',
-                        help='use issue-only literals or an archived agent search prefix')
+    parser.add_argument('--probes', choices=['fixed', 'recorded', 'suggested'], default='fixed',
+                        help='fixed issue-only literals, archived searches or CLI suggestions')
     parser.add_argument('--timeout', type=int, default=240)
     parser.add_argument('--lines', type=int, help='also measure predicted ranges at this line budget')
     args = parser.parse_args()
     if args.probes != 'fixed' and args.action not in ('fetch', 'agent'):
         parser.error('--probes is only valid with fetch and agent')
+    if args.probes == 'suggested' and args.action != 'agent':
+        parser.error('--probes suggested requires agent')
     if args.action == 'agent' and args.lines is None:
         args.lines = 21
     if args.lines is not None and args.lines < 1:

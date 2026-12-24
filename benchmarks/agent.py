@@ -10,6 +10,22 @@ from passages import edits, fixed_window, validate
 CONTEXT = 3
 
 
+def suggest(binary, issue, timeout):
+    """Ask the CLI for literals using only the raw issue."""
+    result = subprocess.run([binary, '--suggest', '--json', '-n3', '--', issue],
+                            stdout=subprocess.PIPE, timeout=timeout)
+    if result.returncode not in (0, 1):
+        raise RuntimeError(f'suggestion failed with {result.returncode}')
+    words = json.loads(result.stdout)
+    if (not isinstance(words, list) or len(words) > 3
+            or any(not isinstance(word, str) or not word or len(word) > 64
+                   or any(c in word for c in '\x00\r\n') for word in words)
+            or len(set(words)) != len(words)
+            or bool(words) != (result.returncode == 0)):
+        raise ValueError('invalid suggested search strings')
+    return words
+
+
 def replay(root, literals, stream, timeout):
     """Execute one independent fixed-string command per literal without shell interpolation."""
     counts = Counter()
