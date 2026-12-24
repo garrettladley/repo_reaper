@@ -92,4 +92,37 @@ theorem overlap (a b x y : ℕ) (ordered : a ≤ b) (gold : x ≤ y) :
   · rintro ⟨line,left,right,lo,hi⟩
     omega
 
+/- The coverage evaluator first orders unique file/line pairs by arrival.
+   Each line has a fixed natural token cost. -/
+def takeBudget (cost : Evidence.Hit → ℕ) : ℕ → List Evidence.Hit → List Evidence.Hit
+  | _, [] => []
+  | budget, hit :: rest =>
+      if cost hit ≤ budget then hit :: takeBudget cost (budget - cost hit) rest else []
+
+theorem fits (cost : Evidence.Hit → ℕ) (hits : List Evidence.Hit) (budget : ℕ) :
+    ((takeBudget cost budget hits).map cost).sum ≤ budget := by
+  induction hits generalizing budget with
+  | nil => simp [takeBudget]
+  | cons hit rest ih =>
+    by_cases h : cost hit ≤ budget
+    · simp only [takeBudget, ite_eq_left h, List.map_cons, List.sum_cons]
+      have := ih (budget - cost hit)
+      omega
+    · simp [takeBudget, h]
+
+/-- The first unaffordable line ends this budget, even if later lines fit. -/
+theorem cutoff (cost : Evidence.Hit → ℕ) (before after : List Evidence.Hit)
+    (hit : Evidence.Hit) (budget : ℕ) (ok : (before.map cost).sum ≤ budget)
+    (over : budget < (before.map cost).sum + cost hit) :
+    takeBudget cost budget (before ++ hit :: after) = before := by
+  induction before generalizing budget with
+  | nil =>
+    simp only [List.map_nil, List.sum_nil, zero_add] at over
+    simp [takeBudget, Nat.not_le.mpr over]
+  | cons first rest ih =>
+    simp only [List.map_cons, List.sum_cons] at ok over
+    have enough : cost first ≤ budget := by omega
+    simp only [List.cons_append, takeBudget, ite_eq_left enough, List.cons.injEq, true_and]
+    exact ih (budget - cost first) (by omega) (by omega)
+
 end Retrieval.Discovery

@@ -108,6 +108,82 @@ in `task_sources.py` and `task_sources.sha256`. The original Parquet files
 are used to reserve their repository names. Once fetched, subsequent
 prepare and run commands work offline.
 
+## Public query adapters
+
+Keep the source corpus separate from questions, labels, predictions, caches
+and receipts. Both adapters work on local data. Run the examples below from
+the workspace root after building the release binary. The inputs live in
+`target/public` and the two output directories should initially be absent.
+
+### CoSQA
+
+Use the code map and development split from the
+[pinned retrieval data](https://github.com/Jun-jie-Huang/CoCLR/tree/14ebcacf9e9bc3e7109102632bc63047876f27d2/data/search).
+The 500 questions share a pool of 6,267 snippets. The default layout assigns
+filenames in SHA-256 order, independently of the labels. Different filenames
+can change path matches and tie breaks. Keep the receipt for each run.
+
+```sh
+python3 -B benchmarks/cosqa.py prepare target/public/code_idx_map.txt \
+  target/public/cosqa-retrieval-dev-500.json target/cosqa --split dev
+python3 -B - <<'PY' > target/snippets.jsonl
+from pathlib import Path
+import json, subprocess
+
+root = Path('target/cosqa')
+questions = list(map(json.loads, (root / 'queries.jsonl').read_bytes().splitlines()))
+payload = ''.join(json.dumps(q['query']) + '\n' for q in questions).encode()
+cmd = ['target/release/rr', '--batch', '--files', '-n', '100', '-d', root / 'corpus']
+rows = subprocess.check_output(cmd, input=payload).splitlines()
+assert len(rows) == len(questions)
+for q, row in zip(questions, rows):
+    print(json.dumps(dict(id=q['id'], paths=[hit['path'] for hit in json.loads(row)])))
+PY
+python3 -B benchmarks/cosqa.py score target/cosqa target/snippets.jsonl
+```
+
+Count distinct file paths in first-seen order. Supply one response per
+question, including an explicit `error` or `timeout` row for a failed query.
+The example stops if the batch itself fails. The scorer refuses missing or
+duplicate IDs and checks the prepared snippets before scoring.
+
+### RepoQA
+
+Use the compressed [June 23, 2024 release](https://github.com/evalplus/repoqa_release/releases/tag/2024-06-23).
+Scoring needs `tiktoken` (tested with 0.11.0) and a locally cached
+`o200k_base` vocabulary. This example checks one development question.
+
+```sh
+printf '%s\n' '["python-psf__black-00"]' >target/selection.json
+python3 -B benchmarks/repoqa.py prepare target/public/repoqa.json.gz target/repoqa \
+  --ids target/selection.json >target/questions.jsonl
+python3 -B - <<'PY' >target/passages.jsonl
+import json, subprocess
+
+with open('target/questions.jsonl') as questions:
+    for line in questions:
+        q = json.loads(line)
+        cmd = ['target/release/rr', '--json', '-n', '50', '-d', q['root'], '--', q['query']]
+        p = subprocess.run(cmd, stdout=subprocess.PIPE)
+        out = dict(id=q['id'], status='error')
+        if p.returncode in (0, 1):
+            out.update(status='complete', results=json.loads(p.stdout))
+        print(json.dumps(out))
+PY
+python3 -B benchmarks/repoqa.py score target/repoqa target/passages.jsonl \
+  --ids target/selection.json >target/coverage.jsonl
+```
+
+Each question points to its own repository. Preparation writes all snapshots
+but emits only selected requests. Scoring checks the first 50 passages
+against the original source, ranks distinct paths and charges each distinct
+file and line coordinate once. A line exceeding the remaining budget ends
+that prefix. The score includes all target lines, including blank lines.
+Missing and failed queries count as misses. File rank and full coverage at
+8,000 tokens are separate measures. The [Lean model](../verification/aeneas/PostingsKernel/Discovery.lean)
+checks the prefix cutoff for given line costs. Tokenization, file checks
+and coordinate conversion are covered by executable tests.
+
 ## Check the sampling effect
 
 The default `--sample balanced` chooses up to six tasks per repository.
