@@ -209,6 +209,7 @@ just mix target/mixture huge target/sources.json 1592642302
 RAYON_NUM_THREADS=1 target/release/rr --evaluate --eval-format json \
   --eval-data target/mixture/eval.json --respect-gitignore false \
   --top-n 10 > target/mixture-report.json
+python3 benchmarks/report_mix.py target/mixture target/mixture-report.json
 ```
 
 The manifest uses one median-sized revision per project and discards the
@@ -234,6 +235,24 @@ rejects symlinks, special files and changes to the expected counts.
 * `mix.json` records the seed, files per project, byte count, extensions,
   number of queries and BLAKE3 digest of the ordered paths and source bytes.
   The generated tree and `eval.json` contain upstream source. Keep them local.
+
+Use `mix.py --split test` with the three balanced test runs after freezing
+the design. The manifest builder checks the partition against a hash of
+each project name. Mixing development and test projects fails.
+
+`report_mix.py` recomputes query means at cutoffs 1, 5 and 10. Pass
+`--baseline previous.json` for an earlier run on the same immutable fixture.
+Both runs must match the indexed file count and all query shapes and labels.
+The tree digest comes from the generator. A count check alone cannot detect
+an in-place source edit. Regenerate the fixture to verify the digest.
+
+Use `--seen earlier/eval.json` once per earlier query bank to report how
+many strings appeared previously, ignoring case. A new string can still come
+from a familiar project. For each project and extension the report counts
+distinct query/file pairs found among the first k results and divides by
+the total number of labeled pairs for that group. It gives each project
+with at least one label equal weight in the separate file recall mean.
+Extensions are filename suffixes. They do not identify a language reliably.
 
 ## Timings and memory
 

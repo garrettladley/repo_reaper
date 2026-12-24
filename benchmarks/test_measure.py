@@ -31,6 +31,14 @@ class RepositoryTest(unittest.TestCase):
                 path.write_text(json.dumps({**row, **change}))
                 with self.assertRaises(ValueError):
                     list(mix.sources([path]))
+            other = next(f'org/{i}' for i in range(50) if split(f'org/{i}') == 'test')
+            path.write_text(json.dumps({**row, 'split': 'test', 'repo': other}))
+            with self.assertRaises(ValueError):
+                list(mix.sources([path]))
+            self.assertEqual(next(mix.sources([path], 'test'))['name'], other)
+            path.write_text(json.dumps({**row, 'split': 'test'}))
+            with self.assertRaises(ValueError):
+                list(mix.sources([path], 'test'))
 
     def test_representatives_ignore_ranks_and_use_deterministic_ties(self):
         rows = [dict(repo=repo, id=ident, bytes=size, score=i)

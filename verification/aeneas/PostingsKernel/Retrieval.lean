@@ -45,6 +45,37 @@ theorem complete (files lines : ℕ) (hits : List Hit) (prior : Finset Hit) :
 
 end Evidence
 
+namespace Groups
+
+/-- Count one pair per distinct query and relevant file. Queries may
+    contribute to several projects or extensions. -/
+def observe (key : ℕ → ℕ) (hit : ℕ → Bool)
+    (state : ℕ → ℕ × ℕ) (pair group : ℕ) : ℕ × ℕ :=
+  if key pair = group then
+    ((state group).1 + (hit pair).toNat, (state group).2 + 1)
+  else state group
+
+theorem totals (key : ℕ → ℕ) (hit : ℕ → Bool)
+    (pairs : List ℕ) (state : ℕ → ℕ × ℕ) (group : ℕ) :
+    pairs.foldl (observe key hit) state group =
+      ((state group).1 + (pairs.filter (fun p => key p == group && hit p)).length,
+       (state group).2 + (pairs.filter (fun p => key p == group)).length) := by
+  induction pairs generalizing state with
+  | nil => simp
+  | cons p tail ih =>
+    rw [List.foldl_cons, ih]
+    by_cases same : key p = group <;> cases h : hit p <;>
+      simp [observe, same, h, Nat.add_assoc, Nat.add_comm]
+
+/-- Replicating a project's entire sample at the same success rate has
+    no effect on the unweighted mean across projects. -/
+theorem equal_weight (hits count copies others projects : ℚ) (hc : 0 < copies) :
+    ((hits * copies) / (count * copies) + others) / projects =
+      (hits / count + others) / projects := by
+  rw [mul_div_mul_right _ _ hc.ne']
+
+end Groups
+
 /-- A repeated path cannot increase the hit count. The cutoff is a slot budget. -/
 theorem f1_bounds {α : Type} [DecidableEq α] (returned relevant : Finset α)
     (k : ℕ) (budget : returned.card ≤ k) :
