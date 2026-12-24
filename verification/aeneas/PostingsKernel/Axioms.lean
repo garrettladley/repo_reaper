@@ -10,6 +10,7 @@ import PostingsKernel.Phrase
 import PostingsKernel.Query
 import PostingsKernel.Discovery
 import PostingsKernel.Comments
+import PostingsKernel.RepeatPhrase
 import PostingsKernel.Proofs
 
 /-! Fails the build on `sorry` or any non-standard axiom. -/

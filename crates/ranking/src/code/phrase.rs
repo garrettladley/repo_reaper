@@ -83,11 +83,14 @@ mod tests {
             }).collect();
             let mut index = InvertedIndex::from_documents(&[]);
             index.add_regions(&regions, &config, IndexMode::Lexical, None);
-            let phrases: &[&str] = match variant % 5 {
+            let phrases: &[&str] = match variant % 8 {
                 0 => &["red blue"],
                 1 => &["red red"],
                 2 => &["blue green red"],
                 3 => &["red blue","blue green","green red"],
+                4 => &["red blue", "red blue"],
+                5 => &["blue green", "red red", "blue green"],
+                6 => &["red red red", "red pink", "red red red"],
                 _ => &["red pink"],
             };
             let text = phrases.iter().map(|s| format!("\"{s}\"")).collect::<Vec<_>>().join(" ");
