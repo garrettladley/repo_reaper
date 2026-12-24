@@ -85,9 +85,41 @@ fn a_partial_repeat_preserves_windows_crossing_the_mismatch() {
                 .collect::<Vec<_>>();
             chars.extend(['X', 'Y', 'Z']);
             assert_eq!(
-                runs::repeat_end(&chars, period as usize),
-                (period + shared.saturating_sub(2)) as usize
+                runs::repeat_end(&chars, period as usize, 0),
+                (if shared < 4 {
+                    period
+                } else {
+                    period + shared - 2
+                }) as usize
             );
+            assert_eq!(string_plan(&chars), exact_literal(&chars));
+        }
+    }
+}
+
+#[test]
+fn repeated_tail_after_a_header_has_exact_windows_and_compact_storage() {
+    for (header, period) in [(1, 64), (32, 65), (33, 257), (300, 1024), (302, 1057)] {
+        let mut chars = (0..header)
+            .map(|i| char::from_u32(i).unwrap())
+            .collect::<Vec<_>>();
+        chars.extend((0..65_536 - header).map(|i| char::from_u32(0x10000 + i % period).unwrap()));
+        let actual = string_plan(&chars);
+        assert_eq!(actual, exact_literal(&chars));
+        let Plan::And(rows) = actual else {
+            panic!("expected trigrams");
+        };
+        assert!(rows.capacity() < chars.len() / 4);
+    }
+}
+
+#[test]
+fn similar_anchors_and_incomplete_blocks_keep_their_boundary_windows() {
+    for header in ["aaaZZZ", "aaZZZ", "abc", "🧑‍💻z"] {
+        let mut chars = header.chars().collect::<Vec<_>>();
+        chars.extend(header.chars().take(3).cycle().take(4093));
+        for n in 0..16 {
+            chars.push(char::from_u32(0x10000 + n).unwrap());
             assert_eq!(string_plan(&chars), exact_literal(&chars));
         }
     }

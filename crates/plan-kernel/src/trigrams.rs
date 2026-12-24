@@ -100,6 +100,51 @@ verus! {
     }
 }
 
+/// Append four consecutive windows with one capacity check.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(
+    requires
+        i + 5 < text.len(),
+        all_occur(old(rows)@, text@),
+        forall|k: int| 0 <= k < i ==> old(rows)@.to_set().contains(#[trigger] window(text@, k)),
+    ensures
+        final(rows).len() == old(rows).len() + 4,
+        all_occur(final(rows)@, text@),
+        forall|k: int| 0 <= k < i + 4 ==> final(rows)@.to_set().contains(#[trigger] window(text@, k)),
+))]
+pub(crate) fn append_four(rows: &mut Vec<Trigram>, text: &[char], i: usize) {
+    let (a, b, c) = (text[i], text[i + 1], text[i + 2]);
+    let (d, e, f) = (text[i + 3], text[i + 4], text[i + 5]);
+    rows.extend_from_slice(&[
+        Trigram([a, b, c]),
+        Trigram([b, c, d]),
+        Trigram([c, d, e]),
+        Trigram([d, e, f]),
+    ]);
+    proof! {
+        let n = old(rows).len() as int;
+        assert forall|j: int| n <= j < n + 4 implies
+            #[trigger] rows@[j] == window(text@, i + j - n) by {
+            assert(j == n || j == n + 1 || j == n + 2 || j == n + 3);
+        }
+        assert forall|j: int| 0 <= j < rows.len() implies occurs((#[trigger] rows@[j]).0@, text@) by {
+            if j >= n {
+                crate::proof::occurs_at(rows@[j].0@, text@, i + j - n);
+            }
+        }
+        assert forall|k: int| 0 <= k < i + 4 implies rows@.to_set().contains(#[trigger] window(text@, k)) by {
+            if k < i {
+                assert(old(rows)@.contains(window(text@, k)));
+                let j = choose|j: int| 0 <= j < n && old(rows)@[j] == window(text@, k);
+                assert(rows@[j] == window(text@, k));
+            } else {
+                assert(rows@[n + k - i] == window(text@, k));
+            }
+            assert(rows@.contains(window(text@, k)));
+        }
+    }
+}
+
 #[cfg_attr(verus_only, verus_spec(result =>
     ensures result as int == packed(*x),
 ))]

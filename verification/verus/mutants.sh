@@ -99,6 +99,8 @@ mutant trigram-window-overruns string_plan \
     'while i < string.len() - 2 {' \
     'while i < string.len() - 1 {'
 
+mutant batch-last-repeated append_four 'Trigram([d, e, f]),' 'Trigram([c, d, e]),' trigrams
+mutant wrong-anchor repeat_end 'text[base + count..base + count + 16]' 'text[count..count + 16]' runs
 mutant repeat-crosses-join repeat_end '    start + count - 2' '    start + count - 1' runs
 mutant trigram-key-loses-scalar key 'x.0[2] as u64' 'x.0[1] as u64' trigrams
 mutant compaction-repeats-first compact 'a[write] = x;' 'a[write] = a[0];' trigrams

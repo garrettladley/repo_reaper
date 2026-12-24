@@ -691,11 +691,14 @@ fn string_plan(string: &[char]) -> Plan {
         return Plan::All;
     }
     let mut trigrams = Vec::new();
+    // Keep a second potential period after a non-repeating header.
+    let mut anchor = 0;
+    let mut pivot = 256;
     let mut i = 0;
     #[cfg_attr(verus_only, verus_spec(
         invariant
             3 <= string.len(),
-            i <= string.len() - 2,
+            anchor <= i <= string.len() - 2,
             all_occur(trigrams@, string@),
             trigrams.len() <= INSERT_LIMIT ==> strict(trigrams@),
             forall|k: int| 0 <= k < i ==>
@@ -703,12 +706,35 @@ fn string_plan(string: &[char]) -> Plan {
         decreases string.len() - i,
     ))]
     while i < string.len() - 2 {
-        let next = runs::repeat_end(string, i);
+        if i >= pivot {
+            anchor = i;
+            pivot = i.saturating_mul(2);
+        }
+        let base = if i > anchor
+            && string.len() - i >= 4
+            && string[i..i + 4] == string[anchor..anchor + 4]
+        {
+            anchor
+        } else {
+            0
+        };
+        let next = runs::repeat_end(string, i, base);
         if next > i {
             proof! {
-                runs::covered(string@, i as int, next as int, trigrams@.to_set());
+                runs::covered(string@, i as int, next as int, i - base, trigrams@.to_set());
             }
             i = next;
+            continue;
+        }
+        // Keep the scalar path near a possible prefix match. This lets
+        // odd periods trigger at their first repetition too.
+        if trigrams.len() >= INSERT_LIMIT
+            && string.len() - i >= 7
+            && !runs::near(string, i, 0)
+            && !runs::near(string, i, anchor)
+        {
+            trigrams::append_four(&mut trigrams, string, i);
+            i += 4;
             continue;
         }
         let trigram = Trigram([string[i], string[i + 1], string[i + 2]]);
