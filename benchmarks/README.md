@@ -101,6 +101,18 @@ macOS or Linux. The file cache is warm. Unless a cache directory is provided
 each process builds an index from scratch. Keep cache directories separate
 when comparing binaries with different snapshot schemas.
 
+For regex memory pressure, run the following from the workspace root.
+
+```sh
+python3 benchmarks/measure_regex.py --baseline target/before-rr --runs 7
+```
+
+One tree has 48 files and 1,179,648 single-character matches. The other
+has 32 files just over 1 MiB each and one match per file. The warm-up
+counts output rows and compares streaming digests over the same path names.
+Timed runs include formatting and writing to the null device. These tests
+exercise ordered output independently of the indexed candidate planner.
+
 For a series of searches on one stable fixture, compare the same binary
 invoked separately per query and as a streaming worker. This check first
 compares the exact output bytes. It then alternates measurement order and

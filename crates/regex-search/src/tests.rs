@@ -946,3 +946,38 @@ fn repeated_indexed_regex_and_scan_preserve_exact_ranges() {
     );
     assert_eq!(attempts, 1);
 }
+
+#[test]
+fn borrowed_hits_agree_with_serial_scan_for_dense_and_empty_matches() {
+    let root = tempfile::tempdir().unwrap();
+    for i in 0..12 {
+        let text = "éx\r\nλ\n".repeat(511 + i);
+        write_file(root.path(), &format!("{i:02}"), &text).unwrap();
+    }
+    let engine = RegexSearchEngine::new(root.path());
+    let pool = |n| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .unwrap()
+    };
+    let serial = pool(1);
+    let parallel = pool(2);
+    for pattern in ["x*", "", "(?m)^", r"éx\r\nλ", "x|λ|é|\\r|\\n"] {
+        let expected = serial.install(|| engine.search(pattern).unwrap());
+        parallel.install(|| {
+            let mut seen = 0;
+            let count = engine
+                .visit_borrowed(pattern, |hit| {
+                    assert_eq!(hit.path, expected[seen].path);
+                    assert_eq!(hit.byte_range, expected[seen].byte_range);
+                    assert_eq!(hit.line_range, expected[seen].line_range);
+                    assert_eq!(hit.matched_text, expected[seen].matched_text);
+                    seen += 1;
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!((seen, count), (expected.len(), expected.len()));
+        });
+    }
+}

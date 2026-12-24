@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeSet,
     ops::{Range, RangeInclusive},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use repo_reaper_types::DocId;
@@ -32,6 +32,26 @@ pub struct RegexSearchMatch {
     pub byte_range: Range<usize>,
     pub line_range: RangeInclusive<usize>,
     pub matched_text: String,
+}
+
+/// A match that borrows the path and source for the duration of a visit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegexMatchRef<'a> {
+    pub path: &'a Path,
+    pub byte_range: Range<usize>,
+    pub line_range: RangeInclusive<usize>,
+    pub matched_text: &'a str,
+}
+
+impl RegexMatchRef<'_> {
+    pub fn into_owned(self) -> RegexSearchMatch {
+        RegexSearchMatch {
+            path: self.path.to_owned(),
+            byte_range: self.byte_range,
+            line_range: self.line_range,
+            matched_text: self.matched_text.to_owned(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

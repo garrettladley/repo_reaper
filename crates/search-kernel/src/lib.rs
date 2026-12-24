@@ -9,6 +9,8 @@ macro_rules! proof {
     ($($step:tt)*) => {};
 }
 
+mod batch;
+pub use batch::batch_width;
 mod coverage;
 pub use coverage::{best_prefix, new_coverage_start};
 mod lines;

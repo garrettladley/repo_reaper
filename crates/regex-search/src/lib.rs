@@ -19,7 +19,7 @@ use repo_reaper_search_kernel::advance_line;
 pub use trigram_index::{TrigramIndex, trigrams};
 pub use types::{
     ExperimentalSparseNgramComparison, LiteralSearchResult, RegexCandidateDiagnostics,
-    RegexCandidateSelection, RegexPostingsError, RegexSearchError, RegexSearchMatch,
+    RegexCandidateSelection, RegexMatchRef, RegexPostingsError, RegexSearchError, RegexSearchMatch,
     RegexSearchResult,
 };
 
@@ -28,7 +28,7 @@ fn matches_from_ranges<'a>(
     path: &'a Path,
     content: &'a str,
     ranges: impl Iterator<Item = Range<usize>> + 'a,
-) -> impl Iterator<Item = RegexSearchMatch> + 'a {
+) -> impl Iterator<Item = RegexMatchRef<'a>> + 'a {
     let mut previous = 0;
     let mut line = 1;
     ranges.map(move |byte_range| {
@@ -36,10 +36,10 @@ fn matches_from_ranges<'a>(
         let first = advance_line(bytes, previous, byte_range.start, line);
         line = advance_line(bytes, byte_range.start, byte_range.end, first);
         previous = byte_range.end;
-        RegexSearchMatch {
-            path: path.to_path_buf(),
+        RegexMatchRef {
+            path,
             line_range: first..=line,
-            matched_text: content[byte_range.clone()].to_owned(),
+            matched_text: &content[byte_range.clone()],
             byte_range,
         }
     })

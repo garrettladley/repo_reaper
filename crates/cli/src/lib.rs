@@ -12,7 +12,7 @@ use eval::{EvalOutputFormat, evaluate_training};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use repo_reaper_index::{CorpusStats, InvertedIndex};
 use repo_reaper_ranking::RankingAlgo;
-use repo_reaper_regex_search::{RegexSearchEngine, RegexSearchMatch};
+use repo_reaper_regex_search::{RegexMatchRef, RegexSearchEngine};
 use repo_reaper_tokenizer::{Config as ReaperConfig, n_gram_transform};
 use rust_stemmers::{Algorithm, Stemmer};
 
@@ -353,20 +353,15 @@ fn run_regex_search(directory: &Path, pattern: &str, respect_gitignore: bool) ->
     let mut output = BufWriter::new(io::stdout().lock());
     let count = RegexSearchEngine::new(directory)
         .with_respect_gitignore(respect_gitignore)
-        .visit(pattern, |row| print_regex_match(&mut output, &row))?;
+        .visit_borrowed(pattern, |row| print_regex_match(&mut output, row))?;
     output.flush()?;
     Ok(count != 0)
 }
 
-fn print_regex_match(output: &mut impl Write, match_: &RegexSearchMatch) -> io::Result<()> {
+fn print_regex_match(output: &mut impl Write, match_: RegexMatchRef<'_>) -> io::Result<()> {
     let line_start = match_.line_range.start();
     let line_end = match_.line_range.end();
-    let matched_text = match_
-        .matched_text
-        .chars()
-        .flat_map(char::escape_debug)
-        .collect::<String>();
-
+    let matched_text = MatchText(match_.matched_text);
     writeln!(
         output,
         "{path}:bytes {byte_start}..{byte_end}:lines {line_start}..{line_end}: {matched_text}",
@@ -376,11 +371,37 @@ fn print_regex_match(output: &mut impl Write, match_: &RegexSearchMatch) -> io::
     )
 }
 
+struct MatchText<'a>(&'a str);
+
+impl std::fmt::Display for MatchText<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut from = 0;
+        for (offset, c) in self.0.char_indices() {
+            if matches!(c, ' '..='~') && !matches!(c, '\\' | '\'' | '"') {
+                continue;
+            }
+            f.write_str(&self.0[from..offset])?;
+            std::fmt::Display::fmt(&c.escape_debug(), f)?;
+            from = offset + c.len_utf8();
+        }
+        f.write_str(&self.0[from..])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use clap::Parser;
 
     use super::{Args, CliMode};
+
+    #[test]
+    fn streamed_regex_text_matches_per_character_escaping() {
+        let ascii = String::from_iter((0..=u8::MAX).map(char::from));
+        for text in [ascii.as_str(), "", "no escapes", "λ\n🍕'\u{301}\\\t\""] {
+            let old: String = text.chars().flat_map(char::escape_debug).collect();
+            assert_eq!(format!("{}", super::MatchText(text)), old);
+        }
+    }
 
     #[test]
     fn parse_accepts_quoted_positional_query_as_one_search_string() {

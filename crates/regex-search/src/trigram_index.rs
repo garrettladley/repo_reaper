@@ -224,7 +224,7 @@ where
             let ranges = content
                 .match_indices(literal)
                 .map(|(start, text)| start..start + text.len());
-            out.extend(matches_from_ranges(path, content, ranges));
+            out.extend(matches_from_ranges(path, content, ranges).map(|m| m.into_owned()));
         })
     }
 
@@ -239,7 +239,7 @@ where
         };
         Ok(self.verify(candidates, |path, content, out| {
             let ranges = regex.find_iter(content).map(|m| m.range());
-            out.extend(matches_from_ranges(path, content, ranges));
+            out.extend(matches_from_ranges(path, content, ranges).map(|m| m.into_owned()));
         }))
     }
 
