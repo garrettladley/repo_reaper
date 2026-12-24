@@ -1343,3 +1343,39 @@ theorem contribution (body total weight : ℚ) (issue complete : Bool) (first : 
     linarith
 
 end Retrieval.Opening
+
+namespace Retrieval.Component
+
+private def keep (seen : List (List UInt8)) (token : List UInt8) :=
+  if token ∈ seen then seen else seen ++ [token]
+
+/-- Appending the exact token, the concatenation and each distinct part
+    is equivalent to first-occurrence deduplication. The third component
+    is empty for a pair. The width bound follows from ordered slices. -/
+theorem short_stream (word a b c : List UInt8) (left : 0 < a.length)
+    (right : 0 < b.length) (fits : (a ++ b ++ c).length ≤ word.length) :
+    let joined := a ++ b ++ c
+    let tail := if c = [] then [] else [c]
+    ([word, joined, a, b] ++ tail).foldl keep [] =
+      [word] ++ (if joined = word then [] else [joined]) ++ [a] ++
+        (if b = a then [] else [b]) ++
+        (if c = [] ∨ c = a ∨ c = b then [] else [c]) := by
+  let j := a ++ b ++ c
+  have shorter {p q : List UInt8} (h : p.length < q.length) : p ≠ q :=
+    fun eq => (Nat.ne_of_lt h) (congrArg List.length eq)
+  have width : j.length = a.length + b.length + c.length := by simp [j, Nat.add_assoc]
+  change j.length ≤ word.length at fits
+  have aw : a ≠ word := shorter (by omega)
+  have aj : a ≠ j := shorter (by omega)
+  have bw : b ≠ word := shorter (by omega)
+  have bj : b ≠ j := shorter (by omega)
+  have cw : c ≠ word := shorter (by omega)
+  have cj : c ≠ j := shorter (by omega)
+  dsimp only
+  generalize h : a ++ b ++ c = joined
+  change j = joined at h
+  subst joined
+  by_cases same : j = word <;> by_cases ab : b = a <;>
+    by_cases empty : c = [] <;> simp_all [keep] <;> split <;> rfl
+
+end Retrieval.Component

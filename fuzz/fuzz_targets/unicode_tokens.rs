@@ -2,7 +2,8 @@
 
 use libfuzzer_sys::fuzz_target;
 use repo_reaper_tokenizer::{
-    Config, FieldAnalyzer, identifier::is_lexeme_char, identifier_token_stream,
+    Config, FieldAnalyzer, TokenBuffer, has_identifier_shape, identifier::is_lexeme_char,
+    identifier_token_stream,
 };
 use rust_stemmers::{Algorithm, Stemmer};
 
@@ -32,4 +33,22 @@ fuzz_target!(|input: &[u8]| {
         assert!(text.is_char_boundary(pos));
     });
     assert!(expected.next().is_none());
+    let mut buffer = TokenBuffer::default();
+    for fragment in text.split('\n') {
+        let mut expected = fragment
+            .split(|c| !is_lexeme_char(c))
+            .filter(|s| !s.is_empty())
+            .flat_map(|word| {
+                let compound = has_identifier_shape(word);
+                identifier_token_stream(word)
+                    .into_iter()
+                    .map(move |token| (token, compound))
+            });
+        buffer.code_tokens(fragment, |token, compound| {
+            let (want, is_identifier) = expected.next().unwrap();
+            assert_eq!(want, token);
+            assert_eq!(is_identifier, compound);
+        });
+        assert!(expected.next().is_none());
+    }
 });

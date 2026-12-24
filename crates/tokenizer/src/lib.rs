@@ -5,7 +5,7 @@ mod config;
 pub mod identifier;
 pub mod pipeline;
 
-pub use analyzer::{AnalyzerProfile, FieldAnalyzer};
+pub use analyzer::{AnalyzerProfile, FieldAnalyzer, TokenBuffer};
 pub use config::Config;
 pub use identifier::{
     IdentifierTokens, has_identifier_shape, identifier_token_stream, lexemes, tokenize_identifier,

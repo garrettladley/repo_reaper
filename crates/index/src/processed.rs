@@ -72,14 +72,7 @@ impl ProcessedDocument {
             });
         }
         let file_type = FileType::detect(&document.path);
-        let fields = Fields::analyze(
-            &document.path,
-            &document.content,
-            file_type,
-            config,
-            mode,
-            selected,
-        );
+        let fields = Fields::analyze(&document.path, &document.content, file_type, mode, selected);
         let quality = StaticQualitySignals::analyze(
             &document.path,
             &document.content,
@@ -108,7 +101,7 @@ impl ProcessedDocument {
             }
             return Self::frequencies(path.to_owned(), quality, counts);
         }
-        let fields = Fields::fragments(path, regions, bytes, config, selected);
+        let fields = Fields::fragments(path, regions, bytes, selected);
         Self::from_fields(
             path.to_owned(),
             quality,

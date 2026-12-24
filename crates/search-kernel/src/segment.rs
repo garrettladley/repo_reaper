@@ -106,3 +106,41 @@ pub fn component_end(bytes: &[u8], start: usize) -> usize {
     }
     i
 }
+
+#[cfg(verus_only)]
+verus! {
+    pub type Gaps = (Seq<u8>, Seq<u8>, Seq<u8>, Seq<u8>);
+
+    pub open spec fn separated(a: Seq<u8>, b: Seq<u8>, c: Seq<u8>, gaps: Gaps) -> Seq<u8> {
+        gaps.0 + a + gaps.1 + b + gaps.2 + c + gaps.3
+    }
+}
+
+/// A short identifier has two or three nonempty components, in order.
+/// Pass an empty third slice for a pair. Only removed separators can
+/// shorten the concatenation when normalization preserves byte offsets.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(different =>
+    requires
+        a.len() > 0, b.len() > 0,
+        exists|g: Gaps| word@ == #[trigger] separated(a@, b@, c@, g),
+    ensures
+        different == (word@ != a@ + b@ + c@),
+        a.len() < (a@ + b@ + c@).len(),
+        b.len() < (a@ + b@ + c@).len(),
+        c.len() < (a@ + b@ + c@).len(),
+        (a@ + b@ + c@).len() <= word.len(),
+))]
+pub fn join_shortens(word: &[u8], a: &[u8], b: &[u8], c: &[u8]) -> bool {
+    proof! {
+        let g = choose|g: Gaps| word@ == #[trigger] separated(a@, b@, c@, g);
+        if word.len() == a.len() + b.len() + c.len() {
+            assert(g.0 =~= Seq::<u8>::empty());
+            assert(g.1 =~= Seq::<u8>::empty());
+            assert(g.2 =~= Seq::<u8>::empty());
+            assert(g.3 =~= Seq::<u8>::empty());
+            assert(word@ =~= a@ + b@ + c@);
+        }
+    }
+    word.len() != a.len() + b.len() + c.len()
+}

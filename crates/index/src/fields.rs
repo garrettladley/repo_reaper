@@ -3,6 +3,8 @@
 use std::path::Path;
 
 use repo_reaper_code_intelligence::Hints;
+use repo_reaper_tokenizer::TokenBuffer;
+#[cfg(test)]
 use repo_reaper_tokenizer::{Config, FieldAnalyzer};
 use repo_reaper_types::{DocumentFeature, DocumentField, FileType, Term};
 
@@ -29,7 +31,6 @@ impl Fields {
         path: &Path,
         content: &str,
         file_type: FileType,
-        config: &Config,
         mode: IndexMode,
         selected: Option<&Selection<'_>>,
     ) -> Self {
@@ -42,7 +43,7 @@ impl Fields {
                 .syntax
                 .retain(|feature| !feature.text.trim().is_empty());
         }
-        Self::build(path, &[content], content.len(), captures, config, selected)
+        Self::build(path, &[content], content.len(), captures, selected)
     }
 
     /// A fragment may start in the middle of a token, string or function.
@@ -51,10 +52,9 @@ impl Fields {
         path: &Path,
         regions: &[impl AsRef<str>],
         bytes: usize,
-        config: &Config,
         selected: Option<&Selection<'_>>,
     ) -> Self {
-        Self::build(path, regions, bytes, Captures::default(), config, selected)
+        Self::build(path, regions, bytes, Captures::default(), selected)
     }
 
     fn build(
@@ -62,22 +62,20 @@ impl Fields {
         regions: &[impl AsRef<str>],
         bytes: usize,
         captures: Captures<'_>,
-        config: &Config,
         selected: Option<&Selection<'_>>,
     ) -> Self {
         if let Some(selection) = selected
             && let Some(terms) = Selected::new(selection)
         {
-            return Self::collect(path, regions, captures, config, terms);
+            return Self::collect(path, regions, captures, terms);
         }
-        Self::collect(path, regions, captures, config, Local::new(bytes, selected))
+        Self::collect(path, regions, captures, Local::new(bytes, selected))
     }
 
     fn collect(
         path: &Path,
         regions: &[impl AsRef<str>],
         captures: Captures<'_>,
-        config: &Config,
         mut terms: impl Dictionary,
     ) -> Self {
         let mut identifiers = Vec::new();
@@ -85,7 +83,7 @@ impl Fields {
         let mut lengths = [0; DocumentField::ALL.len()];
         // Fielded queries use literal code tokens everywhere. Stemming even
         // one field can hide an exact occurrence or shift phrase positions.
-        let analyzer = FieldAnalyzer::Code;
+        let mut analyzer = TokenBuffer::default();
         for field in DocumentField::ALL {
             let length = &mut lengths[field as usize];
             let mut record = |token: &str, length: &mut usize| {
@@ -101,15 +99,15 @@ impl Fields {
             match field {
                 DocumentField::FileName => {
                     if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
-                        analyzer.for_each_token(name, config, &mut emit);
+                        analyzer.code_tokens(name, |t, _| emit(t));
                     }
                 }
                 DocumentField::RelativePath => {
-                    analyzer.for_each_token(&path.to_string_lossy(), config, &mut emit)
+                    analyzer.code_tokens(&path.to_string_lossy(), |t, _| emit(t))
                 }
                 DocumentField::Extension => {
                     if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
-                        analyzer.for_each_token(ext, config, &mut emit);
+                        analyzer.code_tokens(ext, |t, _| emit(t));
                     }
                 }
                 DocumentField::Content => {
@@ -118,19 +116,15 @@ impl Fields {
                             *length = repo_reaper_search_kernel::next_region(*length)
                                 .expect("content exceeds the positional index range");
                         }
-                        FieldAnalyzer::for_each_code_token(
-                            region.as_ref(),
-                            config,
-                            |term, identifier| {
-                                let id = record(term, length);
-                                if identifier {
-                                    if let Some(id) = id {
-                                        identifiers.push((identifier_len, id));
-                                    }
-                                    identifier_len += 1;
+                        analyzer.code_tokens(region.as_ref(), |term, identifier| {
+                            let id = record(term, length);
+                            if identifier {
+                                if let Some(id) = id {
+                                    identifiers.push((identifier_len, id));
                                 }
-                            },
-                        );
+                                identifier_len += 1;
+                            }
+                        });
                     }
                 }
                 DocumentField::Identifier => {
@@ -148,7 +142,7 @@ impl Fields {
                         .filter(|feature| feature.field == field)
                         .map(|feature| feature.text.as_str())
                         .chain(captures.lexical.fragments(field).iter().copied());
-                    analyzer.for_each_fragment(fragments, config, &mut emit);
+                    analyzer.code_fragments(fragments, &mut emit);
                 }
             }
         }
@@ -296,11 +290,6 @@ mod tests {
 
     #[test]
     fn projection_keeps_first_seen_order_across_the_dictionary_limit() {
-        let config = Config {
-            n_grams: 1,
-            stemmer: Stemmer::create(Algorithm::English),
-            stop_words: HashSet::new(),
-        };
         let cap = repo_reaper_search_kernel::MAX_QUERY_TERMS;
         // Equal byte lengths and initial bytes exercise a single long chain.
         let words: Vec<_> = (0..=cap).map(|i| format!("δ{i:04}")).collect();
@@ -316,7 +305,6 @@ mod tests {
                 Path::new("names"),
                 &source,
                 FileType::Rust,
-                &config,
                 IndexMode::Lexical,
                 selection,
             )
@@ -346,7 +334,6 @@ mod tests {
             Path::new("file.unseen"),
             text,
             FileType::UnknownText,
-            &config,
             IndexMode::Ranked,
             None,
         );
@@ -371,14 +358,9 @@ mod tests {
 
     quickcheck::quickcheck! {
         fn projected_postings_equal_full_postings(text: String, seed: u8) -> bool {
-            let config = Config {
-                n_grams: 1,
-                stemmer: Stemmer::create(Algorithm::English),
-                stop_words: HashSet::new(),
-            };
             let content = format!("// {text}\nfn fooBar() {{ ping_2(); ping_2(); }}");
             let analyze = |keep: Option<&Selection<'_>>| Fields::analyze(
-                Path::new("src/abc.rs"), &content, FileType::Rust, &config, if seed & 1 != 0 {IndexMode::Lexical} else {IndexMode::Ranked}, keep
+                Path::new("src/abc.rs"), &content, FileType::Rust, if seed & 1 != 0 {IndexMode::Lexical} else {IndexMode::Ranked}, keep
             );
             let full = analyze(None);
             let keep: HashSet<_> = full.terms.iter().enumerate()
@@ -401,7 +383,7 @@ mod tests {
                 stop_words: HashSet::new(),
             };
             let path = Path::new("file.rs");
-            let fields = Fields::fragments(path, &[&left, &right], left.len() + right.len(), &config, None);
+            let fields = Fields::fragments(path, &[&left, &right], left.len() + right.len(), None);
             let mut expected: Vec<_> = FieldAnalyzer::Code.analyze(&left, &config).into_iter().map(Some).collect();
             expected.extend(std::iter::repeat_n(None, repo_reaper_search_kernel::REGION_GAP as usize));
             expected.extend(FieldAnalyzer::Code.analyze(&right, &config).into_iter().map(Some));

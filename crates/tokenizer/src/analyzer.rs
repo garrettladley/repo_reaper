@@ -130,11 +130,8 @@ impl FieldAnalyzer {
 
     /// Emit the content stream and flag the subset belonging to the
     /// identifier stream. A compound and its components share one flag.
-    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.tokenize.source", level = "trace", skip_all, fields(bytes = text.len())))]
-    pub fn for_each_code_token(text: &str, config: &Config, mut emit: impl FnMut(&str, bool)) {
-        Self::Code.analyze_words(scan(text), config, |word, token| {
-            emit(token, word.is_compound())
-        });
+    pub fn for_each_code_token(text: &str, _config: &Config, emit: impl FnMut(&str, bool)) {
+        TokenBuffer::default().code_tokens(text, emit);
     }
 
     /// The identifier field is a filtered view of the source.
@@ -160,20 +157,61 @@ impl FieldAnalyzer {
         self,
         words: impl Iterator<Item = Word<'a>>,
         config: &Config,
+        visit: impl FnMut(&Word<'a>, &str) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        TokenBuffer::default().visit_words(words, (self == Self::Prose).then_some(config), visit)
+    }
+}
+
+/// Reuse scratch storage across independent fields. Each visit starts
+/// a fresh token stream. No part of a previous input is retained by reference.
+#[derive(Default)]
+pub struct TokenBuffer {
+    lower: String,
+    joined: String,
+    ranges: Vec<Range<usize>>,
+}
+
+impl TokenBuffer {
+    /// Visit exact and component tokens. The flag identifies compound lexemes.
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.tokenize.source", level = "trace", skip_all, fields(bytes = text.len())))]
+    pub fn code_tokens(&mut self, text: &str, mut emit: impl FnMut(&str, bool)) {
+        let _: ControlFlow<Infallible> = self.visit_words(scan(text), None, |word, token| {
+            emit(token, word.is_compound());
+            ControlFlow::Continue(())
+        });
+    }
+
+    /// Tokenize independent fragments without joining across their boundaries.
+    pub fn code_fragments<'a>(
+        &mut self,
+        fragments: impl Iterator<Item = &'a str>,
+        mut emit: impl FnMut(&str),
+    ) {
+        let _: ControlFlow<Infallible> =
+            self.visit_words(fragments.flat_map(scan), None, |_, token| {
+                emit(token);
+                ControlFlow::Continue(())
+            });
+    }
+
+    fn visit_words<'a, B>(
+        &mut self,
+        words: impl Iterator<Item = Word<'a>>,
+        prose: Option<&Config>,
         mut visit: impl FnMut(&Word<'a>, &str) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
-        let mut buffer = TokenBuffer::default();
         for entry in words {
             let word = entry.raw;
             let mut emit = |token: &str| visit(&entry, token);
             let normalized = if entry.unicode_lowercase() {
-                buffer.lower = word.to_lowercase();
-                buffer.lower.as_str()
+                self.lower = word.to_lowercase();
+                self.lower.as_str()
             } else if entry.has_uppercase() {
-                buffer.lower.clear();
-                buffer.lower.push_str(word);
-                buffer.lower.make_ascii_lowercase();
-                buffer.lower.as_str()
+                self.lower.clear();
+                self.lower.push_str(word);
+                self.lower.make_ascii_lowercase();
+                self.lower.as_str()
             } else {
                 word
             };
@@ -185,53 +223,83 @@ impl FieldAnalyzer {
                 0..word.len()
             };
             if first == (0..word.len()) && !matches!(word, "_" | "-") {
-                match self {
-                    Self::Code => emit(normalized)?,
-                    Self::Prose if !config.stop_words.contains(normalized) => {
+                match prose {
+                    None => emit(normalized)?,
+                    Some(config) if !config.stop_words.contains(normalized) => {
                         emit(&config.stemmer.stem(normalized))?
                     }
-                    Self::Prose => {}
+                    Some(_) => {}
                 }
                 continue;
             }
 
-            buffer.ranges.clear();
-            buffer.ranges.push(first);
-            buffer.ranges.extend(parts);
-            buffer.joined.clear();
+            // A short code identifier can use its original byte ranges.
+            // Case-changing Unicode and prose still need the full analyzer.
+            self.ranges.clear();
+            if prose.is_none() && !entry.unicode_lowercase() {
+                let Some(second) = parts.next() else {
+                    emit(normalized)?;
+                    if first.len() < normalized.len() {
+                        emit(&normalized[first])?;
+                    }
+                    continue;
+                };
+                match parts.next() {
+                    Some(third) if third.end < word.len() => {
+                        self.ranges.extend([first, second, third]);
+                    }
+                    tail => {
+                        emit_short(
+                            &mut self.joined,
+                            normalized,
+                            [
+                                &normalized[first],
+                                &normalized[second],
+                                tail.map_or("", |r| &normalized[r]),
+                            ],
+                            &mut emit,
+                        )?;
+                        continue;
+                    }
+                }
+            } else {
+                self.ranges.push(first);
+            }
+            for range in parts {
+                self.ranges.push(range);
+            }
+            self.joined.clear();
             let components = if !entry.unicode_lowercase() {
-                for range in &buffer.ranges {
-                    buffer.joined.push_str(&normalized[range.clone()]);
+                for range in &self.ranges {
+                    self.joined.push_str(&normalized[range.clone()]);
                 }
                 normalized
             } else {
                 // Unicode lowercasing can change byte lengths and depend on
                 // context. Rebase each component onto its own normalized text.
-                for range in &mut buffer.ranges {
-                    let start = buffer.joined.len();
-                    buffer.joined.push_str(&word[range.clone()].to_lowercase());
-                    *range = start..buffer.joined.len();
+                for range in &mut self.ranges {
+                    let start = self.joined.len();
+                    self.joined.push_str(&word[range.clone()].to_lowercase());
+                    *range = start..self.joined.len();
                 }
-                buffer.joined.as_str()
+                self.joined.as_str()
             };
             emit(normalized)?;
-            if buffer.joined != normalized {
-                emit(&buffer.joined)?;
+            if self.joined != normalized {
+                emit(&self.joined)?;
             }
-            if buffer.ranges.len() > 32 {
+            if self.ranges.len() > 32 {
                 // Generated symbols can have thousands of components. Avoid a
                 // quadratic scan while preserving first occurrence order.
                 let mut seen = std::collections::HashSet::new();
-                for range in &buffer.ranges {
+                for range in &self.ranges {
                     let part = &components[range.clone()];
-                    let value = match self {
-                        Self::Code => std::borrow::Cow::Borrowed(part),
-                        Self::Prose if config.stop_words.contains(part) => continue,
-                        Self::Prose => config.stemmer.stem(part),
+                    let value = match prose {
+                        None => std::borrow::Cow::Borrowed(part),
+                        Some(config) if config.stop_words.contains(part) => continue,
+                        Some(config) => config.stemmer.stem(part),
                     };
-                    if value != buffer.joined
-                        && value != normalized
-                        && !seen.contains(value.as_ref())
+                    if value != self.joined && value != normalized && !seen.contains(value.as_ref())
                     {
                         emit(&value)?;
                         seen.insert(value);
@@ -241,26 +309,24 @@ impl FieldAnalyzer {
             }
             // Deduplicate within a lexeme. A later occurrence still contributes to tf.
             let mut seen_stems = Vec::new();
-            for (i, range) in buffer.ranges.iter().enumerate() {
+            for (i, range) in self.ranges.iter().enumerate() {
                 let part = &components[range.clone()];
-                match self {
-                    Self::Code => {
-                        if part != buffer.joined
-                            && !buffer.ranges[..i]
+                match prose {
+                    None => {
+                        if part != self.joined
+                            && !self.ranges[..i]
                                 .iter()
                                 .any(|r| &components[r.clone()] == part)
                         {
                             emit(part)?;
                         }
                     }
-                    Self::Prose => {
+                    Some(config) => {
                         if config.stop_words.contains(part) {
                             continue;
                         }
                         let stem = config.stemmer.stem(part);
-                        if stem != buffer.joined
-                            && stem != normalized
-                            && !seen_stems.contains(&stem)
+                        if stem != self.joined && stem != normalized && !seen_stems.contains(&stem)
                         {
                             emit(&stem)?;
                             seen_stems.push(stem);
@@ -273,11 +339,36 @@ impl FieldAnalyzer {
     }
 }
 
-#[derive(Default)]
-struct TokenBuffer {
-    lower: String,
-    joined: String,
-    ranges: Vec<Range<usize>>,
+// Every nonempty part is strictly shorter than the exact and joined
+// forms, so only earlier components can duplicate it.
+#[inline(always)]
+fn emit_short<B>(
+    joined: &mut String,
+    normalized: &str,
+    [a, b, c]: [&str; 3],
+    emit: &mut impl FnMut(&str) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    emit(normalized)?;
+    if repo_reaper_search_kernel::join_shortens(
+        normalized.as_bytes(),
+        a.as_bytes(),
+        b.as_bytes(),
+        c.as_bytes(),
+    ) {
+        joined.clear();
+        joined.push_str(a);
+        joined.push_str(b);
+        joined.push_str(c);
+        emit(joined)?;
+    }
+    emit(a)?;
+    if b != a {
+        emit(b)?;
+    }
+    if !c.is_empty() && c != a && c != b {
+        emit(c)?;
+    }
+    ControlFlow::Continue(())
 }
 
 #[cfg(test)]
@@ -300,7 +391,8 @@ mod tests {
             .map(|i| format!("part{i}"))
             .collect::<Vec<_>>()
             .join("_");
-        let text = format!("the Running runningCat HTTP_csv İΔelta {long} last");
+        let text =
+            format!("the Running runningCat HTTP_csv a_a_a_id order_id_order İΔelta {long} last");
         for analyzer in [super::FieldAnalyzer::Code, super::FieldAnalyzer::Prose] {
             let mut expected = Vec::new();
             analyzer.for_each_source_token(&text, &config, |source, term| {
@@ -326,6 +418,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn short_names_keep_emission_order_and_do_not_carry_state_between_fields() {
+        let mut buffer = super::TokenBuffer::default();
+        let cases: &[(&str, &[&str])] = &[
+            (
+                "user_id_user",
+                &["user_id_user", "useriduser", "user", "id"],
+            ),
+            ("HTTPServer2", &["httpserver2", "http", "server", "2"]),
+            ("_x_x", &["_x_x", "xx", "x"]),
+            ("__x_", &["__x_", "x"]),
+            ("Δ_Δ", &["δ_δ", "δδ", "δ"]),
+            ("_", &["_"]),
+            ("x__", &["x__", "x_", "x", "_"]),
+            ("xYx", &["xyx", "x", "yx"]),
+        ];
+        let mut actual = Vec::new();
+        for &(text, expected) in cases {
+            actual.clear();
+            buffer.code_tokens(text, |token, _| actual.push(token.to_owned()));
+            assert_eq!(actual, expected, "{text}");
+        }
+        actual.clear();
+        buffer.code_fragments(cases.iter().map(|(text, _)| *text), |token| {
+            actual.push(token.to_owned())
+        });
+        assert!(
+            actual
+                .iter()
+                .map(String::as_str)
+                .eq(cases.iter().flat_map(|(_, terms)| terms.iter().copied()))
+        );
     }
 
     #[test]
