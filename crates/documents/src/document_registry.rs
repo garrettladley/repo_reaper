@@ -166,19 +166,25 @@ impl DocumentRegistry {
     /// Rebuild derived maps without changing identifiers after deletions.
     /// The input can be in any order but paths and IDs must each be unique.
     pub fn from_records(records: impl IntoIterator<Item = DocumentMetadata>) -> Option<Self> {
-        let records = records.into_iter();
-        let count = records.size_hint().0;
         let mut registry = Self {
-            documents: Rows::with_capacity(count),
+            documents: Rows::from_vec(records.into_iter().collect())?,
             ..Self::default()
         };
-        for record in records {
-            let id = record.id;
-            registry.next_id = registry.next_id.max(id.as_u32().checked_add(1)?);
+        let mut ordered = true;
+        let mut previous = None;
+        for record in registry.documents.values() {
+            registry.next_id = registry.next_id.max(record.id.as_u32().checked_add(1)?);
             registry.total_token_length = registry
                 .total_token_length
                 .checked_add(record.token_length as u64)?;
-            if registry.claim(&record.path, id).is_some() || !registry.documents.insert(record) {
+            if ordered {
+                ordered = previous.is_none_or(|p| p < &record.path);
+                previous = Some(&record.path);
+            }
+        }
+        if !ordered {
+            registry.index_paths();
+            if registry.path_to_id.len() != registry.documents.len() {
                 return None;
             }
         }

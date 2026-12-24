@@ -22,6 +22,22 @@ impl Rows {
         }
     }
 
+    /// Adopt the decoded records as-is. Each ID either owns its natural
+    /// slot or appears exactly once in the displacement table, never both.
+    pub fn from_vec(data: Vec<DocumentMetadata>) -> Option<Self> {
+        let mut moved = HashMap::new();
+        for (i, row) in data.iter().enumerate() {
+            let slot = row.id.as_u32() as usize;
+            if slot != i
+                && (data.get(slot).is_some_and(|other| other.id == row.id)
+                    || moved.insert(row.id, i).is_some())
+            {
+                return None;
+            }
+        }
+        Some(Self { data, moved })
+    }
+
     #[inline]
     fn slot(&self, id: DocId) -> Option<usize> {
         let slot = id.as_u32() as usize;
@@ -121,6 +137,28 @@ mod tests {
             field_spans: Vec::new(),
             features: Vec::new(),
             quality_signals: Default::default(),
+        }
+    }
+
+    #[test]
+    fn natural_and_displaced_duplicates_are_rejected_in_either_order() {
+        for ids in [[0, 0], [1, 1], [7, 7], [u32::MAX, u32::MAX]] {
+            assert!(Rows::from_vec(ids.into_iter().map(row).collect()).is_none());
+        }
+    }
+
+    quickcheck::quickcheck! {
+        fn adopting_rows_matches_incremental_insertion(ids: Vec<u8>) -> bool {
+            let records = ids.into_iter().map(|x| row(u32::from(x))).collect::<Vec<_>>();
+            let mut baseline = Rows::default();
+            let valid = records.iter().all(|r| baseline.insert(r.clone()));
+            let Some(mut rows) = Rows::from_vec(records) else { return !valid; };
+            if !valid || rows.data != baseline.data || rows.moved != baseline.moved {return false;}
+            while let Some(first) = baseline.values().next() {
+                let id = first.id;
+                if baseline.remove(id) != rows.remove(id) {return false;}
+            }
+            rows.is_empty() && rows.moved.is_empty()
         }
     }
 

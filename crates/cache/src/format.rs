@@ -2,6 +2,7 @@
 //! A reader keeps one open file handle across lookup and decoding. Writers replace
 //! the file as a unit, so a concurrent reader can finish on its original version.
 
+mod catalog;
 mod dictionary;
 mod writer;
 
@@ -12,7 +13,8 @@ use std::{
     path::Path,
 };
 
-use dictionary::{Dictionary, Page};
+use catalog::Decoded;
+use dictionary::Dictionary;
 use repo_reaper_documents::{DocumentMetadata, DocumentRegistry};
 use repo_reaper_index::{IndexMode, InvertedIndex, OwnedPostingList, PostingOverlay};
 use repo_reaper_tokenizer::Config;
@@ -32,13 +34,6 @@ struct Block<T> {
     term: T,
     end: u64,
     digest: [u8; 16],
-}
-
-#[derive(Serialize, Deserialize)]
-struct Catalog<D, T> {
-    key: Key,
-    documents: Vec<(D, [u8; 32])>,
-    pages: Vec<Page<T>>,
 }
 
 pub(super) struct Snapshot {
@@ -104,19 +99,12 @@ impl Snapshot {
         if &hash != blake3::hash(&data).as_bytes() {
             return Err(CacheError::Invalid);
         }
-        let catalog: Catalog<DocumentMetadata, Term> = decode(&data)?;
-        if catalog.key != *expected {
-            return Err(CacheError::Incompatible);
-        }
+        let catalog = Decoded::read(&data, expected, key)?;
+        drop(data);
         let dictionary = Dictionary::new(catalog.pages, start)?;
-        let hashes = catalog
-            .documents
-            .iter()
-            .map(|(doc, hash)| (key(doc), *hash))
-            .collect();
         let documents =
-            DocumentRegistry::from_records(catalog.documents.into_iter().map(|(doc, _)| doc))
-                .ok_or(CacheError::Invalid)?;
+            DocumentRegistry::from_records(catalog.documents).ok_or(CacheError::Invalid)?;
+        let hashes = catalog.hashes.into_iter().collect();
         Ok((
             Self {
                 reader: BufReader::new(file),

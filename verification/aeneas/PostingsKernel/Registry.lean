@@ -92,3 +92,28 @@ theorem filtered_rows (keep : Word → Bool) (stream rows : List Word) :
       simp [observe, requested, prior]
 
 end Retrieval.TermRows
+
+namespace Retrieval.Registry
+
+/-- IDs need not be dense. It suffices to reject displaced records that
+    collide with a natural slot or with another displaced record. -/
+theorem bulk_unique {n : ℕ} (id : Fin n → ℕ) :
+    Function.Injective id ↔
+      (∀ i j, id i ≠ i.val → id i = j.val → id j ≠ j.val) ∧
+      (∀ i j, id i ≠ i.val → id j ≠ j.val → id i = id j → i = j) := by
+  constructor
+  · intro unique
+    refine ⟨?_, fun _ _ _ _ same => unique same⟩
+    intro i j displaced atSlot natural
+    have eq := unique (atSlot.trans natural.symm)
+    exact displaced (eq ▸ natural)
+  · rintro ⟨natural, moved⟩ i j eq
+    by_cases hi : id i = i.val
+    · by_cases hj : id j = j.val
+      · exact Fin.ext (hi.symm.trans (eq.trans hj))
+      · exact (natural j i hj (eq.symm.trans hi) hi).elim
+    · by_cases hj : id j = j.val
+      · exact (natural i j hi (eq.trans hj) hj).elim
+      · exact moved i j hi hj eq
+
+end Retrieval.Registry

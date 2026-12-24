@@ -10,7 +10,7 @@ use repo_reaper_index::{InvertedIndex, OwnedPostingList};
 use repo_reaper_types::Term;
 use serde::Serialize;
 
-use super::{Block, CacheError, Catalog, Fingerprints, Key, MAGIC, NAME, Result, digest};
+use super::{Block, CacheError, Fingerprints, Key, MAGIC, NAME, Result, catalog::Catalog, digest};
 
 type Entry<'a> = (&'a Term, &'a OwnedPostingList);
 

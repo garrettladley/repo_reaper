@@ -85,3 +85,44 @@ theorem lookup (pages : List (Page Key)) (q : Key)
       simp [absent]
 
 end Retrieval.Dictionary
+
+namespace Retrieval.Catalog
+
+variable {Doc Key Byte : Type}
+
+def encode (write : Doc → List Byte) : List (Doc × List Byte) → List Byte
+  | [] => []
+  | (doc, hash) :: rest => write doc ++ (hash ++ encode write rest)
+
+/-- Split an interleaved sequence into two vectors, returning the exact
+    suffix for dictionary pages. The document codec is a parameter. -/
+def splitRecords (read : List Byte → Option (Doc × List Byte)) (key : Doc → Key) :
+    ℕ → List Byte → Option (List Doc × List (Key × List Byte) × List Byte)
+  | 0, data => some ([], [], data)
+  | n + 1, data => do
+    let (doc, rest) ← read data
+    if rest.length < 32 then none else
+      let (docs, hashes, pages) ← splitRecords read key n (rest.drop 32)
+      return (doc :: docs, (key doc, rest.take 32) :: hashes, pages)
+
+/-- Given document round trips and fixed-width hashes, the catalog split
+    preserves record order, key/hash pairing and the following pages. -/
+theorem roundTrip (write : Doc → List Byte) (read : List Byte → Option (Doc × List Byte))
+    (codec : ∀ d more, read (write d ++ more) = some (d, more))
+    (key : Doc → Key) (entries : List (Doc × List Byte)) (pages : List Byte)
+    (width : ∀ p ∈ entries, p.2.length = 32) :
+    splitRecords read key entries.length (encode write entries ++ pages) =
+      some (entries.map Prod.fst, entries.map (fun p => (key p.1, p.2)), pages) := by
+  induction entries with
+  | nil => rfl
+  | cons item rest ih =>
+    obtain ⟨doc, hash⟩ := item
+    have valid : hash.length = 32 := width (doc, hash) (by simp)
+    specialize ih (fun p hp => width p (by simp [hp]))
+    have tk : (hash ++ (encode write rest ++ pages)).take 32 = hash := by
+      rw [← valid, List.take_left]
+    have dr : (hash ++ (encode write rest ++ pages)).drop 32 = encode write rest ++ pages := by
+      rw [← valid, List.drop_left]
+    simp [encode, splitRecords, List.append_assoc, codec, valid, tk, dr, ih]
+
+end Retrieval.Catalog
