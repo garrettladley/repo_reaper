@@ -93,7 +93,32 @@ fn compressed(c: &mut Criterion, size: &str, index: &InvertedIndex) {
     group.finish();
 }
 
+fn source(c: &mut Criterion) {
+    let mut group = c.benchmark_group("source");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("input");
+    for (name, text) in [
+        ("small", "word\n".repeat(320)),
+        ("large", "example\n".repeat(1 << 17)),
+        ("split", format!("a{}", "🦀".repeat(1 << 18))),
+        ("binary", format!("header\0{}", "x".repeat(1 << 20))),
+    ] {
+        fs::write(&path, text).unwrap();
+        let whole = || {
+            fs::read_to_string(&path)
+                .ok()
+                .filter(|s| !s.as_bytes().contains(&0))
+        };
+        let chunks = || repo_reaper_index::corpus::read_source(&path).ok();
+        assert_eq!(whole(), chunks());
+        group.bench_function(format!("{name}/whole"), |b| b.iter(whole));
+        group.bench_function(format!("{name}/chunks"), |b| b.iter(chunks));
+    }
+    group.finish();
+}
+
 fn scale(c: &mut Criterion) {
+    source(c);
     let config = Config {
         n_grams: 1,
         stemmer: Stemmer::create(Algorithm::English),

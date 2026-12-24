@@ -88,6 +88,7 @@ still build the fixture and index once.
 export RAYON_NUM_THREADS=3
 just bench-scale medium 'rank/medium/bm25-proximity/common' --noplot
 just bench-scale medium 'cache/medium/(rebuild|full|projected)' --noplot
+just bench-scale micro '^source/' --noplot
 just corpus target/example medium 1592642302
 target/release/rr --evaluate --eval-data target/example/eval.json
 python3 benchmarks/measure.py --runs 7 target/release/rr -d target/example/tree 'order status job'
@@ -101,6 +102,30 @@ wall time and CPU milliseconds plus peak RSS per child in MiB via wait4 on
 macOS or Linux. The file cache is warm. Unless a cache directory is provided
 each process builds an index from scratch. Keep cache directories separate
 when comparing binaries with different snapshot schemas.
+
+The source group compares whole-file and chunked reads of small and large
+text, split UTF-8 scalars and a binary with an early NUL. To measure the
+process memory cost of discarding large binaries, use a scratch directory
+with one text file and four sparse 64 MiB files. Check that both searches
+return just the text file before comparing times.
+
+```sh
+export RAYON_NUM_THREADS=3
+assets=$(mktemp -d target/assets.XXXXXXXX)
+python3 - "$assets" <<'PY'
+from pathlib import Path
+import sys
+root = Path(sys.argv[1])
+(root / 'visible.txt').write_text('reschedule_service_process')
+for i in range(4):
+    with (root / f'archive{i}').open('wb') as out:
+        out.write(b'B' * (4100 if i == 0 else 20))
+        out.truncate(64 << 20)
+PY
+target/before/rr reschedule_service "$assets" --json
+target/release/rr reschedule_service "$assets" --json
+python3 benchmarks/measure.py --runs 11 --baseline target/before/rr target/release/rr reschedule_service "$assets" --json
+```
 
 The cache group measures lexical snapshot rebuilds including persistence,
 complete reads and reads for the three terms in `order status job`.

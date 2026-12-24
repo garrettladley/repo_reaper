@@ -1,23 +1,11 @@
 //! Gitignore-aware file walking.
 
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
-};
+mod source;
+
+use std::path::{Path, PathBuf};
 
 use ignore::WalkBuilder;
-
-/// Ranked search accepts UTF-8 text and excludes NUL-containing binary files.
-pub fn read_source(path: &Path) -> io::Result<String> {
-    let source = fs::read_to_string(path)?;
-    if source.as_bytes().contains(&0) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "binary file contains a NUL byte",
-        ));
-    }
-    Ok(source)
-}
+pub use source::read_source;
 
 pub fn filesystem_files(root: &Path, respect_gitignore: bool) -> Vec<Result<PathBuf, WalkError>> {
     files_excluding(root, respect_gitignore, None)

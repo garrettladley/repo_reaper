@@ -1,4 +1,5 @@
 import PostingsKernel.Snapshot
+import PostingsKernel.Source
 import PostingsKernel.Varint
 import PostingsKernel.Overlay
 import PostingsKernel.Hits
