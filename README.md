@@ -50,7 +50,11 @@ in single-line searches get a bounded proximity bonus.
 
 `rr -r bm25-proximity` selects the earlier ranker. Use `--help` for the other
 algorithms. Files with unfamiliar extensions retain exact terms and identifier
-components without requiring a parser. Recognized prose is stemmed.
+components without requiring a parser. Fielded ranking keeps literal code and
+prose terms. Unfielded ranking stems prose. Words can include Unicode identifier
+characters and hyphens. Matching uses lowercase spelling. Case and digit splits
+use ASCII transitions, and underscores and hyphens split components in any script.
+Canonical Unicode equivalents with different spellings can still differ.
 
 See [the benchmark protocol](benchmarks/README.md) for reproducing issue
 localization, procedural workloads, latency and peak memory measurements.

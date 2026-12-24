@@ -12,7 +12,7 @@ pub fn tokenize_identifier(identifier: &str) -> Option<IdentifierTokens> {
     }
 
     let parts = lexemes(identifier)
-        .flat_map(|word| component_ranges(word).map(move |range| word[range].to_ascii_lowercase()))
+        .flat_map(|word| component_ranges(word).map(move |range| word[range].to_lowercase()))
         .collect::<Vec<_>>();
     if parts.is_empty() {
         return None;
@@ -42,12 +42,103 @@ pub fn identifier_token_stream(identifier: &str) -> Vec<String> {
     stream
 }
 
-pub fn lexemes(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-        .filter(|word| !word.is_empty())
+/// Include digits, combining marks and connector punctuation. Hyphens are
+/// also useful for matching file names and command-line flags.
+#[inline]
+pub fn is_lexeme_char(c: char) -> bool {
+    c == '-' || unicode_ident::is_xid_continue(c)
 }
 
-/// All offsets are byte offsets within a single ASCII lexeme.
+pub fn lexemes(text: &str) -> impl Iterator<Item = &str> {
+    scan(text).map(|word| word.raw)
+}
+
+const LOWER: u8 = 1;
+const UPPER: u8 = 2;
+const DIGIT: u8 = 4;
+const JOIN: u8 = 8;
+const UNICODE: u8 = 16;
+const CASE_CHANGE: u8 = 32;
+
+const BYTE_CLASS: [u8; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < table.len() {
+        table[i] = match i as u8 {
+            b'a'..=b'z' => LOWER,
+            b'A'..=b'Z' => UPPER,
+            b'0'..=b'9' => DIGIT,
+            b'_' | b'-' => JOIN,
+            128..=255 => UNICODE,
+            _ => 0,
+        };
+        i += 1;
+    }
+    table
+};
+
+pub(crate) struct Word<'a> {
+    pub raw: &'a str,
+    classes: u8,
+}
+
+impl Word<'_> {
+    pub fn is_compound(&self) -> bool {
+        repo_reaper_search_kernel::may_split(self.classes)
+    }
+
+    pub fn unicode_lowercase(&self) -> bool {
+        self.classes & CASE_CHANGE != 0
+    }
+
+    pub fn has_uppercase(&self) -> bool {
+        self.classes & UPPER != 0
+    }
+}
+
+/// Record which byte classes occurred while finding the next word so the
+/// common lowercase case doesn't scan again for case or digit transitions.
+pub(crate) fn scan(text: &str) -> impl Iterator<Item = Word<'_>> {
+    let bytes = text.as_bytes();
+    let mut pos = 0;
+    std::iter::from_fn(move || {
+        let mut start = pos;
+        let mut classes = 0;
+        while pos < bytes.len() {
+            let end = pos;
+            let mut class = BYTE_CLASS[bytes[pos] as usize];
+            if class == UNICODE {
+                let c = text[pos..].chars().next()?;
+                pos += c.len_utf8();
+                if !unicode_ident::is_xid_continue(c) {
+                    class = 0;
+                } else if classes & CASE_CHANGE == 0 && c.to_lowercase().ne(std::iter::once(c)) {
+                    class = CASE_CHANGE;
+                }
+            } else {
+                pos += 1;
+            }
+            if class == 0 {
+                if start != end {
+                    return Some(Word {
+                        raw: &text[start..end],
+                        classes,
+                    });
+                }
+                start = pos;
+            } else {
+                classes |= class;
+            }
+        }
+        (start < pos).then(|| Word {
+            raw: &text[start..],
+            classes,
+        })
+    })
+}
+
+/// Byte offsets within a UTF-8 lexeme. Case and digit transitions are
+/// recognized between ASCII characters. Separators work in any script.
 pub(crate) fn component_ranges(word: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
     let bytes = word.as_bytes();
     let mut start = 0;
@@ -71,18 +162,10 @@ pub(crate) fn component_ranges(word: &str) -> impl Iterator<Item = std::ops::Ran
 }
 
 pub fn has_identifier_shape(word: &str) -> bool {
-    let mut lower = false;
-    let mut upper = false;
-    let mut digit = false;
-    for b in word.bytes() {
-        if matches!(b, b'_' | b'-') {
-            return true;
-        }
-        lower |= b.is_ascii_lowercase();
-        upper |= b.is_ascii_uppercase();
-        digit |= b.is_ascii_digit();
-    }
-    (lower && upper) || (digit && (lower || upper))
+    repo_reaper_search_kernel::may_split(
+        word.bytes()
+            .fold(0, |flags, byte| flags | BYTE_CLASS[byte as usize]),
+    )
 }
 
 fn push_unique(tokens: &mut Vec<String>, token: String) {
@@ -94,6 +177,29 @@ fn push_unique(tokens: &mut Vec<String>, token: String) {
 #[cfg(test)]
 mod tests {
     use super::identifier_token_stream;
+
+    #[test]
+    fn byte_table_agrees_with_unicode_and_case_predicates() {
+        for byte in 0..=127u8 {
+            let class = super::BYTE_CLASS[byte as usize];
+            assert_eq!(class != 0, super::is_lexeme_char(byte as char));
+            assert_eq!(class == 1, byte.is_ascii_lowercase());
+            assert_eq!(class == 2, byte.is_ascii_uppercase());
+            assert_eq!(class == 4, byte.is_ascii_digit());
+            assert_eq!(class == 8, matches!(byte, b'-' | b'_'));
+        }
+        assert!(
+            super::BYTE_CLASS[128..]
+                .iter()
+                .all(|&c| c == super::UNICODE)
+        );
+    }
+
+    quickcheck::quickcheck! {
+        fn scan_agrees_with_character_splitting(text: String) -> bool {
+            super::lexemes(&text).eq(text.split(|c| !super::is_lexeme_char(c)).filter(|s| !s.is_empty()))
+        }
+    }
 
     #[test]
     fn splits_https_connection() {

@@ -4,7 +4,7 @@ use repo_reaper_types::{AnalyzerField, FileType};
 
 use crate::{
     Config,
-    identifier::{component_ranges, has_identifier_shape, lexemes},
+    identifier::{Word, component_ranges, scan},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,7 +70,7 @@ impl FieldAnalyzer {
 
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.tokenize", level = "trace", skip_all, fields(bytes = text.len())))]
     pub fn for_each_token(self, text: &str, config: &Config, mut emit: impl FnMut(&str)) {
-        self.analyze_words(lexemes(text), config, |_, token| emit(token));
+        self.analyze_words(scan(text), config, |_, token| emit(token));
     }
 
     /// Report normalized tokens together with their original lexeme's byte
@@ -81,7 +81,7 @@ impl FieldAnalyzer {
         config: &Config,
         mut emit: impl FnMut(usize, &str),
     ) {
-        self.analyze_words(lexemes(text), config, |raw, token| {
+        self.analyze_words(scan(text), config, |raw, token| {
             // lexemes returns subslices of text in source order.
             emit(raw.as_ptr().addr() - text.as_ptr().addr(), token);
         });
@@ -93,36 +93,43 @@ impl FieldAnalyzer {
         config: &Config,
         mut emit: impl FnMut(&str),
     ) {
-        self.analyze_words(fragments.flat_map(lexemes), config, |_, token| emit(token));
+        self.analyze_words(fragments.flat_map(scan), config, |_, token| emit(token));
     }
 
     /// The identifier field is a filtered view of the source.
     pub fn identifiers(text: &str, config: &Config, mut emit: impl FnMut(&str)) {
-        Self::Code.analyze_words(
-            lexemes(text).filter(|w| has_identifier_shape(w)),
-            config,
-            |_, token| emit(token),
-        );
+        Self::Code.analyze_words(scan(text).filter(Word::is_compound), config, |_, token| {
+            emit(token)
+        });
     }
 
     fn analyze_words<'a>(
         self,
-        words: impl Iterator<Item = &'a str>,
+        words: impl Iterator<Item = Word<'a>>,
         config: &Config,
         mut visit: impl FnMut(&'a str, &str),
     ) {
         let mut buffer = TokenBuffer::default();
-        for word in words {
+        for entry in words {
+            let word = entry.raw;
             let mut emit = |token: &str| visit(word, token);
-            let mut parts = component_ranges(word);
-            let Some(first) = parts.next() else { continue };
-            let normalized = if word.bytes().any(|b| b.is_ascii_uppercase()) {
+            let normalized = if entry.unicode_lowercase() {
+                buffer.lower = word.to_lowercase();
+                buffer.lower.as_str()
+            } else if entry.has_uppercase() {
                 buffer.lower.clear();
                 buffer.lower.push_str(word);
                 buffer.lower.make_ascii_lowercase();
                 buffer.lower.as_str()
             } else {
                 word
+            };
+            let mut parts = component_ranges(word);
+            let first = if entry.is_compound() {
+                let Some(first) = parts.next() else { continue };
+                first
+            } else {
+                0..word.len()
             };
             if first == (0..word.len()) && !matches!(word, "_" | "-") {
                 match self {
@@ -139,9 +146,21 @@ impl FieldAnalyzer {
             buffer.ranges.push(first);
             buffer.ranges.extend(parts);
             buffer.joined.clear();
-            for range in &buffer.ranges {
-                buffer.joined.push_str(&normalized[range.clone()]);
-            }
+            let components = if !entry.unicode_lowercase() {
+                for range in &buffer.ranges {
+                    buffer.joined.push_str(&normalized[range.clone()]);
+                }
+                normalized
+            } else {
+                // Unicode lowercasing can change byte lengths and depend on
+                // context. Rebase each component onto its own normalized text.
+                for range in &mut buffer.ranges {
+                    let start = buffer.joined.len();
+                    buffer.joined.push_str(&word[range.clone()].to_lowercase());
+                    *range = start..buffer.joined.len();
+                }
+                buffer.joined.as_str()
+            };
             emit(normalized);
             if buffer.joined != normalized {
                 emit(&buffer.joined);
@@ -151,7 +170,7 @@ impl FieldAnalyzer {
                 // quadratic scan while preserving first occurrence order.
                 let mut seen = std::collections::HashSet::new();
                 for range in &buffer.ranges {
-                    let part = &normalized[range.clone()];
+                    let part = &components[range.clone()];
                     let value = match self {
                         Self::Code => std::borrow::Cow::Borrowed(part),
                         Self::Prose if config.stop_words.contains(part) => continue,
@@ -170,13 +189,13 @@ impl FieldAnalyzer {
             // Deduplicate within a lexeme. A later occurrence still contributes to tf.
             let mut seen_stems = Vec::new();
             for (i, range) in buffer.ranges.iter().enumerate() {
-                let part = &normalized[range.clone()];
+                let part = &components[range.clone()];
                 match self {
                     Self::Code => {
                         if part != buffer.joined
                             && !buffer.ranges[..i]
                                 .iter()
-                                .any(|r| &normalized[r.clone()] == part)
+                                .any(|r| &components[r.clone()] == part)
                         {
                             emit(part);
                         }
@@ -248,6 +267,20 @@ mod tests {
     }
 
     quickcheck::quickcheck! {
+        fn unicode_occurrences_keep_source_offsets(text: String) -> bool {
+            let config = Config { n_grams: 1, stemmer: Stemmer::create(Algorithm::English), stop_words: HashSet::new() };
+            let expected = crate::lexemes(&text).flat_map(|word| {
+                let offset = word.as_ptr().addr() - text.as_ptr().addr();
+                crate::identifier_token_stream(word).into_iter().map(move |token| (offset, token))
+            }).collect::<Vec<_>>();
+            let mut actual = Vec::new();
+            super::FieldAnalyzer::Code.for_each_occurrence(&text, &config, |offset, token| {
+                assert!(text.is_char_boundary(offset));
+                actual.push((offset, token.to_owned()));
+            });
+            expected == actual
+        }
+
         fn streaming_matches_materialized_code_tokens(raw: Vec<u8>) -> bool {
             let alphabet = b"abcXYZ09_- /.";
             let text: String = raw.into_iter().map(|b| alphabet[b as usize % alphabet.len()] as char).collect();
@@ -255,6 +288,34 @@ mod tests {
                 .flat_map(crate::identifier_token_stream).collect::<Vec<_>>();
             let config = Config { n_grams: 1, stemmer: Stemmer::create(Algorithm::English), stop_words: HashSet::new() };
             super::FieldAnalyzer::Code.analyze(&text, &config) == expected
+        }
+    }
+
+    #[test]
+    fn expanded_lowercase_and_combining_marks_keep_component_boundaries() {
+        let config = test_config();
+        let word = "İsim_ÖğeParser";
+        let tokens = super::FieldAnalyzer::Code.analyze(word, &config);
+        assert_eq!(
+            tokens,
+            [
+                "i\u{307}sim_öğeparser",
+                "i\u{307}simöğeparser",
+                "i\u{307}sim",
+                "öğe",
+                "parser"
+            ]
+        );
+        for sample in [
+            "İ_a_".repeat(128),
+            "ΟΣ_ΟΣ 数据_导出 👋 выдача-заказов a\u{301}bc".into(),
+        ] {
+            assert_eq!(
+                super::FieldAnalyzer::Code.analyze(&sample, &config),
+                crate::lexemes(&sample)
+                    .flat_map(crate::identifier_token_stream)
+                    .collect::<Vec<_>>()
+            );
         }
     }
 

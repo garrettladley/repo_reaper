@@ -366,6 +366,8 @@ dependencies = [
  "repo-reaper-regex-plan",
  "repo-reaper-regex-search",
  "repo-reaper-search-kernel",
+ "repo-reaper-tokenizer",
+ "rust-stemmers",
 ]
 
 [[package]]
@@ -431,6 +433,7 @@ dependencies = [
  "repo-reaper-search-kernel",
  "repo-reaper-types",
  "rust-stemmers",
+ "unicode-ident",
 ]
 
 [[package]]

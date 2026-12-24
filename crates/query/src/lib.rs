@@ -289,13 +289,12 @@ fn looks_path_like(query: &str) -> bool {
 }
 
 fn looks_identifier_like(query: &str) -> bool {
-    !query.contains(char::is_whitespace)
-        && query.chars().all(|character| {
-            character.is_ascii_alphanumeric() || character == '_' || character == '-'
-        })
+    query
+        .chars()
+        .all(repo_reaper_tokenizer::identifier::is_lexeme_char)
         && query
             .chars()
-            .any(|character| character == '_' || character == '-' || character.is_ascii_uppercase())
+            .any(|character| character == '_' || character == '-' || character.is_uppercase())
 }
 
 fn looks_error_like(query: &str, lower: &str) -> bool {

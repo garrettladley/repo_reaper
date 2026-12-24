@@ -22,6 +22,31 @@ fn scale(c: &mut Criterion) {
             .map(|s| s.to_string())
             .collect(),
     };
+    let mut lexical = c.benchmark_group("tokens");
+    for (label, line) in [
+        (
+            "ascii",
+            "pub fn fetchOrder2(customer_id: OrderID) { process_job(customer_id); }\n",
+        ),
+        (
+            "mixed",
+            "def выдача_заказов(識別子, Δείγμα, índice, İsim): return 取得_注文(識別子)\n",
+        ),
+    ] {
+        let text = line.repeat(256);
+        lexical.throughput(Throughput::Bytes(text.len() as u64));
+        lexical.bench_function(label, |b| {
+            b.iter(|| {
+                let mut words = 0;
+                FieldAnalyzer::Code.for_each_token(black_box(&text), &config, |token| {
+                    black_box(token);
+                    words += 1;
+                });
+                black_box(words)
+            })
+        });
+    }
+    lexical.finish();
     let selected = env::var("RR_SCALE").unwrap_or_else(|_| "micro,small".into());
     let seed = env::var("RR_SEED").map_or(SEED, |s| s.parse().expect("RR_SEED must be a u64"));
     for size in selected.split(',') {

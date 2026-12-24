@@ -572,3 +572,17 @@ theorem capture_table {Name Field : Type} (resolve : Name → Option Field)
   cases names[i]? <;> rfl
 
 end Retrieval
+
+namespace Retrieval
+
+/-- Lowercasing can expand a component. Its range in the joined buffer uses
+    lengths after conversion and remains intact as more components arrive. -/
+theorem converted_range {α : Type} (convert : α → List UInt8)
+    (before after : List α) (part : α) :
+    let start := (before.flatMap convert).length
+    let stop := (before.flatMap convert ++ convert part).length
+    (((before ++ part :: after).flatMap convert).drop start).take (stop - start) =
+        convert part := by
+  simp
+
+end Retrieval

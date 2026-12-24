@@ -71,6 +71,36 @@ fn cli_excerpts_are_exact_root_relative_and_explained() {
 }
 
 #[test]
+fn unicode_symbols_find_original_bytes_on_disk_and_in_cache() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("src")).unwrap();
+    let content = "// Δείγμα\r\nİsim_ÖğeParser\r\n数据_导出\r\nвыдача_заказов\n";
+    fs::write(root.join("src/例.unknown"), content).unwrap();
+    fs::write(root.join("src/other"), "parser\n").unwrap();
+    for (query, line) in [
+        ("δείγμα", 1),
+        ("i\u{307}sim", 2),
+        ("数据_导出", 3),
+        ("导出", 3),
+        ("ВЫДАЧА", 4),
+    ] {
+        let results = hits(search(
+            root,
+            &[query, "src", "--json", "--lines", "1", "--index-dir", "idx"],
+        ));
+        assert_eq!(results.len(), 1, "{query}");
+        let hit = &results[0];
+        assert_eq!(hit["path"], "例.unknown");
+        assert_eq!(hit["start"], line, "{query}");
+        assert_eq!(
+            hit["content"],
+            content.split_inclusive('\n').nth(line - 1).unwrap()
+        );
+    }
+}
+
+#[test]
 fn cold_warm_and_updated_results_match_direct_search() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

@@ -23,7 +23,7 @@ pub use packed::{field_words, inline_field, valid_positions};
 mod segment;
 mod window;
 pub use ordered::{lower_bound, remove, upsert};
-pub use segment::component_end;
+pub use segment::{component_end, may_split};
 pub use window::{Cursor, PositionSlice, minimum_span};
 
 /// A singleton needs no heap allocation. The most recent position makes append constant-time.

@@ -1,4 +1,4 @@
-//! Find the next camel-case, acronym, digit or separator boundary in ASCII code.
+//! Find ASCII camel-case, acronym, digit and separator boundaries in source.
 
 #[cfg(verus_only)]
 use vstd::prelude::*;
@@ -19,10 +19,51 @@ verus! {
         ||| digit(previous) && letter(current)
         ||| upper(previous) && upper(current) && i + 1 < s.len() && lower(s[i + 1])
     }
+
+    pub open spec fn mixed(classes: u8) -> bool {
+        ||| classes & 8 != 0
+        ||| classes & 1 != 0 && classes & 2 != 0
+        ||| classes & 4 != 0 && (classes & 1 != 0 || classes & 2 != 0)
+    }
+
+    spec fn covers(classes: u8, c: u8) -> bool {
+        &&& lower(c) ==> classes & 1 != 0
+        &&& upper(c) ==> classes & 2 != 0
+        &&& digit(c) ==> classes & 4 != 0
+        &&& c == 45 || c == 95 ==> classes & 8 != 0
+    }
+
+    proof fn homogeneous_word(s: Seq<u8>, classes: u8, i: int)
+        requires
+            0 < i < s.len(), !mixed(classes),
+            forall|j: int| 0 <= j < s.len() ==> covers(classes, #[trigger] s[j]),
+        ensures !boundary(s, i),
+    {
+        assert(covers(classes, s[i - 1]));
+        assert(covers(classes, s[i]));
+        if i + 1 < s.len() { assert(covers(classes, s[i + 1])); }
+    }
+}
+
+/// Bits 0 through 3 mean ASCII lowercase, uppercase, digit and separator.
+/// Higher bits are reserved for normalization and cannot introduce a split.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(result =>
+    ensures result == mixed(classes),
+))]
+pub fn may_split(classes: u8) -> bool {
+    let flags = classes & 15;
+    proof! {
+        assert((flags != 0 && flags != 1 && flags != 2 && flags != 4) ==
+            (classes & 8 != 0 || (classes & 1 != 0 && classes & 2 != 0) ||
+             (classes & 4 != 0 && (classes & 1 != 0 || classes & 2 != 0)))) by(bit_vector)
+             requires flags == classes & 15;
+    }
+    !matches!(flags, 0 | 1 | 2 | 4)
 }
 
 /// First component end strictly after `start`, or the byte length if exhausted.
-/// Callers split away non-ASCII text and advance past punctuation between runs.
+/// Interior boundaries always precede ASCII, hence never split a UTF-8 sequence.
 #[inline]
 #[cfg_attr(verus_only, verus_spec(end =>
     requires start <= bytes.len(),
@@ -30,6 +71,7 @@ verus! {
         start <= end <= bytes.len(),
         start < bytes.len() ==> start < end,
         end < bytes.len() ==> boundary(bytes@, end as int),
+        end < bytes.len() ==> bytes@[end as int] < 128,
         forall|i: int| start < i < end ==> !#[trigger] boundary(bytes@, i),
 ))]
 pub fn component_end(bytes: &[u8], start: usize) -> usize {

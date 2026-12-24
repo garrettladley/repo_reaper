@@ -57,7 +57,7 @@ impl Names {
             ..Names::default()
         };
         for word in lexemes(first) {
-            let lower = word.to_ascii_lowercase();
+            let lower = word.to_lowercase();
             match lower.as_str() {
                 "docs" | "documentation" | "readme" | "tutorial" | "changelog" => {
                     names.wants_docs = true
@@ -78,7 +78,7 @@ impl Names {
             }
         }
         for word in lexemes(text) {
-            let entry = names.exact.entry(word.to_ascii_lowercase()).or_default();
+            let entry = names.exact.entry(word.to_lowercase()).or_default();
             let symbol = named_symbol(word);
             names.named_symbol |= symbol;
             *entry |= symbol
@@ -88,13 +88,12 @@ impl Names {
                     .any(|w| w[0].is_ascii_alphabetic() && w[1].is_ascii_digit());
         }
         for quoted in text.split('`').skip(1).step_by(2).filter(|s| s.len() <= 96) {
-            names
-                .quoted
-                .extend(lexemes(quoted).map(str::to_ascii_lowercase));
+            names.quoted.extend(lexemes(quoted).map(str::to_lowercase));
         }
         for reference in text
             .split(|c: char| {
-                !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '/' | '\\' | '.'))
+                !(repo_reaper_tokenizer::identifier::is_lexeme_char(c)
+                    || matches!(c, '/' | '\\' | '.'))
             })
             .filter(|s| s.contains('.') && s.len() < 1024)
             .take(128)
@@ -131,7 +130,7 @@ impl Names {
         if !quoted && (term.len() < 3 || term.bytes().all(|b| b.is_ascii_digit())) {
             weight *= 0.25;
         }
-        if !term.bytes().any(|b| b.is_ascii_alphanumeric()) {
+        if !term.chars().any(char::is_alphanumeric) {
             weight *= 0.05;
         }
         weight * (query_term.weight / f64::from(query_term.frequency))
