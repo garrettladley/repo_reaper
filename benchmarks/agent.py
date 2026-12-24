@@ -130,6 +130,14 @@ def evaluate(cache, root, task, data, binary, algo, timeout, lines, transport='l
         if text[hit['start_byte']:hit['end_byte']].decode() != hit['content']:
             raise ValueError('reranker returned incorrect content')
         spans.append({k: hit[k] for k in ('start', 'end', 'start_byte', 'end_byte')})
+    data.update(ranked={'agent': paths, 'count': candidates[:10]},
+                candidates=len(candidates), candidate_hits=len(set(candidates) & data['relevant'].keys()),
+                lines=lines, context_lines=context_lines,
+                seconds=rg_seconds + rerank_seconds, rg_seconds=rg_seconds, rerank_seconds=rerank_seconds,
+                candidate_counts=cumulative, context=CONTEXT, transport=transport,
+                input_bytes=input_bytes, json_bytes=json_bytes, count_rg_seconds=count_seconds)
+    if 'evidence' in task:
+        return
     # A raw fixed string search starts with a single match plus its context.
     first = []
     budget = Budget(min(10, len(candidates)), lines, context_lines)
@@ -138,10 +146,4 @@ def evaluate(cache, root, task, data, binary, algo, timeout, lines, transport='l
         span = fixed_window((root / p).read_bytes(), width, literals)
         budget.consume(span)
         first.append(span)
-    data.update(ranked={'agent': paths, 'count': candidates[:10]},
-                candidates=len(candidates), candidate_hits=len(set(candidates) & data['relevant'].keys()),
-                lines=lines, context_lines=context_lines, edits=edits(task['patch']),
-                windows={'agent': {'rr': spans}, 'count': {'rr': first}},
-                seconds=rg_seconds + rerank_seconds, rg_seconds=rg_seconds, rerank_seconds=rerank_seconds,
-                candidate_counts=cumulative, context=CONTEXT, transport=transport,
-                input_bytes=input_bytes, json_bytes=json_bytes, count_rg_seconds=count_seconds)
+    data.update(edits=edits(task['patch']), windows={'agent': {'rr': spans}, 'count': {'rr': first}})

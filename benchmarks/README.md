@@ -30,6 +30,56 @@ For a paired comparison, repeat `run` with a new output name and pass
 binary and `--algo NAME` for a named ranker. A stopped run can use `--resume`.
 Reserve `--split test` for evaluating a fixed design.
 
+## Additional task sources
+
+Keep the default 800 issues unchanged. Two optional panels use the same
+repository split, isolation, cutoff, literal probes and executable. Their
+project names are disjoint from each other and from the original suite.
+All target repositories are read as data. Never run their setup, build,
+solution or verifier scripts. Keep generated data in the ignored cache
+and respect the licenses of the sources.
+
+```sh
+for suite in fixes qa; do
+  python3 benchmarks/swebench.py fetch --suite "$suite" --split dev
+  python3 benchmarks/swebench.py prepare --suite "$suite" --split dev
+  python3 benchmarks/swebench.py run --suite "$suite" --split dev \
+    --output "target/$suite-dev.jsonl"
+  python3 benchmarks/swebench.py agent --suite "$suite" --split dev \
+    --probes suggested --context-lines 210 --output "target/$suite-agent-dev.jsonl"
+  python3 benchmarks/report.py "target/$suite-dev.jsonl"
+done
+```
+
+* `--suite fixes` uses [Kotlin 2.0](https://github.com/Kotlin/kotlin-swe-bench),
+  [SWE-bench Pro](https://huggingface.co/datasets/ScaleAI/SWE-bench_Pro)
+  and [MultiLang](https://huggingface.co/datasets/SWE-bench-Live/MultiLang).
+  Consider tasks with at least one existing file in the solution diff.
+  Assign projects to the first eligible source, reserving the original and
+  Q&A projects. Order each language's remaining MultiLang projects by the
+  SHA-256 of the lowercase project name and take six. Order issues within
+  a project by the hash of their source-qualified ID and take up to two.
+  This selects 52 development tasks on 34 projects and 81 test tasks on
+  50 projects. `remaining` and `all` stay within these projects. A public
+  fork supplies the exact base object of the archived crawler task.
+* `--suite qa` uses the 124 prompts and pinned revisions of
+  [SWE-Atlas-QnA-AA](https://huggingface.co/datasets/ArtificialAnalysis/SWE-Atlas-QnA-AA).
+  Count relative paths mentioned in a reference answer only when they
+  include a directory and a file extension, exist at the revision, and
+  the basename is absent from the question, ignoring case. Report the
+  fraction of questions with any such evidence before ranking. These
+  sparse labels measure recovery of cited files. They cannot establish
+  answer quality or excerpt accuracy. Keep them separate from fix scores.
+
+The ranker receives the problem statement or question and the source tree.
+Probe selection sees only the prompt. No patch, hidden requirements,
+reference answer, solution paths or rubric go to either component. Direct
+Q&A runs omit excerpt flags. Use `--language cs` or `--dataset kotlin` on
+the report for subgroup checks. The source revisions and checksums live
+in `task_sources.py` and `task_sources.sha256`. The original Parquet files
+are used to reserve their repository names. Once fetched, subsequent
+prepare and run commands work offline.
+
 ## Check the sampling effect
 
 The default `--sample balanced` chooses up to six tasks per repository.

@@ -14,6 +14,7 @@ import tempfile
 import time
 
 import agent
+import task_sources
 import trajectories
 from issues import ripgrep, searches, targets
 from passages import attach, budget_args
@@ -52,7 +53,11 @@ def cohort(group, sample):
     raise ValueError('unknown sampling rule')
 
 
-def cases(cache, fetch=False, sample='balanced'):
+def cases(cache, fetch=False, sample='balanced', suite='swe'):
+    if suite != 'swe':
+        excluded = {row['repo'].lower() for row in cases(cache, fetch, 'all')}
+        yield from task_sources.extra(cache, fetch, sample, excluded, suite)
+        return
     import duckdb
 
     with duckdb.connect(config={'threads': 1}) as db:
@@ -86,10 +91,11 @@ def fetch_bases(cache, repo, tasks):
     missing = sorted({task['base'] for task in tasks}.difference(known))
     if not missing:
         return
+    source = task_sources.MIRRORS.get(repo, repo)
     print(f'{repo}: fetching {len(missing)} base revisions', file=sys.stderr, flush=True)
     subprocess.run([*git, '-c', 'fetch.fsckObjects=true', '-c', 'pack.threads=2', 'fetch',
                     '-q', '--depth=1', '--no-tags', '--no-recurse-submodules',
-                    f'https://github.com/{repo}.git',
+                    f'https://github.com/{source}.git',
                     *(f'{sha}:refs/tasks/{sha}' for sha in missing)],
                    check=True, env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'})
 
@@ -157,7 +163,7 @@ def prepare(cache, task, dest=None):
             staging.rename(dest)
     queries, literals = searches(task['issue'])
     candidates = ripgrep(root, literals)
-    labels = targets(task['patch'])
+    labels = task['evidence'] if 'evidence' in task else targets(task['patch'])
     data = dict(queries=queries, literals=literals, relevant=labels, rg=candidates[:10],
                 candidates=len(candidates), candidate_hits=len(set(candidates) & labels.keys()),
                 missing=sorted(path for path in labels if not (root / path).is_file()),
@@ -222,9 +228,13 @@ def evaluate(cache, task, binary, algo, timeout, lines=None, pipeline=False, str
              transport='lines', context_lines=None, dest=None, selection=None):
     dest = dest or task_dir(cache, task)
     data = json.loads((dest / f"{task['id']}.json").read_text())
+    if 'language' in task:
+        data['language'] = task['language']
+    if 'evidence' in task and data['relevant'] != task['evidence']:
+        raise ValueError('prepared evidence differs from pinned input')
+    if 'issue' in task and data['queries']['issue'] != task['issue']:
+        raise ValueError('prepared issue differs from pinned input')
     if pipeline or strategy != 'fixed':
-        if data['queries']['issue'] != task['issue']:
-            raise ValueError('prepared issue differs from pinned input')
         data['issue_hash'] = digest(task['issue'])
         data['probes'] = strategy
     if pipeline:
@@ -367,8 +377,10 @@ def main():
     parser.add_argument('action', choices=['fetch', 'list', 'prepare', 'run', 'agent'])
     parser.add_argument('--cache', type=Path, default=Path('target/swe'))
     parser.add_argument('--split', choices=['dev', 'test'], required=True)
+    parser.add_argument('--suite', choices=['swe', 'fixes', 'qa'], default='swe',
+                        help='original issues, additional fix tasks, or repository Q&A')
     parser.add_argument('--sample', choices=['balanced', 'remaining', 'all'], default='balanced',
-                        help='use up to six issues per repo, the disjoint remainder, or their union')
+                        help='use capped issues per repo, the disjoint remainder, or their union')
     parser.add_argument('--repo', action='append', default=[])
     parser.add_argument('--binary', type=Path, default=Path('target/release/rr'))
     parser.add_argument('--algo')
@@ -397,6 +409,13 @@ def main():
         parser.error('--probes is only valid with fetch, run and agent')
     if args.probes == 'suggested' and args.action == 'fetch':
         parser.error('--probes suggested requires run or agent')
+    if args.probes == 'recorded' and args.suite != 'swe':
+        parser.error('recorded trajectories exist only for the original suite')
+    if args.suite == 'qa':
+        if args.action == 'run' and (args.lines or args.context_lines):
+            parser.error('Q&A provides file references only, without edit locations')
+        if args.sample == 'remaining':
+            parser.error('Q&A always uses every eligible question')
     if args.action == 'agent' and args.lines is None and args.context_lines is None:
         args.lines = 21
     if args.lines is not None and args.lines < 1:
@@ -404,8 +423,10 @@ def main():
     if args.context_lines is not None and args.context_lines < 1:
         parser.error('expected positive --context-lines')
     args.cache.mkdir(exist_ok=True, parents=True)
-    selected = [case for case in cases(args.cache, args.action == 'fetch', args.sample)
+    selected = [case for case in cases(args.cache, args.action == 'fetch', args.sample, args.suite)
                 if split(case['repo']) == args.split and (not args.repo or case['repo'] in args.repo)]
+    if args.suite == 'qa' and args.action != 'fetch':
+        selected = task_sources.questions(selected, lambda repo: git_dir(args.cache, repo))
     if args.probes == 'recorded':
         selected = trajectories.recorded_tasks(selected)
     if not selected:

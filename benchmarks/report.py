@@ -115,6 +115,7 @@ def validate(rows):
     for ident, row in rows.items():
         if (any(row.get(key) != first.get(key)
                 for key in ('binary', 'algo', 'split', 'mode', 'corpus_policy', 'probes'))
+                or (row.get('dataset') == 'atlas') != (first.get('dataset') == 'atlas')
                 or ('windows' in first) != ('windows' in row)):
             raise ValueError(f'mixed run settings for {ident}')
         if row['ranked'].keys() != first['ranked'].keys():
@@ -238,13 +239,15 @@ def main():
                         help='compare agent sessions for the same issue with different probes')
     parser.add_argument('--compare-allocation', action='store_true',
                         help='compare fixed and shared budgets at the same maximum and ranking')
-    parser.add_argument('--dataset', choices=['verified', 'multi'])
+    parser.add_argument('--dataset', help='select a source within a suite')
+    parser.add_argument('--language', help='select a task language for fixes or Q&A')
     parser.add_argument('-k', type=int, choices=range(1, 11), default=10)
     args = parser.parse_args()
 
     def read(path):
         return {key: row for key, row in load(path).items()
-                if args.dataset is None or row['dataset'] == args.dataset}
+                if (args.dataset is None or row['dataset'] == args.dataset)
+                and (args.language is None or row.get('language') == args.language)}
 
     print(json.dumps(summarize(read(args.run), read(args.baseline) if args.baseline else None, args.k,
                                compare_probes=args.compare_probes, compare_allocation=args.compare_allocation),
