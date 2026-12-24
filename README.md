@@ -39,6 +39,22 @@ The source slice preserves line endings. Empty files have no excerpt.
 `--explain` adds the ranking breakdown to JSON. Search exits with 0 for
 hits, 1 for no results and 2 for errors.
 
+## Repeated searches
+
+Use `--batch` to search a fixed checkout several times. Send one JSON string
+per line on stdin. The process writes and flushes one JSON array per query,
+in input order, including `[]` on a miss. Escape newlines inside an issue.
+
+```sh
+printf '%s\n' '"find ranker"' '"error\nat src/main.rs:10"' | target/release/rr --batch -d crates
+```
+
+Use `--files` to skip excerpt reads or `--explain` to include score details.
+The index is prepared once, on the first valid request. Excerpts are read
+from disk. Restart after source edits. A successful batch exits 0 even if
+every query misses. An invalid record or a record over 1 MiB including the
+line terminator stops processing with exit 2 and reports the line number.
+
 ## Ranking
 
 The default `code` ranker combines filename, path, identifier, symbol, comment

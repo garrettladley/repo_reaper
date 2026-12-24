@@ -7,10 +7,12 @@ import statistics
 import sys
 import time
 
-def run(command):
+def run(command, input_fd=None):
+    actions = [(os.POSIX_SPAWN_OPEN, 1, os.devnull, os.O_WRONLY, 0)]
+    if input_fd is not None:
+        actions.append((os.POSIX_SPAWN_DUP2, input_fd, 0))
     start = time.perf_counter_ns()
-    pid = os.posix_spawnp(command[0], command, os.environ,
-                          file_actions=[(os.POSIX_SPAWN_OPEN, 1, os.devnull, os.O_WRONLY, 0)])
+    pid = os.posix_spawnp(command[0], command, os.environ, file_actions=actions)
     _, status, usage = os.wait4(pid, 0)
     elapsed_ms = (time.perf_counter_ns() - start) / 1e6
     if status != 0:

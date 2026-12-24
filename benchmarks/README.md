@@ -96,6 +96,17 @@ macOS or Linux. The file cache is warm. Unless a cache directory is provided
 each process builds an index from scratch. Keep cache directories separate
 when comparing binaries with different snapshot schemas.
 
+For a series of searches on one stable fixture, compare the same binary
+invoked separately per query and as a streaming worker. This check first
+compares the exact output bytes. It then alternates measurement order and
+reports total wall and CPU time and the largest child RSS per series. Use
+an external cache directory to include warm snapshot validation.
+
+```sh
+python3 benchmarks/repeat.py target/release/rr target/example/eval.json --count 16
+python3 benchmarks/repeat.py target/release/rr target/example/eval.json --count 16 --index-dir target/example-cache
+```
+
 ## Localizing a change within a file
 
 Add `--lines 21` to the Python runner to collect source coordinates and

@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    io::{self, BufWriter, IsTerminal, Write},
+    io::{self, BufRead, BufWriter, IsTerminal, Read, Write},
     path::Path,
 };
 
@@ -12,7 +12,7 @@ use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::{
     RankingAlgo, Score, ScoreExplanation, feedback::expand_query_with_feedback,
 };
-use repo_reaper_rg_input::Scope;
+use repo_reaper_rg_input::{Matches, Scope};
 use repo_reaper_tokenizer::{Config as ReaperConfig, FieldAnalyzer};
 
 use crate::{
@@ -54,92 +54,165 @@ pub(crate) fn effective_query<'a>(
 }
 
 pub(crate) fn run(args: &Args, config: &ReaperConfig, text: &str) -> Result<bool> {
-    let scope = Scope::new(args.root())?;
-    let options = live_search_options(args);
-    let algo = &args.ranking_algorithm;
-    let query = analyze_query(
-        config,
-        algo,
-        text,
-        options.query_expansion,
-        options.feedback_expansion,
-    );
-    let supplied = crate::grep::read(args, &scope)?;
-    let mut index = if args.stdin {
-        InvertedIndex::from_parts(Default::default(), Default::default())
-    } else {
-        prepare_ranked_search(
-            &scope,
-            config,
-            algo,
-            &options,
-            &query,
-            args.rg_json.is_none(),
-        )?
-    };
-    if let Some(matches) = &supplied {
-        crate::grep::augment(matches, &mut index, args, config, &scope)?;
-    }
-    let query = effective_query(args, &index, &query);
-    let plan = (!args.files).then(|| PassageQuery::new(&index, &query, config));
+    let query = analyze(args, config, text);
+    let projection = args.rg_json.is_none().then_some(&query);
+    let session = Session::open(args, config, projection)?;
     let stdout = io::stdout();
-    let terminal = stdout.is_terminal();
-    let mut out = BufWriter::new(stdout.lock());
-    let mut found = false;
-    if args.json {
-        out.write_all(b"[")?;
+    session.write(
+        &query,
+        &mut BufWriter::new(stdout.lock()),
+        stdout.is_terminal(),
+    )
+}
+
+fn analyze(args: &Args, config: &ReaperConfig, text: &str) -> AnalyzedQuery {
+    analyze_query(
+        config,
+        &args.ranking_algorithm,
+        text,
+        args.query_expansion,
+        args.feedback_expansion,
+    )
+}
+
+/// A batch is a stream over a fixed checkout. Open the complete index only
+/// after the first valid query. Flush before waiting for the next request.
+pub(crate) fn batch(args: &Args, config: &ReaperConfig) -> Result<()> {
+    const MAX_RECORD_BYTES: u64 = 1 << 20;
+    let mut input = io::stdin().lock();
+    let mut out = BufWriter::new(io::stdout().lock());
+    let mut session = None;
+    let mut record = Vec::new();
+    for line in 1u64.. {
+        record.clear();
+        let bytes = input
+            .by_ref()
+            .take(MAX_RECORD_BYTES + 1)
+            .read_until(b'\n', &mut record)?;
+        if bytes == 0 {
+            break;
+        }
+        anyhow::ensure!(
+            bytes as u64 <= MAX_RECORD_BYTES,
+            "batch line {line} exceeds 1 MiB"
+        );
+        let text: String = serde_json::from_slice(&record)
+            .map_err(|_| anyhow::anyhow!("expected a JSON string on batch line {line}"))?;
+        let index = match &session {
+            Some(index) => index,
+            None => session.insert(Session::open(args, config, None)?),
+        };
+        index.write(&analyze(args, config, &text), &mut out, false)?;
     }
-    let mut emit = |score: &Score, scores: Option<&ScoreExplanation>| -> Result<()> {
-        let path = &score.doc_path;
-        let source;
-        let excerpt = if let Some(query) = &plan {
-            let field = analyzer(algo);
-            let evidence = supplied
-                .as_ref()
-                .and_then(|matches| matches.get(path))
-                .and_then(|blocks| crate::grep::best(query, path, blocks, field, args.lines));
-            if args.stdin || evidence.is_some_and(|p| p.coverage > 0) {
-                evidence
+    Ok(())
+}
+
+struct Session<'a> {
+    args: &'a Args,
+    config: &'a ReaperConfig,
+    scope: Scope,
+    index: InvertedIndex,
+    supplied: Option<Matches>,
+}
+
+impl<'a> Session<'a> {
+    fn open(
+        args: &'a Args,
+        config: &'a ReaperConfig,
+        projection: Option<&AnalyzedQuery>,
+    ) -> Result<Self> {
+        let scope = Scope::new(args.root())?;
+        let supplied = crate::grep::read(args, &scope)?;
+        let mut index = if args.stdin {
+            InvertedIndex::from_parts(Default::default(), Default::default())
+        } else {
+            prepare_ranked_search(
+                &scope,
+                config,
+                &args.ranking_algorithm,
+                &live_search_options(args),
+                projection,
+            )?
+        };
+        if let Some(matches) = &supplied {
+            crate::grep::augment(matches, &mut index, args, config, &scope)?;
+        }
+        Ok(Self {
+            args,
+            config,
+            scope,
+            index,
+            supplied,
+        })
+    }
+
+    fn write(&self, query: &AnalyzedQuery, out: &mut impl Write, terminal: bool) -> Result<bool> {
+        let Self {
+            args,
+            config,
+            scope,
+            index,
+            supplied,
+        } = self;
+        let algo = &args.ranking_algorithm;
+        let query = effective_query(args, index, query);
+        let plan = (!args.files).then(|| PassageQuery::new(index, &query, config));
+        let mut found = false;
+        if args.json || args.batch {
+            out.write_all(b"[")?;
+        }
+        let mut emit = |score: &Score, scores: Option<&ScoreExplanation>| -> Result<()> {
+            let path = &score.doc_path;
+            let source;
+            let excerpt = if let Some(query) = &plan {
+                let field = analyzer(algo);
+                let evidence = supplied
+                    .as_ref()
+                    .and_then(|matches| matches.get(path))
+                    .and_then(|blocks| crate::grep::best(query, path, blocks, field, args.lines));
+                if args.stdin || evidence.is_some_and(|p| p.coverage > 0) {
+                    evidence
+                } else {
+                    source = scope.read(path)?;
+                    query.select_in(path, 1, &source, field, args.lines)
+                }
             } else {
-                source = scope.read(path)?;
-                query.select_in(path, 1, &source, field, args.lines)
+                None
+            };
+            let hit = Hit {
+                path,
+                score: score.score,
+                scores,
+                excerpt,
+            };
+            if args.json || args.batch {
+                if found {
+                    out.write_all(b",")?;
+                }
+                serde_json::to_writer(&mut *out, &hit)?;
+            } else {
+                hit.write_text(out, terminal)?;
             }
-        } else {
-            None
+            found = true;
+            Ok(())
         };
-        let hit = Hit {
-            path,
-            score: score.score,
-            scores,
-            excerpt,
-        };
-        if args.json {
-            if found {
-                out.write_all(b",")?;
+        if args.explain {
+            if let Some(ranked) = algo.rank_with_explanations(index, &query, args.top_n) {
+                for item in ranked.results {
+                    emit(&item.score, Some(&item.explanation))?;
+                }
             }
-            serde_json::to_writer(&mut out, &hit)?;
-        } else {
-            hit.write_text(&mut out, terminal)?;
-        }
-        found = true;
-        Ok(())
-    };
-    if args.explain {
-        if let Some(ranked) = algo.rank_with_explanations(&index, &query, args.top_n) {
-            for item in ranked.results {
-                emit(&item.score, Some(&item.explanation))?;
+        } else if let Some(ranked) = algo.rank(index, &query, args.top_n) {
+            for score in ranked.0 {
+                emit(&score, None)?;
             }
         }
-    } else if let Some(ranked) = algo.rank(&index, &query, args.top_n) {
-        for score in ranked.0 {
-            emit(&score, None)?;
+        if args.json || args.batch {
+            out.write_all(b"]\n")?;
         }
+        out.flush()?;
+        Ok(found)
     }
-    if args.json {
-        out.write_all(b"]\n")?;
-    }
-    out.flush()?;
-    Ok(found)
 }
 
 impl Hit<'_> {
@@ -182,8 +255,7 @@ fn prepare_ranked_search(
     config: &ReaperConfig,
     algo: &RankingAlgo,
     options: &LiveSearchOptions,
-    query: &AnalyzedQuery,
-    allow_projection: bool,
+    projection: Option<&AnalyzedQuery>,
 ) -> Result<InvertedIndex> {
     let directory = scope.root();
     let layout = options.layout(algo);
@@ -196,13 +268,15 @@ fn prepare_ranked_search(
                 | RankingAlgo::BM25Proximity(_, _)
                 | RankingAlgo::TFIDF
         );
-        let terms = (allow_projection && local && !options.feedback_expansion).then(|| {
-            query
-                .terms()
-                .map(|(term, _)| term)
-                .chain(query.phrases().iter().flat_map(|p| p.terms.iter()))
-                .collect()
-        });
+        let terms = projection
+            .filter(|_| local && !options.feedback_expansion)
+            .map(|query| {
+                query
+                    .terms()
+                    .map(|(term, _)| term)
+                    .chain(query.phrases().iter().flat_map(|p| p.terms.iter()))
+                    .collect()
+            });
         return Ok(prepare(
             directory,
             Some(dir),

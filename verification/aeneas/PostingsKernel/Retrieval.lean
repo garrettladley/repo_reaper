@@ -586,3 +586,23 @@ theorem converted_range {α : Type} (convert : α → List UInt8)
   simp
 
 end Retrieval
+
+namespace Retrieval
+
+/-- On a fixed catalog the ith full-index response equals the ith separately
+    projected response for every prefix, including an empty batch. The rank
+    function sees only its query's terms and the complete corpus statistics. -/
+theorem batch_projection {Query Term Block Stats Answer : Type} [DecidableEq Term]
+    (queries : List Query) (budget : ℕ) (get : Term → Option Block)
+    (terms : Query → List Term) (kept : Query → Finset Term)
+    (needed : ∀ q, ∀ t ∈ terms q, t ∈ kept q) (stats : Stats)
+    (rank : Query → Stats → List (Option Block) → Answer) :
+    ((queries.map (fun q => rank q stats ((terms q).map get))).take budget) =
+      (queries.take budget).map (fun q => rank q stats
+        ((terms q).map (fun t => if t ∈ kept q then get t else none))) := by
+  rw [← List.map_take]
+  apply List.map_congr_left
+  intro q _
+  exact (query_projection get (terms q) (kept q) (needed q) stats (rank q)).symm
+
+end Retrieval

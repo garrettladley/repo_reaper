@@ -23,6 +23,8 @@ mod ranked;
 
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
+#[command(group(clap::ArgGroup::new("ranked").args(["query", "batch"])))]
+#[command(group(clap::ArgGroup::new("json_output").multiple(true).args(["json", "batch"])))]
 struct Args {
     /// Emit phase durations and counts to stderr
     #[cfg(feature = "tracing")]
@@ -41,13 +43,16 @@ struct Args {
     #[arg(short = 'n', visible_short_alias = 't', long, default_value = "10", value_parser = positive)]
     top_n: usize,
     /// Print an array of hits with root-relative paths and exact source ranges
-    #[arg(long, requires = "query")]
+    #[arg(long, requires = "ranked")]
     json: bool,
+    /// Read JSON string queries on stdin and emit one JSON array per line using a fixed index
+    #[arg(long, conflicts_with_all = ["evaluate", "stats", "stdin", "rg_json", "query_log"])]
+    batch: bool,
     /// Include per-term, field, positional and quality scores in JSON
-    #[arg(long, requires = "json")]
+    #[arg(long, requires = "json_output")]
     explain: bool,
     /// Return paths and scores without reading source excerpts
-    #[arg(long, requires = "query")]
+    #[arg(long, requires = "ranked")]
     files: bool,
     /// Rank only validated ripgrep --json matches and context from stdin
     #[arg(long, requires = "query", conflicts_with_all = ["rg_json", "index_dir"])]
@@ -136,6 +141,7 @@ enum CliMode<'a> {
     Regex { pattern: &'a str },
     Evaluate,
     Stats,
+    Batch,
     RankedOneShot { query: &'a str },
     Live,
 }
@@ -167,6 +173,10 @@ impl Args {
 
         if self.stats {
             return CliMode::Stats;
+        }
+
+        if self.batch {
+            return CliMode::Batch;
         }
 
         if let Some(query) = &self.query {
@@ -220,6 +230,10 @@ pub fn main() -> ExitCode {
 
 pub fn run_cli() -> Result<ExitCode> {
     let args = Args::parse();
+    anyhow::ensure!(
+        !(args.batch && args.command.is_some()),
+        "--batch requires ranked search"
+    );
     #[cfg(feature = "tracing")]
     let _span = {
         init_tracing(args.trace)?;
@@ -247,6 +261,10 @@ pub fn run_cli() -> Result<ExitCode> {
         }
         CliMode::Stats => {
             print_directory_stats(args.root(), &config(), args.respect_gitignore);
+            true
+        }
+        CliMode::Batch => {
+            ranked::batch(&args, &config())?;
             true
         }
         CliMode::RankedOneShot { query } => ranked::run(&args, &config(), query)?,
