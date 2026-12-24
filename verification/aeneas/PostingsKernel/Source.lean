@@ -109,6 +109,21 @@ end Retrieval.Source
 
 namespace Retrieval.Paths
 
+/-- On paths whose last component occupies the final encoded bytes, a
+    suffix check before basename equality preserves the first matching
+    group. The statement allows arbitrary order and common suffixes. -/
+theorem hint_suffix {Ref : Type} (raw : List UInt8) (base : Option (List UInt8))
+    (groups : List (List UInt8 × Ref))
+    (last : ∀ leaf, base = some leaf → leaf <:+ raw) :
+    groups.findSome? (fun g =>
+      if g.1 <:+ raw ∧ base = some g.1 then some g.2 else none) =
+    groups.findSome? (fun g => if base = some g.1 then some g.2 else none) := by
+  congr 1
+  funext g
+  have equivalent : (g.1 <:+ raw ∧ base = some g.1) ↔ base = some g.1 :=
+    ⟨And.right, fun h => ⟨last g.1 h, h⟩⟩
+  simp only [equivalent]
+
 /-- Check the number of distinct resolved keys before removing any
     context-only groups. An unchanged count rules out split aliases. -/
 theorem distinct_groups {Raw Path : Type} [DecidableEq Path]

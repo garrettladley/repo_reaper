@@ -115,11 +115,7 @@ fn context_weight(names: &CodeHints, metadata: &DocumentMetadata) -> f64 {
 }
 
 fn path_weight(names: &CodeHints, path: &std::path::Path, base: f64) -> f64 {
-    let Some(references) = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .and_then(|name| names.paths.get(name))
-    else {
+    let Some(references) = path_references(names, path) else {
         return base;
     };
     let qualified = references.iter().any(|reference| {
@@ -130,6 +126,23 @@ fn path_weight(names: &CodeHints, path: &std::path::Path, base: f64) -> f64 {
     });
     let boost = if qualified { 1.8 } else { 1.15 };
     if names.multiline { base * boost } else { boost }
+}
+
+fn path_references<'a>(names: &'a CodeHints, path: &std::path::Path) -> Option<&'a [String]> {
+    // Most file hints in a trace miss. Check short lists without parsing
+    // the path or hashing its last component. A slash or a dot at the end
+    // may be discarded by Path, so leave those to the general case.
+    let raw = path.as_os_str().as_encoded_bytes();
+    if names.paths.len() <= 4 && !matches!(raw.last(), Some(b'/' | b'\\' | b'.')) {
+        return names.paths.iter().find_map(|(file, refs)| {
+            (raw.ends_with(file.as_bytes()) && path.file_name() == Some(file.as_ref()))
+                .then_some(refs.as_slice())
+        });
+    }
+    names
+        .paths
+        .get(path.file_name()?.to_str()?)
+        .map(Vec::as_slice)
 }
 
 #[inline]
@@ -599,6 +612,20 @@ mod tests {
     use super::*;
 
     quickcheck::quickcheck! {
+        fn short_hint_lists_match_native_basename_lookup(prefix: String, word: String, kind: u8) -> bool {
+            let file = format!("{word}.ß");
+            let mut hints = CodeHints::parse("file.ß src/afile.ß");
+            for i in 0..kind % 6 {
+                hints.paths.insert(format!("alt{i}.c"), vec![format!("lib/alt{i}.c")]);
+            }
+            hints.paths.insert(file.clone(), vec![file.clone()]);
+            let tail = ["", "/", "/.", "/..", "\\", "\\.", "//.", "./"][usize::from(kind) % 8];
+            let raw = format!("{prefix}/{file}{tail}");
+            let path = Path::new(&raw);
+            let expected = path.file_name().and_then(|s| s.to_str()).and_then(|s| hints.paths.get(s));
+            path_references(&hints, path) == expected.map(Vec::as_slice)
+        }
+
         fn rare_quotes_gain_bounded_weight(a: u16, b: u16) -> bool {
             let low = quote_factor(f64::from(a.min(b)) / 8192.0);
             let high = quote_factor(f64::from(a.max(b)) / 8192.0);
@@ -642,6 +669,24 @@ mod tests {
             };
             let expected = (norm(1) + 3.2) / 3.0;
             norm(2) == norm(3) && (norm(2) - expected).abs() <= expected * 1e-12
+        }
+    }
+
+    #[test]
+    fn suffix_filter_still_checks_the_whole_name() {
+        let hints = CodeHints::parse("src/demo.roc ci/設定.文");
+        for path in ["demo.roc", "./demo.roc/", "a/demo.roc/.", "設定.文"] {
+            assert!(path_references(&hints, Path::new(path)).is_some(), "{path}");
+        }
+        for path in ["notdemo.roc", "demo.roc/..", "DATA.ROC", "a/未設定.文"] {
+            assert!(path_references(&hints, Path::new(path)).is_none(), "{path}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let path = |bytes| Path::new(std::ffi::OsStr::from_bytes(bytes));
+            assert!(path_references(&hints, path(b"\xff/demo.roc")).is_some());
+            assert!(path_references(&hints, path(b"\xffdemo.roc")).is_none());
         }
     }
 

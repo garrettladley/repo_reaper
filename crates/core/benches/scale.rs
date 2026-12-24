@@ -333,8 +333,14 @@ fn scale(c: &mut Criterion) {
         compressed(c, size, &index);
         let mut rank = c.benchmark_group(format!("rank/{size}"));
         let rare = fixture.examples[0]["query"].as_str().unwrap();
+        let path = fixture.examples[1]["query"].as_str().unwrap();
+        let trace = format!("status failed for job\n{path}:23");
+        let paths = format!("{trace}\nwrapper.diff:42 and server.cfg:55");
         for (kind, text) in [
             ("identifier", rare),
+            ("path", path),
+            ("trace", trace.as_str()),
+            ("trace-many", paths.as_str()),
             ("common", "order status job"),
             ("phrase", "\"status 42\""),
             ("phrase-missing", "\"status zqxnohit\""),
