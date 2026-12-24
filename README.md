@@ -42,13 +42,17 @@ The source slice preserves line endings. Empty files have no excerpt.
 `--explain` adds the ranking breakdown to JSON. Search exits with 0 for
 hits, 1 for no results and 2 for errors.
 
-Regex output is ordered by path and byte offset. The CLI flushes the first
-hit, then buffers subsequent writes. Both ranked and regex scans prefetch up
+Regex output is ordered by path and byte offset. In text mode the CLI flushes
+the first hit, then buffers subsequent writes. Both ranked and regex scans prefetch up
 to two groups of 96 paths on a traversal thread for larger trees. Rayon
 handles file processing. Use `RAYON_NUM_THREADS` to control its pool size.
 Regex workers bound queued match ranges and group large files by byte size.
 An individual oversized file still needs to fit in memory for multiline
 matching. Use the visitor API to avoid retaining the entire result set.
+`rr regex --json PATTERN [PATH]` emits an array of exact matches. Paths
+include the supplied root. Byte offsets form a half-open range. The
+1-based line numbers identify the start and end cursors, so a match
+ending in a newline has its end cursor on the next line.
 
 ## Repeated searches
 
@@ -58,7 +62,14 @@ in input order, including `[]` on a miss. Escape newlines inside an issue.
 
 ```sh
 printf '%s\n' '"find ranker"' '"error\nat src/main.rs:10"' | target/release/rr --batch -d crates
+printf '%s\n' '"fn rank"' '"struct (Query|Term)"' | target/release/rr regex --batch -d crates
 ```
+
+Use `regex --batch` for regular expressions. The process reuses a trigram
+index, verifies the selected files with the regex engine and streams exactly
+the same arrays as single-pattern JSON searches. An unrestricted pattern
+can still require a full scan. The source tree must remain unchanged.
+An invalid pattern terminates the batch with exit 2.
 
 Use `--files` to skip excerpt reads or `--explain` to include score details.
 The index is prepared once, on the first valid request. Excerpts are read

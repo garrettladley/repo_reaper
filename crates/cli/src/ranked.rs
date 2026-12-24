@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     collections::HashSet,
-    io::{self, BufRead, BufWriter, IsTerminal, Read, Write},
+    io::{self, BufWriter, IsTerminal, Write},
     path::Path,
 };
 
@@ -105,27 +105,10 @@ pub(crate) fn field_terms<'q>(
 /// A batch is a stream over a fixed checkout. Open the index only
 /// after the first valid query. Flush before waiting for the next request.
 pub(crate) fn batch(args: &Args, config: &ReaperConfig) -> Result<()> {
-    const MAX_RECORD_BYTES: u64 = 1 << 20;
-    let mut input = io::stdin().lock();
     let mut out = BufWriter::new(io::stdout().lock());
     let mut session: Option<Session<'_>> = None;
-    let mut record = Vec::new();
-    for line in 1u64.. {
-        record.clear();
-        let bytes = input
-            .by_ref()
-            .take(MAX_RECORD_BYTES + 1)
-            .read_until(b'\n', &mut record)?;
-        if bytes == 0 {
-            break;
-        }
-        anyhow::ensure!(
-            bytes as u64 <= MAX_RECORD_BYTES,
-            "batch line {line} exceeds 1 MiB"
-        );
-        let text: String = serde_json::from_slice(&record)
-            .map_err(|_| anyhow::anyhow!("expected a JSON string on batch line {line}"))?;
-        let query = analyze(args, config, &text);
+    crate::batch::requests(|text| {
+        let query = analyze(args, config, text);
         let current = match session.as_mut() {
             Some(current) => {
                 // A corrupt block may first be encountered on a later request.
@@ -152,8 +135,8 @@ pub(crate) fn batch(args: &Args, config: &ReaperConfig) -> Result<()> {
             )?),
         };
         current.write(&query, &mut out, false)?;
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 struct Session<'a> {

@@ -1,13 +1,30 @@
-"""Compare repeated ranked CLI invocations with one streamed batch over the same checkout."""
+"""Compare independent CLI invocations with a streamed batch over the same checkout."""
 import argparse
 import json
 import os
 from pathlib import Path
+import re
 import statistics
 import subprocess
 import tempfile
 
-from measure import run
+from measure import interleave, run
+
+
+def patterns(examples):
+    """Vary pattern shape using public identifier queries. No relevance labels are read."""
+    result = []
+    for item in examples:
+        if item['query_shape'] != 'identifier':
+            continue
+        match = re.fullmatch(r'where is ([a-z0-9_]+) defined', item['query'])
+        if not match:
+            raise ValueError('expected generated identifier queries')
+        name = match[1]
+        verb, tail = name.split('_', 1)
+        result.append([name, rf'\b{name}\b', rf'(?:{verb}|missing)_{tail}',
+                       rf'{verb}_[a-z]+_{tail.split("_", 1)[1]}'][len(result) % 4])
+    return result
 
 
 def main():
@@ -18,12 +35,17 @@ def main():
     parser.add_argument('--runs', type=int, default=5)
     parser.add_argument('--index-dir')
     parser.add_argument('--files', action='store_true')
+    parser.add_argument('--regex', action='store_true')
+    parser.add_argument('--baseline', help='time two batch implementations against one scan reference')
     args = parser.parse_args()
     data = json.loads(args.evaluation.read_bytes())
-    if not 0 < args.count <= len(data['examples']) or args.runs < 1:
+    if args.regex and (args.index_dir or args.files):
+        parser.error('--index-dir and --files are ranked options')
+    available = patterns(data['examples']) if args.regex else [r['query'] for r in data['examples']]
+    if not 0 < args.count <= len(available) or args.runs < 1:
         parser.error('expected a positive run count and enough queries')
-    queries = [r['query'] for r in data['examples'][:args.count]]
-    base = [args.binary, '--json', '-d', data['local_root']]
+    queries = available[:args.count]
+    base = [args.binary, *(['regex'] if args.regex else []), '--json', '-d', data['local_root']]
     if args.index_dir:
         base.extend(['--index-dir', args.index_dir])
     if args.files:
@@ -34,8 +56,10 @@ def main():
     # Check identical output during the discarded warmup. The workload uses
     # declaration queries with nonempty answers, so every child must succeed.
     expected = b''.join(subprocess.check_output(cmd) for cmd in individual)
-    if subprocess.check_output(batch, input=payload) != expected:
-        raise ValueError('batch responses differed from independent searches')
+    commands = [[args.baseline, *batch[1:]], batch] if args.baseline else [batch]
+    for command in commands:
+        if subprocess.check_output(command, input=payload) != expected:
+            raise ValueError('batch responses differed from independent searches')
 
     def singles():
         rows = [run(cmd) for cmd in individual]
@@ -51,6 +75,10 @@ def main():
         source.write(payload)
         source.flush()
         fd = source.fileno()
+        if args.baseline:
+            for command, measures in zip(commands, interleave(commands, args.runs, fd)):
+                print(json.dumps(dict(mode='batch', queries=args.count, command=command, **measures)))
+            return
         for i in range(args.runs):
             for label in list(samples)[::1 if i % 2 == 0 else -1]:
                 samples[label].append(singles() if label == 'individual' else stream())

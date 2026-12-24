@@ -11,14 +11,15 @@ use clap::{Parser, Subcommand};
 use eval::{EvalOutputFormat, evaluate_training};
 use repo_reaper_index::{CorpusStats, InvertedIndex};
 use repo_reaper_ranking::RankingAlgo;
-use repo_reaper_regex_search::{RegexMatchRef, RegexSearchEngine};
 use repo_reaper_tokenizer::{Config as ReaperConfig, n_gram_transform};
 use rust_stemmers::{Algorithm, Stemmer};
 
+mod batch;
 mod eval;
 mod grep;
 mod live_search;
 mod ranked;
+mod regex;
 
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
@@ -134,16 +135,28 @@ enum Commands {
     /// Search files with a regular expression and exact verification
     Regex {
         /// Regex pattern to search for
-        pattern: String,
+        #[arg(required_unless_present = "batch", conflicts_with = "batch")]
+        pattern: Option<String>,
+        /// Print JSON with exact byte and line ranges for each match
+        #[arg(long)]
+        json: bool,
+        /// Read JSON string patterns from stdin and return one array per pattern
+        #[arg(long)]
+        batch: bool,
         /// Restrict the regular expression to this directory or file
-        #[arg(value_name = "PATH", conflicts_with = "directory")]
+        #[arg(
+            value_name = "PATH",
+            requires = "pattern",
+            conflicts_with = "directory"
+        )]
         path: Option<PathBuf>,
     },
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum CliMode<'a> {
-    Regex { pattern: &'a str },
+    Regex { pattern: &'a str, json: bool },
+    RegexBatch,
     Evaluate,
     Stats,
     Batch,
@@ -169,8 +182,14 @@ impl Args {
     }
 
     fn mode(&self) -> CliMode<'_> {
-        if let Some(Commands::Regex { pattern, .. }) = &self.command {
-            return CliMode::Regex { pattern };
+        if let Some(Commands::Regex { pattern, json, .. }) = &self.command {
+            return match pattern {
+                Some(pattern) => CliMode::Regex {
+                    pattern,
+                    json: *json,
+                },
+                None => CliMode::RegexBatch,
+            };
         }
 
         if self.evaluate {
@@ -262,8 +281,12 @@ pub fn run_cli() -> Result<ExitCode> {
     };
 
     let found = match args.mode() {
-        CliMode::Regex { pattern } => {
-            run_regex_search(args.root(), pattern, args.respect_gitignore)?
+        CliMode::Regex { pattern, json } => {
+            regex::run(args.root(), pattern, args.respect_gitignore, json)?
+        }
+        CliMode::RegexBatch => {
+            regex::batch(args.root(), args.respect_gitignore)?;
+            true
         }
         CliMode::Evaluate => {
             evaluate_training(&args, &config())?;
@@ -352,67 +375,11 @@ fn print_corpus_stats(stats: &CorpusStats) {
     }
 }
 
-fn run_regex_search(directory: &Path, pattern: &str, respect_gitignore: bool) -> Result<bool> {
-    let mut output = BufWriter::new(io::stdout().lock());
-    let mut first = true;
-    let count = RegexSearchEngine::new(directory)
-        .with_respect_gitignore(respect_gitignore)
-        .visit_borrowed(pattern, |row| {
-            print_regex_match(&mut output, row)?;
-            if first {
-                output.flush()?;
-                first = false;
-            }
-            Ok(())
-        })?;
-    output.flush()?;
-    Ok(count != 0)
-}
-
-fn print_regex_match(output: &mut impl Write, match_: RegexMatchRef<'_>) -> io::Result<()> {
-    let line_start = match_.line_range.start();
-    let line_end = match_.line_range.end();
-    let matched_text = MatchText(match_.matched_text);
-    writeln!(
-        output,
-        "{path}:bytes {byte_start}..{byte_end}:lines {line_start}..{line_end}: {matched_text}",
-        path = match_.path.display(),
-        byte_start = match_.byte_range.start,
-        byte_end = match_.byte_range.end,
-    )
-}
-
-struct MatchText<'a>(&'a str);
-
-impl std::fmt::Display for MatchText<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut from = 0;
-        for (offset, c) in self.0.char_indices() {
-            if matches!(c, ' '..='~') && !matches!(c, '\\' | '\'' | '"') {
-                continue;
-            }
-            f.write_str(&self.0[from..offset])?;
-            std::fmt::Display::fmt(&c.escape_debug(), f)?;
-            from = offset + c.len_utf8();
-        }
-        f.write_str(&self.0[from..])
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use clap::Parser;
 
     use super::{Args, CliMode};
-
-    #[test]
-    fn streamed_regex_text_matches_per_character_escaping() {
-        let ascii = String::from_iter((0..=u8::MAX).map(char::from));
-        for text in [ascii.as_str(), "", "no escapes", "λ\n🍕'\u{301}\\\t\""] {
-            let old: String = text.chars().flat_map(char::escape_debug).collect();
-            assert_eq!(format!("{}", super::MatchText(text)), old);
-        }
-    }
 
     #[test]
     fn parse_accepts_quoted_positional_query_as_one_search_string() {
@@ -454,7 +421,8 @@ mod tests {
         assert_eq!(
             args.mode(),
             CliMode::Regex {
-                pattern: "auth\\.protect"
+                pattern: "auth\\.protect",
+                json: false,
             }
         );
     }

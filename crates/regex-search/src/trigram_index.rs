@@ -10,8 +10,8 @@ use repo_reaper_types::DocId;
 
 use super::{
     ExperimentalSparseNgramComparison, FileSystemCorpus, LiteralSearchResult, MmapRegexPostings,
-    RegexCandidatePlan, RegexCandidateSelection, RegexCorpus, RegexPostingsError, RegexSearchError,
-    RegexSearchMatch, RegexSearchResult, Trigram,
+    RegexCandidatePlan, RegexCandidateSelection, RegexCorpus, RegexMatchRef, RegexPostingsError,
+    RegexSearchError, RegexSearchMatch, RegexSearchResult, Trigram,
     candidate_mask::{self, Postings},
     matches_from_ranges, plan_pattern, planner,
     sparse_ngram::{SparseNgram, sparse_covering_ngrams, sparse_ngrams},
@@ -29,6 +29,19 @@ pub struct TrigramIndex<C = FileSystemCorpus> {
 impl TrigramIndex<FileSystemCorpus> {
     pub fn new(root: impl AsRef<Path>) -> Self {
         Self::with_corpus(FileSystemCorpus::new(root.as_ref()))
+    }
+
+    /// Stream verified matches in a fixed checkout without retaining the hit list.
+    /// Refresh or rebuild the index after changing files.
+    #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.regex.visit", skip_all, fields(bytes = pattern.len(), documents = self.num_docs())))]
+    pub fn visit_borrowed(
+        &self,
+        pattern: &str,
+        mut emit: impl FnMut(RegexMatchRef<'_>) -> std::io::Result<()>,
+    ) -> Result<usize, RegexSearchError> {
+        let regex = regex::Regex::new(pattern).map_err(RegexSearchError::InvalidPattern)?;
+        let paths = self.ordered_paths(self.verification_set(pattern));
+        super::engine::visit_paths(paths.into_iter(), &regex, &mut emit).map_err(Into::into)
     }
 }
 
@@ -233,14 +246,28 @@ where
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.regex.indexed", level = "info", skip_all, fields(bytes = pattern.len(), documents = self.num_docs())))]
     pub fn search_regex(&self, pattern: &str) -> Result<RegexSearchResult, RegexSearchError> {
         let regex = regex::Regex::new(pattern).map_err(RegexSearchError::InvalidPattern)?;
-        let candidates = match literal_pattern(pattern) {
+        Ok(
+            self.verify(self.verification_set(pattern), |path, content, out| {
+                let ranges = regex.find_iter(content).map(|m| m.range());
+                out.extend(matches_from_ranges(path, content, ranges).map(|m| m.into_owned()));
+            }),
+        )
+    }
+
+    fn verification_set(&self, pattern: &str) -> BTreeSet<DocId> {
+        match literal_pattern(pattern) {
             Some(literal) => self.experimental_masked_candidates_for_literal(&literal),
             None => self.candidates_for_regex(pattern),
-        };
-        Ok(self.verify(candidates, |path, content, out| {
-            let ranges = regex.find_iter(content).map(|m| m.range());
-            out.extend(matches_from_ranges(path, content, ranges).map(|m| m.into_owned()));
-        }))
+        }
+    }
+
+    fn ordered_paths(&self, candidates: BTreeSet<DocId>) -> Vec<&Path> {
+        let mut paths = candidates
+            .into_iter()
+            .filter_map(|id| self.document(id).map(|doc| doc.path.as_path()))
+            .collect::<Vec<_>>();
+        paths.sort_unstable();
+        paths
     }
 
     fn verify(
@@ -251,13 +278,8 @@ where
         let candidate_count = candidates.len();
         #[cfg(feature = "tracing")]
         tracing::info!(candidates = candidate_count, "verifying candidates");
-        let mut paths = candidates
-            .into_iter()
-            .filter_map(|id| self.document(id).map(|doc| doc.path.as_path()))
-            .collect::<Vec<_>>();
-        paths.sort_unstable();
         let mut matches = Vec::new();
-        for path in paths {
+        for path in self.ordered_paths(candidates) {
             if let Some(content) = self.corpus.read_document(path) {
                 verify(path, &content, &mut matches);
             }

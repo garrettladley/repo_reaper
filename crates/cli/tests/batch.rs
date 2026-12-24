@@ -127,3 +127,130 @@ fn conflicting_input_modes_are_errors() {
         );
     }
 }
+
+#[test]
+fn regex_batches_equal_direct_scans_including_fallbacks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::create_dir(root.join(".git")).unwrap();
+    fs::write(root.join(".gitignore"), "src/untracked\n").unwrap();
+    fs::write(root.join("src/untracked"), "βeta\n").unwrap();
+    fs::write(root.join("src/invalid"), [0xff, b'x']).unwrap();
+    for i in 0..135 {
+        let content = if i == 17 {
+            String::from("βeta\n").repeat(2050)
+        } else {
+            format!("path{i}\r\nalpha βeta\nx\t\0\"{}\n", i % 5)
+        };
+        fs::write(root.join(format!("src/{i}\nfile")), content).unwrap();
+    }
+    let patterns = [
+        "xyzNotPresent",
+        r"(?i)βETA",
+        "path1",
+        r"βeta\nx\t",
+        r"(?m)^$",
+        "a|βeta",
+        r"path[0-9]+",
+        r"\x00",
+        r"\b",
+        "βeta",
+        "βeta",
+    ];
+    let input = patterns
+        .map(|q| serde_json::to_string(q).unwrap())
+        .join("\r\n");
+    for respect in ["true", "false"] {
+        let out = run(
+            root,
+            &[
+                "--respect-gitignore",
+                respect,
+                "regex",
+                "--batch",
+                "-d",
+                "src",
+            ],
+            &input,
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut expected = Vec::new();
+        for pattern in patterns {
+            let single = run(
+                root,
+                &[
+                    "--respect-gitignore",
+                    respect,
+                    "regex",
+                    "--json",
+                    "--",
+                    pattern,
+                    "src",
+                ],
+                "",
+            );
+            assert!(matches!(single.status.code(), Some(0 | 1)));
+            expected.extend_from_slice(&single.stdout);
+        }
+        assert_eq!(out.stdout.len(), expected.len());
+        assert!(out.stdout == expected);
+        assert_eq!(
+            out.stdout.split(|&b| b == b'\n').count(),
+            patterns.len() + 1
+        );
+    }
+}
+
+#[test]
+fn regex_json_round_trips_exact_bytes_including_empty_matches() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let content = "α\nβ\r\n\"";
+    fs::write(root.join("src"), content).unwrap();
+    for pattern in ["α\nβ", "", "\"", r"(?m)^", r"\r\n"] {
+        let out = run(root, &["regex", "--json", pattern, "src"], "");
+        assert!(out.status.success());
+        let hits: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(!hits.is_empty());
+        for row in hits {
+            assert_eq!(row["path"], "src");
+            let lo = row["start_byte"].as_u64().unwrap() as usize;
+            let hi = row["end_byte"].as_u64().unwrap() as usize;
+            assert_eq!(row["content"], content[lo..hi]);
+            assert_eq!(row["start"], 1 + content[..lo].matches('\n').count());
+            assert_eq!(row["end"], 1 + content[..hi].matches('\n').count());
+        }
+    }
+}
+
+#[test]
+fn invalid_regex_stops_after_previous_complete_responses() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let invalid = run(
+        root,
+        &["regex", "--batch"],
+        "\"missing\"\n\"(\"\n\"never\"\n",
+    );
+    assert_eq!(invalid.status.code(), Some(2));
+    assert_eq!(invalid.stdout, b"[]\n");
+    assert!(
+        String::from_utf8(invalid.stderr)
+            .unwrap()
+            .contains("invalid regex pattern")
+    );
+    for flags in [
+        &["regex", "--batch", "x"][..],
+        &["regex"],
+        &["regex", "--json", "("],
+    ] {
+        let out = run(root, flags, "");
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+    }
+}

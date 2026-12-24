@@ -71,8 +71,8 @@ impl RegexSearchEngine {
     }
 }
 
-fn visit_paths(
-    mut paths: impl Iterator<Item = PathBuf>,
+pub(crate) fn visit_paths<P: AsRef<Path> + Sync>(
+    mut paths: impl Iterator<Item = P>,
     regex: &Regex,
     emit: &mut impl FnMut(RegexMatchRef<'_>) -> io::Result<()>,
 ) -> io::Result<usize> {
@@ -114,7 +114,7 @@ struct Buffers {
 impl Buffers {
     fn scan(
         &mut self,
-        batch: &[PathBuf],
+        batch: &[impl AsRef<Path> + Sync],
         regex: &Regex,
         workers: usize,
         emit: &mut impl FnMut(RegexMatchRef<'_>) -> io::Result<()>,
@@ -125,7 +125,10 @@ impl Buffers {
         batch
             .par_iter()
             .with_min_len(4)
-            .map_init(|| regex.clone(), |worker, path| prepare(path, worker))
+            .map_init(
+                || regex.clone(),
+                |worker, path| prepare(path.as_ref(), worker),
+            )
             .unzip_into_vecs(&mut self.jobs, &mut self.sizes);
         // Retry with one descriptor at a time under descriptor pressure.
         if self.jobs.iter().any(Option::is_none) {
@@ -155,7 +158,7 @@ impl Buffers {
             }
             for (path, job) in batch[from..until].iter().zip(group) {
                 if let Some(scan) = job.take().and_then(|job| job.scan) {
-                    count += scan.emit(path, regex, emit)?;
+                    count += scan.emit(path.as_ref(), regex, emit)?;
                 }
             }
             from = until;
@@ -166,14 +169,14 @@ impl Buffers {
 }
 
 fn serial(
-    paths: &[PathBuf],
+    paths: &[impl AsRef<Path>],
     regex: &Regex,
     emit: &mut impl FnMut(RegexMatchRef<'_>) -> io::Result<()>,
 ) -> io::Result<usize> {
     let mut count = 0;
     for path in paths {
         if let Ok(content) = fs::read_to_string(path) {
-            count += stream(path, &content, regex, emit)?;
+            count += stream(path.as_ref(), &content, regex, emit)?;
         }
     }
     Ok(count)

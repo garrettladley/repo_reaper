@@ -1,3 +1,4 @@
+import PostingsKernel.Regex
 import PostingsKernel.TopK
 import PostingsKernel.Proofs
 

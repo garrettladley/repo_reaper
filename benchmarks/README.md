@@ -101,6 +101,22 @@ macOS or Linux. The file cache is warm. Unless a cache directory is provided
 each process builds an index from scratch. Keep cache directories separate
 when comparing binaries with different snapshot schemas.
 
+To measure repeated lookups on a fixed checkout, use a generated evaluation.
+
+```sh
+python3 benchmarks/repeat.py target/release/rr target/example/eval.json --count 16 --runs 7
+python3 benchmarks/repeat.py target/release/rr target/example/eval.json --regex --count 16 --runs 7
+```
+
+The runner checks each batch against the concatenated one-shot JSON during
+warm-up. Each timing includes startup and the first index build. It sums
+wall and CPU time across individual searches and takes their maximum peak
+RSS. Use `--baseline PATH` to time two batch implementations after checking
+both against the candidate's independent searches. The regex workload
+cycles through literal identifiers, word boundaries, alternatives and
+variable-length classes. It uses up to 16 identifier queries from the
+generated set. Use `--count 4` for a micro tree.
+
 For regex memory pressure, run the following from the workspace root.
 
 ```sh
