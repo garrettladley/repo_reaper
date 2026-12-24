@@ -61,8 +61,8 @@ per issue. Each output can resume independently. Avoid comparing the task
 times when only one binary produces excerpts. To report on an entire
 split, concatenate the two disjoint runs made with identical binaries
 and settings per side, then run the report on the two combined files.
-Keep the balanced results visible. The recorded probe archive covers
-only the original sample.
+Keep the balanced results visible. Recorded searches cover the Verified
+portion of both samples.
 
 ## Protocol
 
@@ -457,6 +457,19 @@ file is checked against [the SHA-256 manifest](trajectories.sha256).
 python3 benchmarks/swebench.py fetch --split dev --probes recorded
 python3 benchmarks/swebench.py agent --split dev --probes recorded --output target/recorded-dev.jsonl
 python3 benchmarks/report.py target/recorded-dev.jsonl
+```
+
+The manifest covers all 500 Verified tasks, including the 63 in the balanced
+sample. The full split has 348 development issues and 152 issues in unseen
+repositories. A missing record is an error. To check the disjoint remainder
+without keeping hundreds of extra working trees, run
+
+```sh
+python3 benchmarks/swebench.py fetch --split dev --sample remaining --probes recorded
+python3 benchmarks/swebench.py agent --split dev --sample remaining --probes recorded \
+    --transient --resume --output target/recorded-rest-dev.jsonl
+cat target/recorded-dev.jsonl target/recorded-rest-dev.jsonl >target/recorded-all-dev.jsonl
+python3 benchmarks/report.py target/recorded-all-dev.jsonl
 ```
 
 Read the initial exploration steps up to the first unsupported command or

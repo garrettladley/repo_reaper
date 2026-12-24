@@ -345,8 +345,6 @@ def main():
         parser.error('--transport paths requires agent')
     if args.probes != 'fixed' and args.action not in ('fetch', 'agent'):
         parser.error('--probes is only valid with fetch and agent')
-    if args.probes == 'recorded' and args.sample != 'balanced':
-        parser.error('the pinned trajectory manifest covers the balanced sample only')
     if args.probes == 'suggested' and args.action != 'agent':
         parser.error('--probes suggested requires agent')
     if args.action == 'agent' and args.lines is None and args.context_lines is None:
@@ -359,7 +357,7 @@ def main():
     selected = [case for case in cases(args.cache, args.action == 'fetch', args.sample)
                 if split(case['repo']) == args.split and (not args.repo or case['repo'] in args.repo)]
     if args.probes == 'recorded':
-        selected = [case for case in selected if case['dataset'] == 'verified']
+        selected = trajectories.recorded_tasks(selected)
     if not selected:
         parser.error('no tasks selected')
     if args.action == 'fetch':

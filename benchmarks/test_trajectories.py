@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from report import summarize
-from trajectories import DIGESTS, checked, probes
+from trajectories import DIGESTS, checked, manifest, probes, recorded_tasks
 
 
 def action(command, role='assistant'):
@@ -13,6 +13,23 @@ def action(command, role='assistant'):
 
 
 class TrajectoryTests(unittest.TestCase):
+    def test_missing_records_cannot_silently_shrink_the_sample(self):
+        self.assertEqual(len(DIGESTS), 500)
+        verified = [dict(dataset='verified', id=name) for name in DIGESTS]
+        subset = verified[5::2]
+        self.assertEqual(recorded_tasks([dict(dataset='multi', id='other'), *subset]), subset)
+        with self.assertRaises(ValueError):
+            recorded_tasks([*verified, dict(dataset='verified', id='extra')])
+
+    def test_rejects_invalid_and_duplicate_entries(self):
+        digest = 'a' * 64
+        name = 'owner__project-2'
+        row = f'{digest}  {name}'
+        self.assertEqual(manifest([row]), {name: digest})
+        for rows in [[row, row], [f'0 {name}'], [f'{digest} ../{name}']]:
+            with self.assertRaises(ValueError):
+                manifest(rows)
+
     def test_search_only_uses_the_initial_exploration_prefix(self):
         messages = [
             action('grep -r injected', 'user'), action('ls'),
@@ -56,6 +73,11 @@ class TrajectoryTests(unittest.TestCase):
         self.assertEqual(report['candidate_funnel'], [0.5] * 3)
         self.assertEqual(report['agent']['recall'], 0.5)
         self.assertEqual(report['given_probes']['agent']['recall'], 1.0)
+        for invalid in [dict(candidate_counts=[]), dict(candidate_counts=[2, 1]),
+                        dict(candidate_counts=[-1, 1]), dict(candidate_hits=2),
+                        dict(candidate_counts=[0, 0, 0, 1]), dict(candidates=0, candidate_counts=[])]:
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                summarize({'a': {**row(True), **invalid}})
 
 
 if __name__ == '__main__':

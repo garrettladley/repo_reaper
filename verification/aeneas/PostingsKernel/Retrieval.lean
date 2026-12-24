@@ -1165,6 +1165,16 @@ theorem partition (ids : List α) (unique : ids.Nodup) (cap : ℕ) :
   have joined := List.take_append_drop cap ids
   exact ⟨joined, List.disjoint_of_nodup_append (by rwa [joined])⟩
 
+/-- When sessions without probes score zero, the whole-cohort mean
+    is the conditional mean scaled by the fraction with probes. -/
+theorem coverage (whole active : Finset α) (sub : active ⊆ whole)
+    (answered : active.card ≠ 0) (score : α → ℚ)
+    (miss : ∀ i ∈ whole, i ∉ active → score i = 0) :
+    (∑ i ∈ whole, score i) / (whole.card : ℚ) =
+      (∑ i ∈ active, score i) / (active.card : ℚ) * (active.card / (whole.card : ℚ)) := by
+  have h : (active.card : ℚ) ≠ 0 := by exact_mod_cast answered
+  rw [← Finset.sum_subset sub miss, ← mul_div_assoc, div_mul_cancel₀ _ h]
+
 end Retrieval.Sample
 
 namespace Retrieval.Passage

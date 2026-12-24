@@ -8,14 +8,32 @@ import subprocess
 
 RUN = '20250726_mini-v1.0.0_gpt-4.1-2025-04-14'
 BASE = f'https://swe-bench-submissions.s3.amazonaws.com/bash-only/{RUN}/trajs'
-DIGESTS = {name: digest for digest, name in (
-    row.split() for row in Path(__file__).with_suffix('.sha256').read_text().splitlines()
-)}
+INSTANCE = re.compile(r'[a-zA-Z0-9_.-]+__[a-zA-Z0-9_.-]+-\d+')
+
+
+def manifest(rows):
+    entries = {}
+    for row in rows:
+        digest, name = row.split()
+        if name in entries or not INSTANCE.fullmatch(name) or not re.fullmatch('[a-f0-9]{64}', digest):
+            raise ValueError('invalid trajectory manifest')
+        entries[name] = digest
+    return entries
+
+
+DIGESTS = manifest(Path(__file__).with_suffix('.sha256').read_text().splitlines())
+
+
+def recorded_tasks(selected):
+    verified = [task for task in selected if task['dataset'] == 'verified']
+    if any(task['id'] not in DIGESTS for task in verified):
+        raise ValueError('missing trajectory in manifest')
+    return verified
 
 
 def checked(cache, name, fetch=False):
     expected = DIGESTS.get(name)
-    if not expected or not re.fullmatch(r'[a-zA-Z0-9_.-]+__[a-zA-Z0-9_.-]+-\d+', name):
+    if not expected:
         raise ValueError('unknown trajectory')
     path = cache / 'actions' / (name + '.json')
     if fetch and not path.is_file():

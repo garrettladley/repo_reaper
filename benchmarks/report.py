@@ -114,6 +114,14 @@ def validate(rows):
         if not row['relevant'] or any(len(paths) > 10 or len(set(paths)) != len(paths)
                                       for paths in row['ranked'].values()):
             raise ValueError(f'invalid labels or ranking for {ident}')
+        if 'agent' in row['ranked']:
+            steps = row['candidate_counts']
+            count = row['candidates']
+            if (len(steps) > 3 or steps != sorted(steps) or any(n < 0 for n in steps)
+                    or (steps[-1] if steps else 0) != count
+                    or any(len(paths) > count for paths in row['ranked'].values())
+                    or not 0 <= row['candidate_hits'] <= min(count, len(row['relevant']))):
+                raise ValueError(f'inconsistent probe counts for {ident}')
 
 
 def summarize(rows, baseline=None, k=10, *, compare_probes=False, compare_allocation=False):
