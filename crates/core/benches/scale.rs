@@ -47,6 +47,9 @@ fn projection(
         .sum();
     group.throughput(Throughput::Bytes(bytes));
     group.sampling_mode(SamplingMode::Flat);
+    group.bench_function("full", |b| {
+        b.iter(|| InvertedIndex::with_terms(&cached, config, IndexMode::Lexical, None))
+    });
     for (kind, text) in [
         ("absent", "qzxnonexistent"),
         ("common", "order status job"),

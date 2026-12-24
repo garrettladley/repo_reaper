@@ -79,7 +79,9 @@ impl Dictionary for Selected<'_> {
 
 pub(super) struct Local<'a> {
     selection: Option<&'a Selection<'a>>,
-    rows: IndexMap<Term, TermBuilder>,
+    // Only the scratch table for this document uses the faster hasher.
+    // IDs follow insertion order, independent of the per-table seed.
+    rows: IndexMap<Term, TermBuilder, foldhash::fast::RandomState>,
 }
 
 impl<'a> Local<'a> {
@@ -88,7 +90,7 @@ impl<'a> Local<'a> {
         let capacity = selection.map_or(capacity, |set| capacity.min(set.words.len()));
         Self {
             selection,
-            rows: IndexMap::with_capacity(capacity),
+            rows: IndexMap::with_capacity_and_hasher(capacity, Default::default()),
         }
     }
 }
@@ -115,5 +117,27 @@ impl Dictionary for Local<'_> {
 
     fn entries(self) -> impl Iterator<Item = (Term, TermBuilder)> {
         self.rows.into_iter()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Dictionary, Local};
+
+    quickcheck::quickcheck! {
+        fn local_ids_equal_first_occurrence_order(words: Vec<String>, capacity: u16) -> bool {
+            let mut table = Local::new(capacity as usize, None);
+            let mut seen = Vec::new();
+            for word in words.iter().chain(words.iter().rev()) {
+                let id = seen.iter().position(|&w| w == word).unwrap_or_else(|| {
+                    seen.push(word);
+                    seen.len() - 1
+                });
+                if table.id(word) != Some(id) {
+                    return false;
+                }
+            }
+            table.entries().map(|(term, _)| term.0).eq(seen.into_iter().cloned())
+        }
     }
 }

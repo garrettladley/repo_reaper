@@ -1155,6 +1155,26 @@ theorem ordered (weight : ℚ) (positive : 0 < weight) :
 
 end Retrieval.Component
 
+namespace Retrieval
+
+/-- Given identical buckets for equal keys and exact equality within a
+    bucket, the first matching ID is independent of the choice of bucket
+    function. No assumption about collisions or the seed is needed. -/
+theorem bucket_lookup {Key Bucket : Type} [DecidableEq Key] [DecidableEq Bucket]
+    (bucket : Key → Bucket) (rows : List (Key × ℕ)) (key : Key) :
+    (rows.filter (fun row => decide (bucket row.1 = bucket key))).find?
+      (fun row => decide (row.1 = key)) =
+    rows.find? (fun row => decide (row.1 = key)) := by
+  induction rows with
+  | nil => rfl
+  | cons row rows ih =>
+    by_cases same : row.1 = key
+    · simp [same]
+    · by_cases collision : bucket row.1 = bucket key <;>
+        simp [List.find?, same, collision, ih]
+
+end Retrieval
+
 namespace Retrieval.Context
 
 /-- Remainder of the extra lines after allocating to the first i hits. -/
