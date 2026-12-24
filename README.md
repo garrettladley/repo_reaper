@@ -98,7 +98,11 @@ line terminator stops processing with exit 2 and reports the line number.
 The default `code` ranker combines filename, path, identifier, symbol, comment
 and content matches. An explicit path or a request for tests or documentation
 changes how it weights those files. In a multi-line issue the first nonempty
-line and inline code have more influence on file selection. Each issue term
+line and inline code have more influence on file selection. A symbol mentioned
+just once in the heading gets a smaller boost than a repeated name. For
+backticked terms unique to the body, the ranker scales the usual inline
+code weight by inverse document frequency divided by three, bounded between
+half and double. These adjustments leave excerpt scoring unchanged. Each issue term
 also gets a small bonus if it occurs in the first 32 content tokens of a
 file. Partial input from `--stdin` omits that bonus because the beginning
 of the file may be missing. Stack traces use

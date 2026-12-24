@@ -16,6 +16,7 @@ struct Weights {
     quoted: f64,
     component: f64,
     identifier: f64,
+    file: bool,
 }
 
 // A title and its named symbols distinguish files. Within a file,
@@ -25,12 +26,14 @@ const FILE: Weights = Weights {
     quoted: 2.50,
     component: 1.5,
     identifier: 1.9,
+    file: true,
 };
 const PASSAGE: Weights = Weights {
     body: 0.16,
     quoted: 1.55,
     component: 1.0,
     identifier: 1.9,
+    file: false,
 };
 
 /// Integer weights keep window updates exact and independent of summation order.
@@ -54,20 +57,35 @@ fn importance(
     mention: Option<&Mention>,
     query_term: &QueryTerm,
     weights: Weights,
+    idf: f64,
 ) -> f64 {
     if query_term.provenance != QueryTermProvenance::Original {
         return query_term.weight;
     }
     let mut weight = 1.0 + 0.30 * f64::from(query_term.frequency.min(10)).ln();
-    if names.multiline && !names.title.contains(term) {
+    let issue = names.multiline && weights.file;
+    let body = names.multiline && !names.title.contains(term);
+    if body {
         weight *= weights.body;
     }
     let quoted = names.quoted.contains(term);
     if quoted {
         weight *= weights.quoted;
+        // Distinguish rare names in a reproduction from common quoted syntax.
+        if body && issue {
+            weight *= quote_factor(idf);
+        }
     }
     match mention {
-        Some(m) if m.symbol => weight *= weights.identifier,
+        Some(m) if m.symbol => {
+            // A name confined to a single heading mention gets the same
+            // credit as a component. Repeated names retain the full boost.
+            weight *= if issue && m.in_title && query_term.frequency == 1 {
+                weights.component
+            } else {
+                weights.identifier
+            };
+        }
         Some(m) if m.component => weight *= weights.component,
         None => weight *= 0.55,
         Some(_) => {}
@@ -79,6 +97,10 @@ fn importance(
         weight *= 0.05;
     }
     weight * (query_term.weight / f64::from(query_term.frequency))
+}
+
+fn quote_factor(idf: f64) -> f64 {
+    (idf / 3.0).clamp(0.5, 2.0)
 }
 
 #[inline]
@@ -198,6 +220,7 @@ impl<'a> Plan<'a> {
                     return None;
                 }
                 let mention = names.exact.get(&term.0);
+                let idf = idf(index.num_docs(), df).clamp(0.10, 7.0);
                 Some(Evidence {
                     term,
                     provenance: info.provenance,
@@ -206,8 +229,8 @@ impl<'a> Plan<'a> {
                         && mention.is_some_and(|m| m.anchor)
                         && info.provenance == QueryTermProvenance::Original,
                     df,
-                    idf: idf(index.num_docs(), df).clamp(0.10, 7.0),
-                    weight: importance(names, &term.0, mention, info, weights),
+                    idf,
+                    weight: importance(names, &term.0, mention, info, weights, idf),
                 })
             })
             .collect::<Vec<_>>();
@@ -524,6 +547,12 @@ mod tests {
     use super::*;
 
     quickcheck::quickcheck! {
+        fn rare_quotes_gain_bounded_weight(a: u16, b: u16) -> bool {
+            let low = quote_factor(f64::from(a.min(b)) / 8192.0);
+            let high = quote_factor(f64::from(a.max(b)) / 8192.0);
+            0.5 <= low && low <= high && high <= 2.0
+        }
+
         fn two_anchors_match_stable_sort(input: Vec<(bool, u8, u8)>) -> bool {
             let keys = (0..input.len()).map(|i| Term(i.to_string())).collect::<Vec<_>>();
             let terms = input.into_iter().zip(&keys).map(|((anchor,weight,idf),term)| Evidence {
@@ -608,6 +637,33 @@ mod tests {
     }
 
     #[test]
+    fn quoted_body_names_use_corpus_rarity_only_for_file_ranking() {
+        let names = CodeHints::parse("newClient fails\ncall `getToken` on an expired session");
+        let score = |term: &str, frequency, weights, idf| {
+            let query = QueryTerm {
+                frequency,
+                weight: f64::from(frequency),
+                provenance: QueryTermProvenance::Original,
+            };
+            importance(&names, term, names.exact.get(term), &query, weights, idf)
+        };
+        let pivot = score("gettoken", 1, FILE, 3.0);
+        assert_eq!(score("gettoken", 1, FILE, 0.1), pivot * 0.5);
+        assert_eq!(score("gettoken", 1, FILE, 7.0), pivot * 2.0);
+        assert_eq!(
+            score("gettoken", 1, PASSAGE, 0.1),
+            score("gettoken", 1, PASSAGE, 7.0)
+        );
+        assert_eq!(score("newclient", 1, FILE, 3.0), FILE.component);
+        assert_eq!(score("newclient", 1, PASSAGE, 3.0), PASSAGE.identifier);
+        assert!(score("newclient", 2, FILE, 3.0) > FILE.identifier);
+        assert_eq!(
+            score("session", 1, FILE, 0.1),
+            score("session", 1, FILE, 7.0)
+        );
+    }
+
+    #[test]
     fn file_and_passage_weights_preserve_incidental_evidence() {
         let names = CodeHints::parse("fix `alpha` beta\ngamma");
         let info = QueryTerm {
@@ -616,7 +672,7 @@ mod tests {
             provenance: QueryTermProvenance::Original,
         };
         let weight =
-            |term, weights| importance(&names, term, names.exact.get(term), &info, weights);
+            |term, weights| importance(&names, term, names.exact.get(term), &info, weights, 3.0);
         assert!(weight("alpha", FILE) > weight("alpha", PASSAGE));
         assert!(weight("beta", FILE) > weight("gamma", PASSAGE));
         assert!(weight("gamma", PASSAGE) > weight("gamma", FILE));

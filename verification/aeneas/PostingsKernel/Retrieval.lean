@@ -1155,6 +1155,41 @@ theorem ordered (weight : ℚ) (positive : 0 < weight) :
 
 end Retrieval.Component
 
+namespace Retrieval.Issue
+
+/-- Additional file weight for backticked words absent from the heading. -/
+def rarity (idf : ℚ) : ℚ := min 2 (max (1 / 2) (idf / 3))
+
+theorem rarity_bounds (x : ℚ) : 1 / 2 ≤ rarity x ∧ rarity x ≤ 2 := by
+  exact ⟨le_min (by norm_num) (le_max_left _ _), min_le_left _ _⟩
+
+theorem rarity_pivot : rarity 3 = 1 := by norm_num [rarity]
+
+/-- A rarer term cannot get a smaller factor. Even after discounting
+    common terms, backticks still increase their unquoted weight. -/
+theorem quoted_weight (x y weight : ℚ) (h : x ≤ y) (hw : 0 < weight) :
+    weight < weight * (5/2) * rarity x ∧
+    weight * (5/2) * rarity x ≤ weight * (5/2) * rarity y ∧
+    weight * (5/2) * rarity y ≤ 5 * weight := by
+  have pos : 0 ≤ weight * (5/2) := by positivity
+  have inc : rarity x ≤ rarity y := by
+    unfold rarity
+    exact min_le_min (by rfl) (max_le_max (by rfl) (by linarith))
+  refine ⟨?_, mul_le_mul_of_nonneg_left inc pos, ?_⟩
+  · linarith [mul_le_mul_of_nonneg_left (rarity_bounds x).1 pos]
+  · linarith [mul_le_mul_of_nonneg_left (rarity_bounds y).2 pos]
+
+/-- Only a single heading occurrence moves to the component tier. -/
+theorem heading_name (frequency : ℕ) (weight : ℚ) (hw : 0 < weight) :
+    let credit := weight * (if frequency = 1 then 3 / 2 else 19 / 10)
+    weight < credit ∧ credit ≤ weight * (19 / 10) ∧
+      (credit < weight * (19 / 10) ↔ frequency = 1) := by
+  have a : weight < weight * (3 / 2) := by linarith
+  have b : weight * (3 / 2) < weight * (19 / 10) := by linarith
+  by_cases h : frequency = 1 <;> simp [h, a, b, b.le, a.trans b]
+
+end Retrieval.Issue
+
 namespace Retrieval
 
 /-- Three 10-bit extensions occupy the redundant count of an inline posting.
