@@ -46,6 +46,8 @@ struct TermDocumentSnapshot {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SnapshotError {
+    #[error("snapshot has inconsistent or duplicate document or term records")]
+    Inconsistent,
     #[error("snapshot io failed for {path}: {source}")]
     Io {
         path: PathBuf,
@@ -135,7 +137,7 @@ pub fn load_snapshot(
             source,
         })?;
     snapshot.validate(source_root, config)?;
-    Ok(snapshot.into_index())
+    snapshot.into_index()
 }
 
 impl IndexSnapshot {
@@ -159,7 +161,7 @@ impl IndexSnapshot {
                     .collect(),
             })
             .collect::<Vec<_>>();
-        postings.sort_by_key(|snapshot| snapshot.term.clone());
+        postings.sort_unstable_by(|a, b| a.term.cmp(&b.term));
 
         Self {
             metadata,
@@ -194,26 +196,26 @@ impl IndexSnapshot {
         Ok(())
     }
 
-    fn into_index(self) -> InvertedIndex {
-        let mut registry = DocumentRegistry::new();
-        for metadata in self.documents {
-            registry.insert_or_update_record(metadata.into_update());
+    fn into_index(self) -> Result<InvertedIndex, SnapshotError> {
+        let registry =
+            DocumentRegistry::from_records(self.documents).ok_or(SnapshotError::Inconsistent)?;
+        let mut postings = HashMap::with_capacity(self.postings.len());
+        for term in self.postings {
+            let mut list = crate::OwnedPostingList::default();
+            let mut previous = None;
+            for row in term.documents {
+                let id = DocId::from_u32(row.doc_id);
+                if registry.get(id).is_none() || previous.is_some_and(|prev| prev >= id) {
+                    return Err(SnapshotError::Inconsistent);
+                }
+                previous = Some(id);
+                list.insert(id, row.term_document);
+            }
+            if list.is_empty() || postings.insert(Term(term.term), list).is_some() {
+                return Err(SnapshotError::Inconsistent);
+            }
         }
-
-        let postings = self
-            .postings
-            .into_iter()
-            .map(|term| {
-                let documents = term
-                    .documents
-                    .into_iter()
-                    .map(|document| (DocId::from_u32(document.doc_id), document.term_document))
-                    .collect::<crate::OwnedPostingList>();
-                (Term(term.term), documents)
-            })
-            .collect::<HashMap<_, _>>();
-
-        InvertedIndex::from_parts(postings, registry)
+        Ok(InvertedIndex::from_parts(postings, registry))
     }
 }
 
@@ -270,6 +272,45 @@ pub fn bm25_score() {
         let loaded_metadata = loaded.document(loaded_doc_id).unwrap();
 
         assert_eq!(loaded_metadata.features, original.features);
+    }
+
+    #[test]
+    fn snapshot_preserves_sparse_ids_and_rejects_orphan_postings() {
+        use repo_reaper_types::Term;
+        let source = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let config = config();
+        let mut index = InvertedIndex::from_documents(&[
+            ("first", &[("a", 1)]),
+            ("gone", &[("gone", 2)]),
+            ("last", &[("c", 3)]),
+        ]);
+        index.remove_document(Path::new("gone"));
+        let id = index.doc_id(Path::new("last")).unwrap();
+        write_snapshot(&index, cache.path(), source.path(), &config).unwrap();
+        let mut loaded = load_snapshot(cache.path(), source.path(), &config).unwrap();
+        assert_eq!(loaded.doc_id(Path::new("last")), Some(id));
+        assert!(
+            loaded
+                .get_postings(&Term("c".into()))
+                .unwrap()
+                .contains_key(&id)
+        );
+        let added = source.path().join("new");
+        fs::write(&added, "new event").unwrap();
+        loaded.update(&added, &|s| n_gram_transform(s, &config));
+        assert!(loaded.doc_id(&added).unwrap() > id);
+        assert_eq!(loaded.document(id).unwrap().path, Path::new("last"));
+
+        let file = snapshot_path(cache.path());
+        let mut snapshot: super::IndexSnapshot =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        snapshot.postings[0].documents[0].doc_id = 1;
+        fs::write(&file, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+        assert!(matches!(
+            load_snapshot(cache.path(), source.path(), &config),
+            Err(SnapshotError::Inconsistent)
+        ));
     }
 
     #[test]

@@ -156,3 +156,49 @@ theorem blend_monotone (x y : ℚ) (hx : 0 ≤ x) (h : x ≤ y) :
     (increasing_frequency _ _ _ _ (by norm_num) hx h (by norm_num))
 
 end Retrieval
+
+namespace Retrieval
+
+/-- Restoring each stored ID directly (including gaps) makes every original
+    document addressable, independently of serialization order. -/
+def restore {α : Type} : List (ℕ × α) → ℕ → Option α
+  | [], _ => none
+  | (id, doc) :: rest, key => if id = key then some doc else restore rest key
+
+theorem restore_sparse {α : Type} (docs : List (ℕ × α))
+    (unique : (docs.map Prod.fst).Nodup) (id : ℕ) (doc : α)
+    (mem : (id, doc) ∈ docs) : restore docs id = some doc := by
+  induction docs with
+  | nil => simp at mem
+  | cons head tail ih =>
+    obtain ⟨key, value⟩ := head
+    simp only [List.map_cons, List.nodup_cons] at unique
+    rcases List.mem_cons.mp mem with e | hm
+    · cases e
+      simp [restore]
+    · have h : key ≠ id := by
+        intro eq
+        exact unique.1 (List.mem_map.mpr ⟨(id, doc), hm, eq.symm⟩)
+      simp only [restore, ite_eq_right h]
+      exact ih unique.2 hm
+
+/-- Every restored ID is below the new allocation frontier. -/
+theorem next_after_restore (ids : List ℕ) (start key : ℕ) (mem : key ∈ ids) :
+    key < ids.foldl (fun next id => max next (id + 1)) start := by
+  suffices both : ∀ start : ℕ, start ≤ ids.foldl (fun next id => max next (id + 1)) start ∧
+      (∀ key ∈ ids, key < ids.foldl (fun next id => max next (id + 1)) start) from
+    (both start).2 key mem
+  clear mem
+  induction ids with
+  | nil => simp
+  | cons head tail ih =>
+    intro n
+    simp only [List.foldl_cons]
+    obtain ⟨bound, rest⟩ := ih (max n (head + 1))
+    refine ⟨le_trans (le_max_left _ _) bound, ?_⟩
+    intro i member
+    rcases List.mem_cons.mp member with same | member
+    · omega
+    · exact rest i member
+
+end Retrieval
