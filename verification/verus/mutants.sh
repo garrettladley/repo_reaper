@@ -99,6 +99,7 @@ mutant trigram-window-overruns string_plan \
     'while i < string.len() - 2 {' \
     'while i < string.len() - 1 {'
 
+mutant repeat-crosses-join repeat_end '    start + count - 2' '    start + count - 1' runs
 mutant trigram-key-loses-scalar key 'x.0[2] as u64' 'x.0[1] as u64' trigrams
 mutant compaction-repeats-first compact 'a[write] = x;' 'a[write] = a[0];' trigrams
 mutant bulk-window-skipped string_plan 'trigrams.push(trigram);' 'if i % 2 == 0 { trigrams.push(trigram); }'

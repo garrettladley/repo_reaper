@@ -61,6 +61,51 @@ fn repeated_input_uses_bounded_storage() {
 }
 
 #[test]
+fn periodic_input_keeps_only_one_cycle_of_trigrams() {
+    for period in [1, 2, 3, 63, 64, 65, 127, 256, 4096] {
+        let chars = (0..65_536)
+            .map(|i| char::from_u32(0x10000 + i % period).unwrap())
+            .collect::<Vec<_>>();
+        let actual = string_plan(&chars);
+        assert_eq!(actual, exact_literal(&chars));
+        let Plan::And(v) = actual else {
+            panic!("expected a trigram set");
+        };
+        assert_eq!(v.len(), period as usize);
+        assert!(v.capacity() <= 2 * v.len().max(2));
+    }
+}
+
+#[test]
+fn a_partial_repeat_preserves_windows_crossing_the_mismatch() {
+    for period in [1, 2, 3, 7, 23, 63, 65, 127] {
+        for shared in 0..=48 {
+            let mut chars = (0..period + shared)
+                .map(|i| char::from_u32(0x10000 + i % period).unwrap())
+                .collect::<Vec<_>>();
+            chars.extend(['X', 'Y', 'Z']);
+            assert_eq!(
+                runs::repeat_end(&chars, period as usize),
+                (period + shared.saturating_sub(2)) as usize
+            );
+            assert_eq!(string_plan(&chars), exact_literal(&chars));
+        }
+    }
+}
+
+#[test]
+fn every_binary_string_through_twelve_scalars_has_exact_windows() {
+    for n in 0..=12 {
+        for bits in 0..1 << n {
+            let chars = (0..n)
+                .map(|i| if bits & (1 << i) == 0 { 'a' } else { 'b' })
+                .collect::<Vec<_>>();
+            assert_eq!(string_plan(&chars), exact_literal(&chars));
+        }
+    }
+}
+
+#[test]
 fn capped_alternatives_keep_each_precise_edge_independently() {
     for (vary_start, vary_end) in [(false, true), (true, false), (true, true), (false, false)] {
         let branches: Vec<_> = (0..256)

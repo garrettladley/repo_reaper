@@ -24,6 +24,7 @@ macro_rules! proof {
 }
 
 mod literal;
+mod runs;
 #[cfg(test)]
 mod tests;
 mod trigrams;
@@ -702,6 +703,14 @@ fn string_plan(string: &[char]) -> Plan {
         decreases string.len() - i,
     ))]
     while i < string.len() - 2 {
+        let next = runs::repeat_end(string, i);
+        if next > i {
+            proof! {
+                runs::covered(string@, i as int, next as int, trigrams@.to_set());
+            }
+            i = next;
+            continue;
+        }
         let trigram = Trigram([string[i], string[i + 1], string[i + 2]]);
         proof! {
             occurs_at(trigram.0@, string@, i as int);
