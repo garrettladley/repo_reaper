@@ -71,6 +71,17 @@ theorem ordered_batches {File Doc Index : Type}
     simp only [List.foldl_cons, List.flatten_cons, List.filterMap_append, List.foldl_append]
     exact ih _
 
+theorem ordered_replacements {File Doc Index : Type}
+    (batches : List (List File)) (analyze : File → Doc)
+    (insert : Index → Doc → Index) (initial : Index) :
+    batches.foldl (fun idx files => (files.map analyze).foldl insert idx) initial =
+    (batches.flatten.map analyze).foldl insert initial := by
+  induction batches generalizing initial with
+  | nil => rfl
+  | cons batch rest ih =>
+    simp only [List.foldl_cons, List.flatten_cons, List.map_append, List.foldl_append]
+    exact ih _
+
 end Retrieval
 
 namespace Retrieval

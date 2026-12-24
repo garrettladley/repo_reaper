@@ -9,6 +9,26 @@ pub use repo_reaper_fs_walk::read_source;
 
 use crate::IndexBuildReport;
 
+/// Keep both the queue and the completed documents bounded. The indexed
+/// drain preserves input order so the consumer alone assigns document IDs.
+pub(crate) fn ordered_map<T: Send, U: Send>(
+    mut input: impl ExactSizeIterator<Item = T>,
+    map: impl Fn(T) -> U + Sync,
+    mut consume: impl FnMut(U),
+) {
+    if input.len() <= 1 || rayon::current_num_threads() == 1 {
+        return input.map(map).for_each(consume);
+    }
+    let size = (rayon::current_num_threads() * 8).min(64).min(input.len());
+    let mut work = Vec::with_capacity(size);
+    let mut results = Vec::with_capacity(size);
+    while input.len() != 0 {
+        work.extend(input.by_ref().take(size));
+        work.par_drain(..).map(&map).collect_into_vec(&mut results);
+        results.drain(..).for_each(&mut consume);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexCorpusDocument {
     pub path: PathBuf,
@@ -180,26 +200,18 @@ impl IndexCorpus for FileSystemIndexCorpus {
         }
         paths.sort_unstable_by_key(|&(_, key)| key);
 
-        // An indexed parallel iterator preserves order. Only the consumer assigns IDs.
-        // Keep a fixed upper bound on analyzed documents awaiting insertion.
-        let batch_size = (rayon::current_num_threads() * 8).min(64);
-        let mut batch = Vec::with_capacity(batch_size);
         let mut indexed_document_count = 0;
-        for chunk in paths.chunks(batch_size) {
-            chunk
-                .par_iter()
-                .map(|&(path, key)| Self::read(path, key).map(&map))
-                .collect_into_vec(&mut batch);
-            for result in batch.drain(..) {
-                match result {
-                    Ok(value) => {
-                        consume(value);
-                        indexed_document_count += 1;
-                    }
-                    Err(error) => skipped_documents.push(error),
+        ordered_map(
+            paths.into_iter(),
+            |(path, key)| Self::read(path, key).map(&map),
+            |result| match result {
+                Ok(value) => {
+                    consume(value);
+                    indexed_document_count += 1;
                 }
-            }
-        }
+                Err(error) => skipped_documents.push(error),
+            },
+        );
         IndexBuildReport {
             indexed_document_count,
             skipped_documents,
@@ -210,6 +222,15 @@ impl IndexCorpus for FileSystemIndexCorpus {
 #[cfg(test)]
 mod tests {
     use super::{FileSystemIndexCorpus, IndexCorpus};
+
+    quickcheck::quickcheck! {
+        fn batches_preserve_order_and_multiplicity(input: Vec<u16>) -> bool {
+            let mut actual = Vec::new();
+            let map = |n: u16| (!n.is_multiple_of(3)).then(|| n.to_string());
+            super::ordered_map(input.iter().copied(), map, |value| actual.push(value));
+            actual == input.into_iter().map(map).collect::<Vec<_>>()
+        }
+    }
 
     #[test]
     fn precomputed_keys_keep_component_order_and_prefix_fallbacks() {

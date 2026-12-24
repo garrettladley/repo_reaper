@@ -536,10 +536,13 @@ where
                 !list.is_empty()
             });
         }
-        for doc in changed {
-            let processed = Self::analyze(doc, config, mode);
-            Self::insert_processed_document(&mut self.documents, &mut self.postings, processed);
-        }
+        crate::corpus::ordered_map(
+            changed.into_iter(),
+            |doc| Self::analyze(doc, config, mode),
+            |processed| {
+                Self::insert_processed_document(&mut self.documents, &mut self.postings, processed)
+            },
+        );
     }
 
     pub fn remove_document(&mut self, path: &Path) {
