@@ -40,6 +40,19 @@ pub open spec fn matches(shape: Shape, text: Seq<char>) -> bool
     }
 }
 
+/// Every conjunction is in strictly increasing trigram order, including
+/// the ones nested inside alternations and compound plans.
+pub open spec fn ordered(plan: Plan) -> bool
+    decreases plan,
+{
+    match plan {
+        Plan::All => true,
+        Plan::And(grams) => crate::trigrams::strict(grams@),
+        Plan::Or(plans) => forall|i: int| 0 <= i < plans@.len() ==> ordered(#[trigger] plans@[i]),
+        Plan::AllOf(plans) => forall|i: int| 0 <= i < plans@.len() ==> ordered(#[trigger] plans@[i]),
+    }
+}
+
 /// `doc` satisfies `plan`.
 pub open spec fn holds(plan: Plan, doc: Seq<char>) -> bool
     decreases plan,

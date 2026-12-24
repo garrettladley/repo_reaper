@@ -28,6 +28,7 @@ mod runs;
 #[cfg(test)]
 mod tests;
 mod trigrams;
+mod union;
 pub use literal::required_literal;
 
 /// Most strings tracked exactly, or as match edges, before giving up precision.
@@ -88,6 +89,7 @@ enum Summary {
 /// Returns a plan satisfied by every document containing a match of `shape`.
 #[cfg_attr(verus_only, verus_spec(result =>
     ensures
+        ordered(result),
         forall|text: Seq<char>, doc: Seq<char>|
             #[trigger] matches(*shape, text) && #[trigger] occurs(text, doc)
                 ==> holds(result, doc),
@@ -98,6 +100,7 @@ pub fn plan(shape: &Shape) -> Plan {
 
 #[cfg_attr(verus_only, verus_spec(result =>
     ensures
+        ordered_summary(result),
         forall|text: Seq<char>| #[trigger] matches(*shape, text) ==> describes(result, text),
     decreases shape,
 ))]
@@ -115,6 +118,7 @@ fn summarize(shape: &Shape) -> Summary {
             #[cfg_attr(verus_only, verus_spec(
                 invariant
                     i <= parts.len(),
+                    ordered_summary(summary),
                     *shape matches Shape::Concat(all) && *parts == all,
                     forall|text: Seq<char>|
                         #[trigger] matches_all(parts@.take(i as int), text)
@@ -144,6 +148,7 @@ fn summarize(shape: &Shape) -> Summary {
                     i <= branches.len(),
                     *shape matches Shape::Alternate(all) && *branches == all,
                     summaries.len() == i,
+                    forall|k: int| 0 <= k < i ==> ordered_summary(#[trigger] summaries[k]),
                     forall|k: int, text: Seq<char>|
                         0 <= k < i && #[trigger] matches(branches[k], text)
                             ==> describes(summaries[k], text),
@@ -181,7 +186,9 @@ fn summarize(shape: &Shape) -> Summary {
 }
 
 #[cfg_attr(verus_only, verus_spec(result =>
+    requires ordered_summary(left), ordered_summary(right),
     ensures
+        ordered_summary(result),
         forall|a: Seq<char>, b: Seq<char>|
             #[trigger] describes(left, a) && #[trigger] describes(right, b)
                 ==> describes(result, a + b),
@@ -237,7 +244,9 @@ fn concat(left: Summary, right: Summary) -> Summary {
 }
 
 #[cfg_attr(verus_only, verus_spec(result =>
+    requires forall|i: int| 0 <= i < summaries.len() ==> ordered_summary(#[trigger] summaries[i]),
     ensures
+        ordered_summary(result),
         forall|i: int, text: Seq<char>|
             0 <= i < summaries.len() && #[trigger] describes(summaries[i], text)
                 ==> describes(result, text),
@@ -276,6 +285,8 @@ fn alternate(summaries: Vec<Summary>) -> Summary {
         invariant
             iter.seq() == summaries@,
             plans.len() == iter.index(),
+            ordered_plans(plans@),
+            forall|k: int| 0 <= k < summaries.len() ==> ordered_summary(#[trigger] summaries[k]),
             forall|k: int, text: Seq<char>|
                 0 <= k < iter.index() && #[trigger] describes(summaries[k], text)
                     ==> admits(plans[k], text),
@@ -321,7 +332,9 @@ fn exact_union(summaries: &[Summary]) -> Option<Vec<Vec<char>>> {
 }
 
 #[cfg_attr(verus_only, verus_spec(result =>
+    requires ordered_summary(summary),
     ensures
+        ordered(result),
         forall|text: Seq<char>| #[trigger] describes(summary, text) ==> admits(result, text),
 ))]
 fn plan_of(summary: Summary) -> Plan {
@@ -648,6 +661,7 @@ fn join(left: &[char], right: &[char]) -> Vec<char> {
 /// A plan satisfied by any document containing at least one of the strings.
 #[cfg_attr(verus_only, verus_spec(result =>
     ensures
+        ordered(result),
         forall|text: Seq<char>|
             #[trigger] includes_within(strings@, text) ==> admits(result, text),
 ))]
@@ -658,6 +672,7 @@ fn any_string(strings: &[Vec<char>]) -> Plan {
         invariant
             i <= strings.len(),
             plans.len() == i,
+            ordered_plans(plans@),
             forall|k: int| 0 <= k < i ==> admits(#[trigger] plans[k], strings[k]@),
         decreases strings.len() - i,
     ))]
@@ -679,6 +694,7 @@ fn any_string(strings: &[Vec<char>]) -> Plan {
 
 #[cfg_attr(verus_only, verus_spec(result =>
     ensures
+        ordered(result),
         admits(result, string@),
         string.len() < 3 ==> result matches Plan::All,
         string.len() >= 3 ==> (result matches Plan::And(grams)
@@ -760,7 +776,9 @@ fn string_plan(string: &[char]) -> Plan {
 }
 
 #[cfg_attr(verus_only, verus_spec(result =>
+    requires ordered_plans(plans@),
     ensures
+        ordered(result),
         forall|i: int, doc: Seq<char>|
             0 <= i < plans.len() && #[trigger] holds(plans[i], doc) ==> holds(result, doc),
 ))]
@@ -788,7 +806,9 @@ fn any_of(plans: Vec<Plan>) -> Plan {
 }
 
 #[cfg_attr(verus_only, verus_spec(result =>
+    requires ordered(left), ordered(right),
     ensures
+        ordered(result),
         forall|doc: Seq<char>|
             #[trigger] holds(left, doc) && #[trigger] holds(right, doc) ==> holds(result, doc),
 ))]
@@ -815,7 +835,9 @@ fn both(left: Plan, right: Plan) -> Plan {
 }
 
 #[cfg_attr(verus_only, verus_spec(
+    requires ordered_plans(old(plans)@), ordered_plans(more@),
     ensures
+        ordered_plans(final(plans)@),
         forall|doc: Seq<char>|
             #[trigger] all_hold(old(plans)@, doc) && all_hold(more@, doc)
                 ==> all_hold(final(plans)@, doc),
@@ -824,6 +846,8 @@ fn push_conjuncts(plans: &mut Vec<Plan>, more: Vec<Plan>) {
     #[cfg_attr(verus_only, verus_spec(iter =>
         invariant
             iter.seq() == more@,
+            ordered_plans(more@),
+            ordered_plans(plans@),
             forall|doc: Seq<char>|
                 #[trigger] all_hold(old(plans)@, doc) && all_hold(more@, doc)
                     ==> all_hold(plans@, doc),
@@ -835,7 +859,9 @@ fn push_conjuncts(plans: &mut Vec<Plan>, more: Vec<Plan>) {
 
 /// Adds a conjunct, folding plain trigrams into an existing `And`.
 #[cfg_attr(verus_only, verus_spec(
+    requires ordered_plans(old(plans)@), ordered(plan),
     ensures
+        ordered_plans(final(plans)@),
         forall|doc: Seq<char>|
             #[trigger] all_hold(old(plans)@, doc) && holds(plan, doc)
                 ==> all_hold(final(plans)@, doc),
@@ -847,6 +873,7 @@ fn push_conjunct(plans: &mut Vec<Plan>, plan: Plan) {
             invariant
                 i <= plans.len(),
                 plans@ == old(plans)@,
+                ordered_plans(plans@), ordered(plan),
                 plan == Plan::And(*more),
             decreases plans.len() - i,
         ))]
@@ -866,15 +893,25 @@ fn push_conjunct(plans: &mut Vec<Plan>, plan: Plan) {
 
 #[cfg_attr(verus_only, verus_spec(
     ensures
+        strict(old(trigrams)@) && strict(more@) ==> strict(final(trigrams)@)
+            && final(trigrams)@.to_set() == old(trigrams)@.to_set().union(more@.to_set()),
         forall|doc: Seq<char>|
             #[trigger] all_occur(old(trigrams)@, doc) && all_occur(more@, doc)
                 ==> all_occur(final(trigrams)@, doc),
 ))]
 fn insert_trigrams(trigrams: &mut Vec<Trigram>, more: &[Trigram]) {
+    // Small additions such as a join boundary rarely justify copying
+    // the existing vector. A long second literal warrants a linear merge.
+    if more.len() >= 16 {
+        *trigrams = union::merge(trigrams, more);
+        return;
+    }
     let mut i = 0;
     #[cfg_attr(verus_only, verus_spec(
         invariant
             i <= more.len(),
+            strict(old(trigrams)@) ==> strict(trigrams@)
+                && trigrams@.to_set() == old(trigrams)@.to_set().union(more@.take(i as int).to_set()),
             forall|doc: Seq<char>|
                 #[trigger] all_occur(old(trigrams)@, doc) && all_occur(more@, doc)
                     ==> all_occur(trigrams@, doc),
@@ -882,7 +919,16 @@ fn insert_trigrams(trigrams: &mut Vec<Trigram>, more: &[Trigram]) {
     ))]
     while i < more.len() {
         insert_trigram(trigrams, more[i]);
+        proof! {
+            union::take_one(more@, i as int);
+            if strict(old(trigrams)@) {
+                assert(trigrams@.to_set() =~= old(trigrams)@.to_set().union(more@.take(i + 1).to_set()));
+            }
+        }
         i += 1;
+    }
+    proof! {
+        assert(more@.take(i as int) =~= more@);
     }
 }
 

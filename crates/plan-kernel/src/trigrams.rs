@@ -13,7 +13,7 @@ const RADIX: u64 = 2_097_152;
 
 #[cfg(verus_only)]
 verus! {
-    pub(crate) closed spec fn packed(x: Trigram) -> int {
+    pub closed spec fn packed(x: Trigram) -> int {
         (x.0[0] as int * RADIX + x.0[1] as int) * RADIX + x.0[2] as int
     }
 
@@ -44,7 +44,7 @@ verus! {
             packed(#[trigger] a[i]) <= packed(#[trigger] a[j])
     }
 
-    pub(crate) open spec fn strict(a: Seq<Trigram>) -> bool {
+    pub open spec fn strict(a: Seq<Trigram>) -> bool {
         forall|i: int, j: int| 0 <= i < j < a.len() ==>
             packed(#[trigger] a[i]) < packed(#[trigger] a[j])
     }

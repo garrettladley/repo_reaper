@@ -138,6 +138,64 @@ fn every_binary_string_through_twelve_scalars_has_exact_windows() {
 }
 
 #[test]
+fn split_literals_require_the_sorted_union_of_both_sets() {
+    let literal = |n: usize, mut state: u64| {
+        (0..n)
+            .map(|_| {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                char::from_u32(0x10000 + (state >> 43) as u32 % 127).unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    for n in [0, 2, 3, 17, 18, 19, 257, 4096] {
+        let left = literal(n, 17);
+        for m in [0, 3, 17, 18, 19, 65, 4096] {
+            for seed in [17, 31] {
+                let right = literal(m, seed);
+                let words = left
+                    .array_windows()
+                    .chain(right.array_windows())
+                    .copied()
+                    .map(Trigram)
+                    .collect::<BTreeSet<_>>();
+                let expected = if words.is_empty() {
+                    Plan::All
+                } else {
+                    Plan::And(words.into_iter().collect())
+                };
+                let shape = Shape::Concat(vec![
+                    Shape::Literal(left.clone()),
+                    Shape::Opaque,
+                    Shape::Literal(right),
+                ]);
+                assert_eq!(plan(&shape), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn every_pair_of_small_sorted_sets_merges_exactly() {
+    let values = ['a', 'x', 'λ', '中', '🦀', char::MAX];
+    let subset = |mask: u32| {
+        values
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| mask & (1 << i) != 0)
+            .map(|(_, c)| Trigram(['x', c, 'z']))
+            .collect::<Vec<_>>()
+    };
+    for left in 0..1 << values.len() {
+        for right in 0..1 << values.len() {
+            assert_eq!(
+                union::merge(&subset(left), &subset(right)),
+                subset(left | right)
+            );
+        }
+    }
+}
+
+#[test]
 fn capped_alternatives_keep_each_precise_edge_independently() {
     for (vary_start, vary_end) in [(false, true), (true, false), (true, true), (false, false)] {
         let branches: Vec<_> = (0..256)

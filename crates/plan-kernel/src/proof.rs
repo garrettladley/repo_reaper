@@ -56,6 +56,17 @@ pub(crate) open spec fn admits(plan: Plan, text: Seq<char>) -> bool {
     forall|doc: Seq<char>| #[trigger] occurs(text, doc) ==> holds(plan, doc)
 }
 
+pub(crate) open spec fn ordered_summary(summary: Summary) -> bool {
+    match summary {
+        Summary::Exact(_) => true,
+        Summary::Partial { plan, .. } => ordered(plan),
+    }
+}
+
+pub(crate) open spec fn ordered_plans(plans: Seq<Plan>) -> bool {
+    forall|i: int| 0 <= i < plans.len() ==> ordered(#[trigger] plans[i])
+}
+
 pub(crate) open spec fn all_hold(plans: Seq<Plan>, doc: Seq<char>) -> bool {
     forall|i: int| 0 <= i < plans.len() ==> holds(#[trigger] plans[i], doc)
 }
