@@ -2,7 +2,9 @@
 
 use libfuzzer_sys::fuzz_target;
 use repo_reaper_index::TermDocument;
-use repo_reaper_search_kernel::{hit_width, prepend_hit};
+use repo_reaper_search_kernel::{
+    count_first, hit_width, pack_run, prepend_hit, short_header, transpose_pair,
+};
 use repo_reaper_types::DocumentField;
 
 fn check(input: &[u8]) {
@@ -33,6 +35,13 @@ fn check(input: &[u8]) {
     for (field, count, length) in fields {
         let run = row.field_positions(field).unwrap();
         let positions = run.positions();
+        assert!(
+            run.gaps()
+                .iter()
+                .copied()
+                .eq(positions.windows(2).map(|p| p[1] - p[0]))
+        );
+        assert_eq!(run.gap_count() + 1, count);
         assert_eq!(positions.len(), count);
         assert_eq!(row.field_term_freq(field), count);
         assert_eq!(row.field_length(field), length);
@@ -47,8 +56,8 @@ fn check(input: &[u8]) {
 
 fuzz_target!(|input: &[u8]| {
     check(input);
-    // Generate valid compact inputs too. The high count makes a random
-    // valid varint rare, especially with sorted IDs and bounded positions.
+    // Generate valid compact inputs too. Sorted field IDs and bounded
+    // positions are rare in arbitrary byte sequences.
     if let [head, tail @ ..] = input {
         let count = 1 + head % 3;
         let width = hit_width(u32::from(count)).unwrap();
@@ -63,13 +72,29 @@ fuzz_target!(|input: &[u8]| {
             length += last as usize + 1;
             expected.push((DocumentField::ALL[field as usize], last as usize + 1, pos));
         }
-        // Length, term frequency, Inline discriminant, payload.
-        let bytes = postcard::to_stdvec(&(length, usize::from(count), 0u8, word)).unwrap();
+        let bytes = postcard::to_stdvec(&(0u8, length, count_first(word))).unwrap();
         let row = postcard::from_bytes::<TermDocument>(&bytes).unwrap();
         for (field, len, pos) in expected {
             assert_eq!(row.field_length(field), len);
             assert_eq!(row.field_positions(field).unwrap().first(), pos);
         }
+        check(&bytes);
+
+        let mut values = vec![u32::from(*head)];
+        values.extend(tail.iter().take(254).map(|&b| u32::from(b) + 1));
+        let n = values.len();
+        let last = values.iter().sum::<u32>();
+        let key = short_header(0, last, n as u32 - 1).unwrap();
+        let end = pack_run(&mut values, 0);
+        let words: Vec<_> = std::iter::once(key)
+            .chain(values[..end].iter().copied())
+            .map(transpose_pair)
+            .collect();
+        let bytes = postcard::to_stdvec(&(1u8, last as usize + 1, words)).unwrap();
+        let row = postcard::from_bytes::<TermDocument>(&bytes).unwrap();
+        let run = row.field_positions(DocumentField::FileName).unwrap();
+        assert_eq!(row.term_freq(), n);
+        assert_eq!(run.positions().last(), Some(&last));
         check(&bytes);
     }
 });

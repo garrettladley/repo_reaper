@@ -5,13 +5,24 @@ use vstd::prelude::*;
 
 use super::PositionList;
 
-/// A first position and a borrowed run of deltas. The backing words can
-/// belong to a standalone list or a row containing several adjacent lists.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Borrow full-width deltas, or pairs of 16-bit values starting with
+/// the initial position. The count occupies padding on 64-bit targets.
+#[derive(Clone, Copy, Debug)]
 pub struct PositionSlice<'a> {
     first: u32,
-    gaps: &'a [u32],
+    words: &'a [u32],
+    pairs: u32,
 }
+
+#[cfg(not(verus_only))]
+impl PartialEq for PositionSlice<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.first == other.first && self.iter_gaps().eq(other.iter_gaps())
+    }
+}
+
+#[cfg(not(verus_only))]
+impl Eq for PositionSlice<'_> {}
 
 #[derive(Clone, Copy)]
 pub struct Cursor<'a> {
@@ -24,12 +35,22 @@ pub struct Cursor<'a> {
 verus! {
     impl<'a> PositionSlice<'a> {
         pub closed spec fn start(&self) -> u32 { self.first }
-        pub closed spec fn deltas(&self) -> Seq<u32> { self.gaps@ }
+        pub closed spec fn well_formed(&self) -> bool {
+            self.pairs == 0 || (1 <= self.pairs <= 4095 &&
+                self.words.len() == (self.pairs + 1) / 2)
+        }
+        pub closed spec fn deltas(&self) -> Seq<u32> {
+            if self.pairs == 0 { self.words@ }
+            else { Seq::new((self.pairs - 1) as nat, |i: int|
+                if i % 2 == 0 { self.words@[i / 2] / 65536 }
+                else { self.words@[i / 2 + 1] % 65536 }) }
+        }
         pub closed spec fn represents(&self, xs: Seq<u32>) -> bool {
-            &&& xs.len() == self.gaps.len() + 1
+            &&& self.well_formed()
+            &&& xs.len() == self.deltas().len() + 1
             &&& xs[0] == self.first
-            &&& forall|i: int| 0 <= i < self.gaps.len() ==>
-                xs[i] + #[trigger] self.gaps[i] == xs[i+1]
+            &&& forall|i: int| 0 <= i < self.deltas().len() ==>
+                xs[i] + #[trigger] self.deltas()[i] == xs[i+1]
         }
     }
     proof fn same_positions(view: PositionSlice, xs: Seq<u32>, ys: Seq<u32>, i:int)
@@ -39,18 +60,18 @@ verus! {
     {
         if i > 0 {
             same_positions(view, xs, ys, i - 1);
-            assert(xs[i-1] + view.gaps[i-1] == xs[i]);
-            assert(ys[i-1] + view.gaps[i-1] == ys[i]);
+            assert(xs[i-1] + view.deltas()[i-1] == xs[i]);
+            assert(ys[i-1] + view.deltas()[i-1] == ys[i]);
         }
     }
 
     impl<'a> Cursor<'a> {
         pub closed spec fn value(&self) -> u32 { self.current }
         pub closed spec fn left(&self) -> int {
-            self.list.gaps.len() - self.offset
+            self.list.deltas().len() - self.offset
         }
         pub closed spec fn valid(&self) -> bool {
-            &&& self.offset <= self.list.gaps.len()
+            &&& self.offset <= self.list.deltas().len()
             &&& exists|xs: Seq<u32>| #[trigger] self.list.represents(xs)
             &&& forall|xs: Seq<u32>| #[trigger] self.list.represents(xs) ==>
                     xs[self.offset as int] == self.current
@@ -76,7 +97,7 @@ verus! {
         {
             if self.offset < i {
                 self.monotone(xs, i - 1);
-                assert(xs[i - 1] + self.list.gaps[i - 1] == xs[i]);
+                assert(xs[i - 1] + self.list.deltas()[i - 1] == xs[i]);
             }
         }
 
@@ -97,13 +118,17 @@ impl<'a> PositionSlice<'a> {
     /// malformed external data an overflowing delta ends the readable prefix.
     #[inline]
     #[cfg_attr(verus_only, verus_spec(view =>
-        ensures view.start() == first, view.deltas() == gaps@,
+        ensures view.well_formed(), view.start() == first, view.deltas() == gaps@,
             forall|xs: Seq<u32>| #[trigger] view.represents(xs) <==>
                 xs.len() == gaps.len() + 1 && xs[0] == first &&
                 forall|i:int| 0 <= i < gaps.len() ==> xs[i] + #[trigger] gaps[i] == xs[i+1],
     ))]
     pub fn from_gaps(first: u32, gaps: &'a [u32]) -> Self {
-        Self { first, gaps }
+        Self {
+            first,
+            words: gaps,
+            pairs: 0,
+        }
     }
 
     #[inline]
@@ -112,10 +137,78 @@ impl<'a> PositionSlice<'a> {
         self.first
     }
 
+    /// Values occupy the low half first. An odd run has zero padding.
     #[inline]
-    #[cfg_attr(verus_only, verus_spec(gaps => ensures gaps@ == self.deltas(),))]
-    pub fn gaps(self) -> &'a [u32] {
-        self.gaps
+    #[cfg_attr(verus_only, verus_spec(out =>
+        ensures
+            out.is_some() <==> (1 <= count <= 4095 && words.len() == (count + 1)/2 &&
+                (count % 2 == 0 || words@[words.len()-1] < 65536)),
+            out matches Some(v) ==> (
+                v.well_formed() && v.start() == words@[0] % 65536 &&
+                v.deltas().len() + 1 == count &&
+                forall|i:int| 0 <= i < count-1 ==> #[trigger] v.deltas()[i] ==
+                    (if i % 2 == 0 { words@[i/2] / 65536 } else { words@[i/2+1] % 65536 })
+            ),
+    ))]
+    pub fn from_pairs(words: &'a [u32], count: usize) -> Option<Self> {
+        if count == 0 || count > 4095 || words.len() != count / 2 + count % 2 {
+            return None;
+        }
+        if !count.is_multiple_of(2) && words[words.len() - 1] >= 65536 {
+            return None;
+        }
+        let view = Self {
+            first: words[0] % 65536,
+            words,
+            pairs: count as u32,
+        };
+        proof! {
+            assert forall|i:int| 0 <= i < count-1 implies #[trigger] view.deltas()[i] ==
+                (if i % 2 == 0 { words@[i/2] / 65536 } else { words@[i/2+1] % 65536 }) by {}
+        }
+        Some(view)
+    }
+
+    #[inline]
+    #[cfg_attr(verus_only, verus_spec(n => ensures n == self.deltas().len(),))]
+    pub fn gap_count(self) -> usize {
+        if self.pairs == 0 {
+            self.words.len()
+        } else {
+            self.pairs as usize - 1
+        }
+    }
+
+    #[inline]
+    #[cfg_attr(verus_only, verus_spec(g =>
+        requires self.well_formed(), i < self.deltas().len(),
+        ensures g == self.deltas()[i as int],
+    ))]
+    pub(crate) fn gap(&self, i: usize) -> u32 {
+        if self.pairs == 0 {
+            self.words[i]
+        } else if i.is_multiple_of(2) {
+            self.words[i / 2] / 65536
+        } else {
+            self.words[i / 2 + 1] % 65536
+        }
+    }
+
+    /// Read each delta directly from a borrowed run without expanding it.
+    #[cfg(not(verus_only))]
+    pub fn iter_gaps(self) -> impl ExactSizeIterator<Item = u32> + 'a {
+        (0..self.gap_count()).map(move |i| self.gap(i))
+    }
+
+    /// Expanded deltas for callers that need a slice. Cursors and scoring
+    /// access packed values directly and do not allocate.
+    #[cfg(not(verus_only))]
+    pub fn gaps(self) -> std::borrow::Cow<'a, [u32]> {
+        if self.pairs == 0 {
+            self.words.into()
+        } else {
+            self.iter_gaps().collect::<Vec<_>>().into()
+        }
     }
 
     #[cfg_attr(verus_only, verus_spec(result =>
@@ -123,31 +216,32 @@ impl<'a> PositionSlice<'a> {
         ensures forall|xs: Seq<u32>| #[trigger] self.represents(xs) ==> result@ == xs,
     ))]
     pub fn positions(&self) -> Vec<u32> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(self.gap_count().saturating_add(1));
         let mut current = self.first;
         out.push(current);
         let mut i = 0;
         #[cfg_attr(verus_only, verus_spec(
             invariant
-                i <= self.gaps.len(),
+                i <= self.deltas().len(),
                 exists|xs: Seq<u32>| #[trigger] self.represents(xs),
                 forall|xs: Seq<u32>| #[trigger] self.represents(xs) ==>
                     out@ == xs.take(i + 1) && current == xs[i as int],
-            decreases self.gaps.len() - i,
+            decreases self.deltas().len() - i,
         ))]
-        while i < self.gaps.len() {
+        while i < self.gap_count() {
             proof! {
                 let xs = choose|xs: Seq<u32>| self.represents(xs);
-                assert(current + self.gaps[i as int] == xs[i + 1]);
+                assert(current + self.deltas()[i as int] == xs[i + 1]);
                 assert forall|ys: Seq<u32>| #[trigger] self.represents(ys) implies
                     out@.push(ys[i + 1]) == ys.take(i + 2) by {
                     assert(out@.push(ys[i + 1]) =~= ys.take(i + 2));
                 }
             }
-            if self.gaps[i] > u32::MAX - current {
+            let gap = self.gap(i);
+            if gap > u32::MAX - current {
                 return out;
             }
-            current += self.gaps[i];
+            current += gap;
             out.push(current);
             i += 1;
         }
@@ -219,7 +313,7 @@ impl<'a> Cursor<'a> {
                 xs[0] == cursor.current by {}
             let xs = choose|xs: Seq<u32>| list.represents(xs);
             assert(cursor.list.represents(xs));
-            assert(cursor.offset <= cursor.list.gaps.len());
+            assert(cursor.offset <= cursor.list.deltas().len());
             assert forall|ys: Seq<u32>| #[trigger] cursor.list.represents(ys) implies ys[cursor.offset as int] == cursor.current by {}
             assert(cursor.valid());
             assert forall|lo: u32, hi: u32| #[trigger] cursor.hits(lo,hi) <==>
@@ -250,16 +344,16 @@ impl<'a> Cursor<'a> {
                 (lo <= old(self).value() <= hi || (advanced && final(self).hits(lo,hi))),
     ))]
     pub fn advance(&mut self) -> bool {
-        if self.offset == self.list.gaps.len() {
+        if self.offset == self.list.gap_count() {
             return false;
         }
         proof! {
             let xs = choose|xs: Seq<u32>| self.list.represents(xs);
-            assert(self.current + self.list.gaps[self.offset as int] == xs[self.offset + 1]);
+            assert(self.current + self.list.deltas()[self.offset as int] == xs[self.offset + 1]);
             assert forall|xs: Seq<u32>| #[trigger] self.list.represents(xs) implies
-                self.current + self.list.gaps[self.offset as int] == xs[self.offset + 1] by {}
+                self.current + self.list.deltas()[self.offset as int] == xs[self.offset + 1] by {}
         }
-        let gap = self.list.gaps[self.offset];
+        let gap = self.list.gap(self.offset);
         if gap > u32::MAX - self.current {
             return false;
         }

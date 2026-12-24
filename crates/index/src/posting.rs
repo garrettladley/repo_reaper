@@ -1,16 +1,19 @@
 //! Inline one hit apiece in up to three fields. Larger rows share a
 //! single allocation with runs in document-field order:
-//! [key, first, gaps...] or [field, last, gap count, first, gaps...].
-//! A short key stores the field, occurrence count and last possible position.
+//! [key, paired positions...] or [field, last, gap count, first, gaps...].
+//! Each short key stores the field, count and last possible position.
+//! The first position and subsequent gaps occupy 16 bits apiece.
 
 use std::num::NonZeroU32;
 
 use repo_reaper_search_kernel::{
-    HitWidth, PositionSlice, extend_header, header_parts, hit_width, narrow_counts, pop_hit,
-    prepend_hit, short_header, valid_positions,
+    HitWidth, PositionSlice, extend_header, header_parts, hit_width, narrow_counts, pack_run,
+    pop_hit, prepend_hit, short_header,
 };
 use repo_reaper_types::DocumentField;
-use serde::{Deserialize, Serialize, de::Error};
+use serde::{Deserialize, Serialize};
+
+mod wire;
 
 /// A posting preserves the full machine-word counts on disk and through
 /// its accessors. Positive counts normally fit alongside the field data.
@@ -33,12 +36,6 @@ struct Record<F> {
     length: usize,
     term_freq: usize,
     fields: F,
-}
-
-impl Serialize for TermDocument {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.record().serialize(serializer)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,11 +86,16 @@ impl<'a> Iterator for Rows<'a> {
                 (id, last, PositionSlice::from_gaps(position, &[]))
             }
             Self::Packed([key, rest @ ..]) => {
-                let (id, last, count, positions) = read_header(*key, rest)?;
-                let (positions, rest) = positions.split_at_checked(count)?;
-                let (&first, run) = positions.split_first()?;
+                let header = read_header(*key, rest)?;
+                let (values, rest) = header.data.split_at_checked(header.words())?;
+                let positions = if header.paired {
+                    PositionSlice::from_pairs(values, header.count)?
+                } else {
+                    let (&first, gaps) = values.split_first()?;
+                    PositionSlice::from_gaps(first, gaps)
+                };
                 *self = Self::Packed(rest);
-                (id, last, PositionSlice::from_gaps(first, run))
+                (header.id, header.last, positions)
             }
             Self::Packed(_) => return None,
         };
@@ -115,7 +117,7 @@ impl Iterator for Summaries<'_> {
     fn next(&mut self) -> Option<Self::Item> {
         self.0
             .next()
-            .map(|row| (row.field, row.positions.gaps().len() + 1, row.length))
+            .map(|row| (row.field, row.positions.gap_count() + 1, row.length))
     }
     #[inline(always)]
     fn fold<B, F: FnMut(B, Self::Item) -> B>(self, mut total: B, mut visit: F) -> B {
@@ -136,13 +138,16 @@ impl Iterator for Summaries<'_> {
             }
             Rows::Packed(mut data) => {
                 while let [key, rest @ ..] = data {
-                    let (id, last, count, positions) =
-                        read_header(*key, rest).expect("validated field");
+                    let h = read_header(*key, rest).expect("validated field");
                     total = visit(
                         total,
-                        (DocumentField::ALL[id as usize], count, last as usize + 1),
+                        (
+                            DocumentField::ALL[h.id as usize],
+                            h.count,
+                            h.last as usize + 1,
+                        ),
                     );
-                    data = &positions[count..];
+                    data = &h.data[h.words()..];
                 }
             }
         }
@@ -150,15 +155,46 @@ impl Iterator for Summaries<'_> {
     }
 }
 
+struct Header<'a> {
+    id: u32,
+    last: u32,
+    count: usize,
+    paired: bool,
+    data: &'a [u32],
+}
+
+impl Header<'_> {
+    #[inline]
+    fn words(&self) -> usize {
+        if self.paired {
+            self.count.div_ceil(2)
+        } else {
+            self.count
+        }
+    }
+}
+
 #[inline]
-fn read_header(key: u32, rest: &[u32]) -> Option<(u32, u32, usize, &[u32])> {
+fn read_header(key: u32, rest: &[u32]) -> Option<Header<'_>> {
     if let Some((id, last, gaps)) = header_parts(key) {
-        Some((id, last, gaps as usize + 1, rest))
+        Some(Header {
+            id,
+            last,
+            count: gaps as usize + 1,
+            paired: true,
+            data: rest,
+        })
     } else {
-        let [last, gaps, positions @ ..] = rest else {
+        let [last, gaps, data @ ..] = rest else {
             return None;
         };
-        Some((key, *last, (*gaps as usize).checked_add(1)?, positions))
+        Some(Header {
+            id: key,
+            last: *last,
+            count: (*gaps as usize).checked_add(1)?,
+            paired: false,
+            data,
+        })
     }
 }
 
@@ -177,48 +213,6 @@ impl FieldRows {
             }
             Self::Packed(data) => Rows::Packed(data),
         }
-    }
-}
-
-impl<'de> Deserialize<'de> for TermDocument {
-    fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
-        let Record {
-            length,
-            term_freq,
-            fields,
-        } = Record::<FieldRows>::deserialize(reader)?;
-        if let FieldRows::Inline(word) = fields
-            && hit_width((word >> 60) as u32).is_none()
-        {
-            return Err(D::Error::custom("invalid inline field count"));
-        }
-        let mut rows = fields.iter();
-        if !rows.is_empty() {
-            let mut previous = None;
-            let mut remaining = term_freq;
-            let mut budget = length;
-            while !rows.is_empty() {
-                let row = rows
-                    .next()
-                    .ok_or_else(|| D::Error::custom("invalid packed field"))?;
-                let first = row.positions.first();
-                let gaps = row.positions.gaps();
-                if previous.is_some_and(|field| field >= row.field)
-                    || row.length > budget
-                    || gaps.len() >= remaining
-                    || !valid_positions(first, gaps, (row.length - 1) as u32)
-                {
-                    return Err(D::Error::custom("inconsistent field posting"));
-                }
-                budget -= row.length;
-                remaining -= gaps.len() + 1;
-                previous = Some(row.field);
-            }
-            if remaining != 0 {
-                return Err(D::Error::custom("inconsistent posting frequency"));
-            }
-        }
-        Ok(Self::new(length, term_freq, fields))
     }
 }
 
@@ -298,7 +292,7 @@ impl TermDocument {
 
     pub fn field_term_freq(&self, field: DocumentField) -> usize {
         self.field_positions(field)
-            .map_or(0, |list| list.gaps().len() + 1)
+            .map_or(0, |list| list.gap_count() + 1)
     }
 
     /// Length in a matched field. Consult document metadata for unmatched fields.
@@ -350,7 +344,7 @@ fn add_gap(words: &mut Vec<u32>, header: usize, gap: u32) {
     } else if key < 16 {
         words[header + 2] += 1;
     } else {
-        widen(words, header, key % 16, 0, 255);
+        widen(words, header, key % 16, 0, 4095);
     }
     words.push(gap);
 }
@@ -427,24 +421,31 @@ impl TermBuilder {
             Runs::Wide { words, .. } => words,
         };
         let mut at = 0;
+        let mut dst = 0;
         while at < words.len() {
             let key = words[at];
             let id = key % 16;
             let limit = last(id);
-            if key < 16 {
-                words[at + 1] = limit;
-                at += 4 + words[at + 2] as usize;
-            } else {
+            if key >= 16 {
                 let count = key / 16;
                 if let Some(header) = short_header(id, limit, count - 1) {
-                    words[at] = header;
-                } else {
-                    widen(&mut words, at, id, limit, count - 1);
-                    at += 2;
+                    let end = at + 1 + count as usize;
+                    words[dst] = header;
+                    dst += 1 + pack_run(&mut words[dst + 1..end], at - dst);
+                    at = end;
+                    continue;
                 }
-                at += 1 + count as usize;
+                widen(&mut words, at, id, limit, count - 1);
             }
+            words[at + 1] = limit;
+            let width = 4 + words[at + 2] as usize;
+            if dst != at {
+                words.copy_within(at..at + width, dst);
+            }
+            dst += width;
+            at += width;
         }
+        words.truncate(dst);
         TermDocument::new(
             length,
             term_freq,
@@ -524,11 +525,11 @@ mod tests {
         let mut builder = TermBuilder::default();
         let mut lengths = [0; DocumentField::ALL.len()];
         let runs = [
-            (3, 1 << 20),
-            (255, 255),
-            (256, 256),
-            (2, (1 << 20) + 1),
-            (300, (1 << 20) + 1),
+            (3, 1 << 16),
+            (4095, 4095),
+            (4096, 4096),
+            (2, (1 << 16) + 1),
+            (4100, (1 << 16) + 1),
             (1, 1),
         ];
         for (i, (count, length)) in runs.into_iter().enumerate() {
@@ -541,8 +542,8 @@ mod tests {
         let FieldRows::Packed(words) = row.record().fields else {
             panic!("wide row")
         };
-        // Three compact keys, three escaped headers, all original positions.
-        assert_eq!(words.len(), row.term_freq() + 3 + 3 * 3);
+        // Three compact runs with odd counts and three full-width runs.
+        assert_eq!(words.len(), 3 + 2 + 2048 + 1 + 3 * 3 + 4096 + 2 + 4100);
         let bytes = serde_json::to_vec(&row).unwrap();
         let decoded: TermDocument = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(row, decoded);
@@ -661,13 +662,13 @@ mod tests {
         reject(10, 1, json!({"Inline": (1u64<<60) | (1u64<<32)}));
         reject(10, 2, json!({"Inline": 1u64<<60}));
         reject(10, 1, packed(&[0, 0, 0]));
-        reject(10, 1, packed(&[4096, 0, 0, 0]));
+        reject(10, 1, packed(&[65536, 0, 0, 0]));
         reject(10, 1, packed(&[16]));
         reject(10, 1, packed(&[16, 1]));
         reject(10, 2, packed(&[32, 0]));
         reject(10, 2, packed(&[16, 0, 16, 0]));
-        reject(10, 2, packed(&[32 + 4096, 0, 0]));
-        reject(10, 2, packed(&[32 + 4096, 0, 2]));
+        reject(10, 2, packed(&[32 + 65536, 0, 0]));
+        reject(10, 2, packed(&[32 + 65536, 0, 2]));
         reject(10, 1, packed(&[0, 1, u32::MAX, 0]));
         reject(10, 2, packed(&[2, 1, 1, 1, 0]));
         reject(10, 2, packed(&[2, 1, 1, 0, 2]));

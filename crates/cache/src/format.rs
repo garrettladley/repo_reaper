@@ -21,7 +21,7 @@ pub(super) use writer::write;
 use super::{CacheError, Delta, Fingerprints, Key};
 
 const NAME: &str = "ranked.rr";
-const MAGIC: &[u8; 8] = b"RRIDX006";
+const MAGIC: &[u8; 8] = b"RRIDX007";
 const FOOTER: u64 = 8 + 32;
 type Result<T> = std::result::Result<T, CacheError>;
 

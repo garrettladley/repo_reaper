@@ -236,5 +236,9 @@ An uncached batch accepts future queries and therefore keeps all terms.
 Rust callers can read a posting's counts with `TermDocument::length()` and
 `TermDocument::term_freq()`. These accessors replace the public fields.
 Both return `usize`. The in-memory representation stores common counts in
-32 bits and keeps wider counts out of line. The ranked snapshot format is
-unchanged.
+32 bits and keeps wider counts out of line.
+
+Position lists can store two 16-bit values per word. `PositionSlice::gap_count()`
+and `iter_gaps()` read both representations without allocating. `gaps()` now
+returns `Cow<'_, [u32]>` and expands paired values on demand. Recreate library
+snapshots for schema 12. The CLI automatically rebuilds older ranked caches.

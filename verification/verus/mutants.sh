@@ -27,7 +27,7 @@ mutant() {
 
     if ! FUNCTION=$function BEFORE=$3 AFTER=$4 perl -0777 -i -pe '
         my ($function, $before, $after) = @ENV{qw(FUNCTION BEFORE AFTER)};
-        /^([ \t]*)(?:pub )?fn \Q$function\E(?:<[^>]+>)?\(.*?^\1\}\n/ms or die "no function $function\n";
+        /^([ \t]*)(?:pub(?:\(crate\))? )?fn \Q$function\E(?:<[^>]+>)?\(.*?^\1\}\n/ms or die "no function $function\n";
         my ($start, $body) = ($-[0], $&);
         my $count = () = $body =~ /\Q$before\E/g;
         $count == 1 or die "text to replace occurs $count times in $function\n";
@@ -147,12 +147,15 @@ mutant triple-closed-by-two closing_quote 's[i + 2] == quote' 's[i + 1] == quote
 mutant miscount-slots hit_width '3 => Some(HitWidth(8))' '3 => Some(HitWidth(13))' hits
 mutant overwrite-field prepend_hit '(u64::from(last) << 4)' '(u64::from(last) << 3)' hits
 mutant decode-shift pop_hit 'word >> (4 + w)' 'word >> (3 + w)' hits
-mutant extend-saturated-counter extend_header 'key / 16 >= 255' 'key / 16 > 255' packed
+mutant extend-saturated-counter extend_header 'key / 16 >= 4095' 'key / 16 > 4095' packed
 mutant omit-first-position short_header '16 * (gaps + 1)' '16 * gaps' packed
-mutant swapped-header header_parts 'key % 16, key / 4096' 'key / 4096, key % 16' packed
+mutant swapped-header header_parts 'key % 16, key / 65536' 'key / 65536, key % 16' packed
 mutant strip-one-field-word field_words 'Some(4 + gaps as usize)' 'Some(3 + gaps as usize)' packed
-mutant allow-zero-field-gap valid_positions 'gap == 0 || gap > last - current' 'gap > last - current' packed
-mutant decoder-drops-final-gap positions 'while i < self.gaps.len()' 'while i + 1 < self.gaps.len()' window
+mutant allow-zero-field-gap valid_slice 'gap == 0 || gap > last - current' 'gap > last - current' packed
+mutant decoder-drops-final-gap positions 'while i < self.gap_count()' 'while i + 1 < self.gap_count()' window
+mutant packed-upper-shift pack_run 'words[at] * 65536' 'words[at] * 65535' packed
+mutant packed-first-omitted from_pairs 'first: words[0] % 65536' 'first: words[0] / 65536' window
+mutant packed-pair-index gap 'self.words[i / 2 + 1]' 'self.words[i / 2]' window
 mutant clear-neighbor-bit mark_key "record_bit(prior, key" "record_bit(0, key" signature
 mutant ignore-last-triple record_windows "i < bytes.len() - 2" "i < bytes.len() - 3" signature
 mutant wrong-wide-history record_windows 'oldest = middle;' 'oldest = latest;' signature
@@ -164,6 +167,8 @@ mutant skip-middle-digit short_posting 'if (a | b | c)' 'if (a | c)' vbyte
 mutant discard-low-bit vbyte_head 'value % 128' 'value % 127' vbyte
 mutant skip-start-offset posting_range 'count > size as u64 - offset' 'count > size as u64' vbyte
 mutant accept-whole-numbers dotted_version '    digit && dot' '    digit || dot' marker
+mutant swap-adjacent-byte transpose_pair '0x0000_ff00' '0x0000_7f00' transpose
+mutant displaced-count count_first 'w.rotate_left(4)' 'w.rotate_left(3)' transpose
 
 if [[ $failures -gt 0 ]]; then
     echo "$failures mutant checks failed"

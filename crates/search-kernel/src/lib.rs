@@ -30,12 +30,14 @@ mod packed;
 mod quote;
 pub use packed::{
     REGION_GAP, extend_header, field_words, header_parts, inline_field, narrow_counts, next_region,
-    short_header, valid_positions,
+    pack_run, short_header, valid_positions, valid_slice,
 };
 pub use quote::closing_quote;
 mod segment;
 mod signature;
+mod transpose;
 pub use signature::{may_have_key, record_windows, six_key, triple_key};
+pub use transpose::{count_first, count_last, transpose_pair};
 mod vocabulary;
 pub use vocabulary::TermMask;
 mod vbyte;

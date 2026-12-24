@@ -1125,7 +1125,8 @@ impl Scorer for BM25 {
             alpha
                 .field_positions(DocumentField::Content)
                 .unwrap()
-                .gaps(),
+                .gaps()
+                .as_ref(),
             &[6]
         );
     }
