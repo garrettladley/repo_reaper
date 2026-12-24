@@ -11,6 +11,8 @@ use repo_reaper_types::{DocumentFeature, DocumentField, FileType};
 
 use crate::{IndexMode, posting::TermDocument};
 
+#[cfg(test)]
+mod comment_tests;
 mod terms;
 mod vocabulary;
 pub(crate) use terms::TermBuffer;
@@ -216,10 +218,11 @@ fn extract_comments(content: &str) -> Vec<String> {
                 break;
             }
 
-            let line_comment = rest.find("//");
-            let hash_comment = rest.find('#');
             let block_start = rest.find("/*");
-            let comment_start = [line_comment, hash_comment, block_start]
+            // Never rescan later blocks on the same line. Include the opening
+            // slash so the earlier line comment in "//*" still wins.
+            let before = block_start.map_or(rest, |i| &rest[..=i]);
+            let comment_start = [before.find("//"), before.find('#'), block_start]
                 .into_iter()
                 .flatten()
                 .min();
