@@ -98,11 +98,25 @@ line terminator stops processing with exit 2 and reports the line number.
 
 The default `code` ranker combines filename, path, identifier, symbol, comment
 and content matches. An explicit path or a request for tests or documentation
-changes how it weights those files. In a multi-line issue the first nonempty
-line and inline code have more influence on file selection. A symbol mentioned
-just once in the heading gets a smaller boost than a repeated name. For
-backticked terms unique to the body, the ranker scales the usual inline
-code weight by inverse document frequency divided by three, bounded between
+changes how it weights those files.
+
+In a multi-line issue the heading and inline code carry more weight.
+The first nonempty line usually supplies the heading. The ranker looks
+past introductory lines ending in a colon, simple opening tags and
+one-word Markdown headings when another line follows. Those words
+remain searchable. For example, in `Details:\nCache refresh fails`,
+`Cache refresh fails` supplies the heading.
+
+Long reports pasted on one line can still contain a Markdown heading,
+code fence or HTML comment. With at least 24 words and a marker after
+two or more words, the ranker uses the text before the marker as the
+heading. If the marker follows more than 24 words, only the first 12
+form the heading. Fully quoted searches keep their literal meaning.
+
+A symbol mentioned just once in the heading gets a smaller boost than
+a repeated name. For backticked terms unique to the body, the ranker
+scales the usual inline code weight by inverse document frequency
+divided by three, bounded between
 half and double. These adjustments leave excerpt scoring unchanged. Each issue term
 also gets a small bonus if it occurs in the first 32 content tokens of a
 file. Partial input from `--stdin` omits that bonus because the beginning
@@ -129,8 +143,8 @@ The credit counts once per file, equivalent to one saturated content field
 and one filename match per original query term. The score breakdown puts
 it in the name's content contribution or the phrase's positional bonus.
 
-Excerpt selection gives more relative weight
-to reproduction details in the body. Each stage keeps at most 128 matching terms by weighted
+Excerpt selection gives more relative weight to reproduction details in
+the body. Each stage keeps at most 128 matching terms by weighted
 inverse document frequency and uses a stable path tie-breaker. Quoted phrases
 in single-line searches get a bounded proximity bonus. For other searches
 the two strongest eligible heading words can boost the score by up to 25%
@@ -139,6 +153,12 @@ rare word (in at most one file or one eighth of files, whichever is larger).
 It never joins terms from separate input fragments. With `--stdin` only
 explicit phrases get a bonus because the supplied lines already center
 on matches.
+
+For a small result limit, the ranker keeps the best files in a heap.
+Once the heap is full, a candidate can be dropped before reading its
+metadata if its maximum possible score falls below the lowest retained
+score. A tie still needs a path comparison. Single-term lookups that
+score each file only once skip the per-document score table.
 
 The default ranker uses lexical hints for declarations, imports, comments
 and strings across file types. Hints can miss unusual syntax or misclassify
@@ -165,8 +185,10 @@ Build the CLI with `cargo build --release --bin rr --features tracing`. The
 default build has no tracing dependency. With this feature, `--trace` or
 `RR_TRACE=info` writes phase durations and counts to stderr. Use
 `RR_TRACE=debug` for document reads and parsing, and `RR_TRACE=trace` for
-tokenization. The latter two can produce many events. These spans omit the
-query, file paths and source text. Report uninstrumented timings separately.
+tokenization. The latter two can produce many events. The `ranked files`
+event reports the number of candidates offered to selection, how many
+were pruned by a score bound and how many were returned. The spans omit
+the query, file paths and source text. Report uninstrumented timings separately.
 
 ```sh
 RAYON_NUM_THREADS=3 target/release/rr --trace -d crates 'where are terms ranked'
@@ -177,20 +199,26 @@ subscriber. The verified inner loops have no instrumentation.
 
 ## Correctness
 
-An index lookup must never drop a file the regex matches. That is checked at
-five levels:
+An index lookup must preserve every file the regex matches. Ranked search
+must return the same ordered prefix as sorting all candidates with their
+full scores. The checks below exercise these and related invariants.
 
 | Level | Where | Run |
 | --- | --- | --- |
 | Unit | next to the code | `just test` |
 | Property (quickcheck) | `crates/regex-plan/tests/property.rs`, `crates/regex-search/tests` | `just test` |
-| Hypothesis (hegel) | `crates/regex-plan/tests/hypothesis.rs` | `just test` |
-| Fuzz (libFuzzer) | `fuzz` | `just fuzz plan_soundness 60` |
-| Proof (Verus, Aeneas) | `verification` | `just verify` |
+| Hypothesis (Hegel) | `crates/regex-plan/tests/hypothesis.rs`, `crates/ranking/tests/selection.rs` | `just test` |
+| Fuzz (libFuzzer) | `fuzz` | `just fuzz plan_soundness 60` or `just fuzz ranked_files 60` |
+| Proof (Verus, Lean) | `verification` | `just verify` and `just verify-mutants` |
 
-The proofs cover `plan-kernel` (a plan admits every document containing a
-match) and `postings-kernel` (merges are exact). Translating a parsed regex into
-a kernel `Shape` and reading postings are tested, not proved.
+Verus verifies the Rust kernels for planning and search against their
+specifications. Aeneas translates the posting merges into Lean. Verification
+regenerates that translation and checks the proofs against it. Additional
+Lean models cover properties such as phrase alignment, heap selection
+and score bounds over rational numbers. Differential tests exercise the
+connections to the Rust implementation, including regex translation,
+metadata lookup, floating-point scores and path ties. The proofs cover
+specific kernels and models. Retrieval quality is measured empirically.
 
 ## Local indexes
 
