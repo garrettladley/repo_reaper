@@ -21,7 +21,7 @@ fail() {
 # Replaces BEFORE, which must occur exactly once in FUNCTION, with AFTER, and
 # expects a failed proof.
 mutant() {
-    local name=$1 function=$2 source=$work/$1/lib.rs output status=0
+    local name=$1 function=$2 source=$work/$1/${5:-lib}.rs output status=0
     mkdir "$work/$name"
     cp "$kernel"/*.rs "$work/$name/"
 
@@ -40,7 +40,7 @@ mutant() {
         return
     fi
 
-    output=$("$here/run.sh" "$source" 2>&1) || status=$?
+    output=$("$here/run.sh" "$work/$name/lib.rs" 2>&1) || status=$?
     if [[ $status -eq 0 ]]; then
         fail "$name" "mutant verifies"
     elif ! grep -Eq '^verification results:: [0-9]+ verified, [1-9][0-9]* errors' <<<"$output" ||
@@ -100,7 +100,9 @@ mutant trigram-window-overruns string_plan \
     'while i < string.len() - 1 {'
 
 kernel=$here/../../crates/search-kernel/src
-mutant equal-key-skipped lower_bound 'rows[mid].0 < key' 'rows[mid].0 <= key'
+mutant equal-key-skipped lower_bound 'rows[mid].0 < key' 'rows[mid].0 <= key' ordered
+mutant update-wrong-key upsert 'rows[at] = (key, value)' 'rows[at] = (0, value)' ordered
+mutant remove-first-key remove 'rows.remove(at)' 'rows.remove(0)' ordered
 mutant zero-gap-rejected push 'position < self.last' 'position <= self.last'
 mutant wrong-position-gap push 'position - self.last' 'position - self.first'
 mutant decoder-drops-final-gap positions 'while i < self.gaps.len()' 'while i + 1 < self.gaps.len()'

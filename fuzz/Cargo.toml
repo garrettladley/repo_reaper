@@ -16,9 +16,17 @@ libfuzzer-sys = "^0.4"
 regex = "^1.12"
 regex-syntax = "^0.8"
 repo-reaper-regex-plan = { path = "../crates/regex-plan", version = "0.1.0" }
+repo-reaper-search-kernel = { path = "../crates/search-kernel" }
 
 [profile.release]
 debug = 1
+
+[[bin]]
+name = "posting_edits"
+path = "fuzz_targets/posting_edits.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "plan_soundness"

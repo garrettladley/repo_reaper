@@ -69,9 +69,9 @@ impl InvertedFileLayout {
 
         for (term, documents) in terms {
             let decoded = documents
-                .iter()
+                .into_iter()
                 .map(|(doc_id, term_document)| DecodedPosting {
-                    doc_id: *doc_id,
+                    doc_id,
                     term_freq: term_document.term_freq as u32,
                     positions: Vec::new(),
                 })
@@ -204,9 +204,9 @@ pub fn materialize_compressed_postings(
         .postings_iter()
         .map(|(term, documents)| {
             let decoded = documents
-                .iter()
+                .into_iter()
                 .map(|(doc_id, term_document)| DecodedPosting {
-                    doc_id: *doc_id,
+                    doc_id,
                     term_freq: term_document.term_freq as u32,
                     positions: Vec::new(),
                 })

@@ -1,8 +1,4 @@
-use std::{
-    collections::{BTreeMap, HashMap},
-    path::Path,
-    sync::OnceLock,
-};
+use std::{collections::HashMap, path::Path, sync::OnceLock};
 
 use repo_reaper_documents::{
     DocumentCatalog, DocumentMetadata, DocumentMetadataUpdate, DocumentRegistry, FieldSpan,
@@ -14,6 +10,7 @@ use repo_reaper_types::{DocId, DocumentFeature, DocumentFeatures, DocumentField,
 
 pub use crate::posting::TermDocument;
 use crate::{
+    OwnedPostingList,
     corpus::{FileSystemIndexCorpus, IndexCorpus, IndexCorpusDocument, SkippedDocument},
     idf,
     posting::TermBuilder,
@@ -55,7 +52,7 @@ impl IndexBuildReport {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct InvertedIndex<R = DocumentRegistry> {
-    postings: HashMap<Term, BTreeMap<DocId, TermDocument>>,
+    postings: HashMap<Term, OwnedPostingList>,
     documents: R,
     // Only cosine scoring needs a full pass over the postings.
     #[serde(skip)]
@@ -73,7 +70,7 @@ type TestDocumentSpec<'a> = (&'a str, &'a [(&'a str, u32)], u64);
 
 impl InvertedIndex<DocumentRegistry> {
     pub fn from_parts(
-        postings: HashMap<Term, BTreeMap<DocId, TermDocument>>,
+        postings: HashMap<Term, OwnedPostingList>,
         documents: DocumentRegistry,
     ) -> Self {
         Self {
@@ -100,7 +97,7 @@ impl InvertedIndex<DocumentRegistry> {
     #[cfg(any(test, feature = "test-support"))]
     pub fn from_documents_with_sizes(docs: &[TestDocumentSpec<'_>]) -> Self {
         let mut documents = DocumentRegistry::new();
-        let mut postings: HashMap<Term, BTreeMap<DocId, TermDocument>> = HashMap::new();
+        let mut postings: HashMap<Term, OwnedPostingList> = HashMap::new();
 
         for &(path, terms, file_size_bytes) in docs {
             let total_len: usize = terms.iter().map(|(_, c)| *c as usize).sum();
@@ -214,7 +211,7 @@ where
         entry_path: &Path,
         content: &str,
         transform_fn: &F,
-    ) -> HashMap<Term, BTreeMap<DocId, TermDocument>>
+    ) -> HashMap<Term, OwnedPostingList>
     where
         F: Fn(&str) -> HashMap<Term, u32> + Sync,
     {
@@ -313,7 +310,7 @@ where
 
     fn insert_processed_document(
         registry: &mut impl DocumentCatalog,
-        postings: &mut HashMap<Term, BTreeMap<DocId, TermDocument>>,
+        postings: &mut HashMap<Term, OwnedPostingList>,
         document: ProcessedDocument,
     ) {
         let doc_id = registry.insert_or_update_with_features(document.metadata);
@@ -322,11 +319,11 @@ where
         }
     }
 
-    pub fn get_postings(&self, term: &Term) -> Option<&BTreeMap<DocId, TermDocument>> {
+    pub fn get_postings(&self, term: &Term) -> Option<&OwnedPostingList> {
         self.postings.get(term)
     }
 
-    pub fn postings_iter(&self) -> impl Iterator<Item = (&Term, &BTreeMap<DocId, TermDocument>)> {
+    pub fn postings_iter(&self) -> impl Iterator<Item = (&Term, &OwnedPostingList)> {
         self.postings.iter()
     }
 
@@ -475,13 +472,13 @@ where
 
     fn remove_postings_for_doc(&mut self, doc_id: DocId) {
         self.postings.retain(|_, documents| {
-            documents.remove(&doc_id);
+            documents.remove(doc_id);
             !documents.is_empty()
         });
     }
 
     fn compute_document_norms(
-        postings: &HashMap<Term, BTreeMap<DocId, TermDocument>>,
+        postings: &HashMap<Term, OwnedPostingList>,
         num_docs: usize,
     ) -> HashMap<DocId, f64> {
         let mut squared_weights = HashMap::new();
@@ -489,7 +486,7 @@ where
         for doc_map in postings.values() {
             let term_idf = idf(num_docs, doc_map.len());
 
-            for (&doc_id, term_doc) in doc_map {
+            for (doc_id, term_doc) in doc_map {
                 let tf = term_doc.term_freq as f64;
                 let weight = tf * term_idf;
                 *squared_weights.entry(doc_id).or_insert(0.0) += weight * weight;
@@ -760,7 +757,7 @@ fn extract_string_literals(content: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::{BTreeMap, HashMap, HashSet},
+        collections::{HashMap, HashSet},
         path::{Path, PathBuf},
     };
 
@@ -783,7 +780,7 @@ mod tests {
     }
 
     fn get_term_doc<'a>(
-        result: &'a HashMap<Term, BTreeMap<DocId, super::TermDocument>>,
+        result: &'a HashMap<Term, crate::OwnedPostingList>,
         term: &str,
         doc_id: DocId,
     ) -> &'a super::TermDocument {
@@ -800,7 +797,7 @@ mod tests {
             |_: &str| -> HashMap<Term, u32> { term_freqs(&[("rust", 3), ("system", 1)]) };
 
         let result = TestIndex::process_document(Path::new("test.rs"), "", &transform_fn);
-        let doc_id = *result
+        let doc_id = result
             .get(&Term("rust".to_string()))
             .unwrap()
             .keys()
@@ -817,7 +814,7 @@ mod tests {
             |_: &str| -> HashMap<Term, u32> { term_freqs(&[("rust", 3), ("system", 1)]) };
 
         let result = TestIndex::process_document(Path::new("test.rs"), "", &transform_fn);
-        let doc_id = *result
+        let doc_id = result
             .get(&Term("rust".to_string()))
             .unwrap()
             .keys()
@@ -833,7 +830,7 @@ mod tests {
             |_: &str| -> HashMap<Term, u32> { term_freqs(&[("foo", 3), ("bar", 1), ("baz", 1)]) };
 
         let result = TestIndex::process_document(Path::new("test.rs"), "", &transform_fn);
-        let doc_id = *result
+        let doc_id = result
             .get(&Term("foo".to_string()))
             .unwrap()
             .keys()
@@ -1020,7 +1017,7 @@ mod tests {
         let docs = index.get_postings(&Term("token".to_string())).unwrap();
         let paths: Vec<&PathBuf> = docs
             .keys()
-            .filter_map(|&doc_id| index.document(doc_id).map(|metadata| &metadata.path))
+            .filter_map(|doc_id| index.document(doc_id).map(|metadata| &metadata.path))
             .collect();
 
         assert_eq!(paths.len(), 1);
@@ -1256,7 +1253,7 @@ impl Scorer for BM25 {
 
         let docs = index.get_postings(&Term("token".to_string())).unwrap();
         let doc_id = docs.keys().next().unwrap();
-        let path = &index.document(*doc_id).unwrap().path;
+        let path = &index.document(doc_id).unwrap().path;
 
         assert!(path.is_absolute());
     }

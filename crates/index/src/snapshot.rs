@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, hash_map::DefaultHasher},
+    collections::{HashMap, hash_map::DefaultHasher},
     fs,
     hash::{Hash, Hasher},
     io,
@@ -146,7 +146,7 @@ impl IndexSnapshot {
             .map(|(term, documents)| TermSnapshot {
                 term: term.0.clone(),
                 documents: documents
-                    .iter()
+                    .into_iter()
                     .map(|(doc_id, term_document)| TermDocumentSnapshot {
                         doc_id: doc_id.as_u32(),
                         term_document: term_document.clone(),
@@ -203,7 +203,7 @@ impl IndexSnapshot {
                     .documents
                     .into_iter()
                     .map(|document| (DocId::from_u32(document.doc_id), document.term_document))
-                    .collect::<BTreeMap<_, _>>();
+                    .collect::<crate::OwnedPostingList>();
                 (Term(term.term), documents)
             })
             .collect::<HashMap<_, _>>();

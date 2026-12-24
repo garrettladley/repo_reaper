@@ -134,11 +134,15 @@ verify-mutants:
     verification/verus/mutants.sh
     verification/aeneas/mutants.sh
 
-# fuzz the regex planner (needs nightly and cargo-fuzz): just fuzz plan_soundness 60
+# Fuzz a kernel with nightly and cargo-fuzz
 [group("verify")]
 fuzz target="plan_soundness" seconds="60":
+    #!/usr/bin/env bash
+    set -euo pipefail
     mkdir -p fuzz/corpus/{{target}} fuzz/seeds/{{target}}
-    cargo +nightly fuzz run {{target}} fuzz/corpus/{{target}} fuzz/seeds/{{target}} -- -max_total_time={{seconds}} -dict=fuzz/regex.dict
+    args=(-max_total_time={{seconds}})
+    if [[ "{{target}}" == plan_* ]]; then args+=(-dict=fuzz/regex.dict); fi
+    cargo +nightly fuzz run {{target}} fuzz/corpus/{{target}} fuzz/seeds/{{target}} -- "${args[@]}"
 
 # Benchmark fielded and flat indexing, ranked lookup, and regex at selected scales
 [group("dev")]

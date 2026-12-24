@@ -1,0 +1,130 @@
+//! Ordered posting updates. Document IDs increase during bulk indexing.
+
+#[cfg(verus_only)]
+use vstd::prelude::*;
+
+#[cfg(verus_only)]
+verus! {
+    pub open spec fn sorted<T>(rows: &[(u32, T)]) -> bool {
+        forall|i: int, j: int| 0 <= i < j < rows.len() ==>
+            #[trigger] rows[i].0 <= #[trigger] rows[j].0
+    }
+
+    pub open spec fn strict<T>(rows: Seq<(u32, T)>) -> bool {
+        forall|i: int, j: int| 0 <= i < j < rows.len() ==>
+            #[trigger] rows[i].0 < #[trigger] rows[j].0
+    }
+}
+
+/// The insertion point before any equal keys, or the length if all keys are smaller.
+#[cfg_attr(verus_only, verus_spec(result =>
+    requires sorted(rows),
+    ensures
+        result <= rows.len(),
+        forall|i: int| 0 <= i < result ==> #[trigger] rows[i].0 < key,
+        forall|i: int| result <= i < rows.len() ==> #[trigger] rows[i].0 >= key,
+))]
+#[inline]
+pub fn lower_bound<T>(rows: &[(u32, T)], key: u32) -> usize {
+    let mut left = 0;
+    let mut right = rows.len();
+    #[cfg_attr(verus_only, verus_spec(
+        invariant
+            left <= right <= rows.len(),
+            sorted(rows),
+            forall|i: int| 0 <= i < left ==> #[trigger] rows[i].0 < key,
+            forall|i: int| right <= i < rows.len() ==> #[trigger] rows[i].0 >= key,
+        decreases right - left,
+    ))]
+    while left < right {
+        let mid = left + (right - left) / 2;
+        if rows[mid].0 < key {
+            left = mid + 1;
+        } else {
+            right = mid;
+        }
+    }
+    left
+}
+
+/// Replace an existing key or insert a new one. Return its index.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(at =>
+    requires
+        strict(old(rows)@),
+        old(rows).len() < usize::MAX,
+    ensures
+        strict(final(rows)@),
+        at < final(rows).len(),
+        final(rows)@[at as int] == (key, value),
+        final(rows)@ == old(rows)@.insert(at as int, (key, value)) ||
+            (at < old(rows).len() && old(rows)@[at as int].0 == key &&
+                final(rows)@ == old(rows)@.update(at as int, (key, value))),
+))]
+pub fn upsert<T>(rows: &mut Vec<(u32, T)>, key: u32, value: T) -> usize {
+    let len = rows.len();
+    if len == 0 || rows[len - 1].0 < key {
+        rows.push((key, value));
+        proof! {
+            assert(rows@ =~= old(rows)@.insert(len as int, (key, value)));
+            assert forall|i: int, j: int| 0 <= i < j < rows.len() implies
+                #[trigger] rows@[i].0 < #[trigger] rows@[j].0 by {
+                if j == len && i < len - 1 {
+                    assert(old(rows)@[i].0 < old(rows)@[len - 1].0);
+                }
+            }
+        }
+        return len;
+    }
+    let at = lower_bound(rows, key);
+    if at < len && rows[at].0 == key {
+        rows[at] = (key, value);
+    } else {
+        rows.insert(at, (key, value));
+        proof! {
+            assert forall|i: int, j: int| 0 <= i < j < rows.len() implies
+                #[trigger] rows@[i].0 < #[trigger] rows@[j].0 by {
+                if i == at && j > at + 1 {
+                    assert(old(rows)@[at as int].0 < old(rows)@[j - 1].0);
+                }
+            }
+        }
+    }
+    at
+}
+
+/// Remove exactly one key if present. A miss leaves the vector unchanged.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(removed =>
+    requires strict(old(rows)@),
+    ensures
+        strict(final(rows)@),
+        forall|i: int| 0 <= i < final(rows).len() ==> #[trigger] final(rows)@[i].0 != key,
+        removed ==> exists|i: int| 0 <= i < old(rows).len() &&
+            #[trigger] old(rows)@[i].0 == key && final(rows)@ == old(rows)@.remove(i),
+        !removed ==> final(rows)@ == old(rows)@,
+))]
+pub fn remove<T>(rows: &mut Vec<(u32, T)>, key: u32) -> bool {
+    let at = lower_bound(rows, key);
+    if at < rows.len() && rows[at].0 == key {
+        rows.remove(at);
+        proof! {
+            assert(old(rows)@[at as int].0 == key);
+            assert forall|i: int| 0 <= i < rows.len() implies #[trigger] rows@[i].0 != key by {
+                if i >= at {
+                    assert(old(rows)@[at as int].0 < old(rows)@[i + 1].0);
+                }
+            }
+        }
+        true
+    } else {
+        proof! {
+            assert forall|i: int| 0 <= i < rows.len() implies #[trigger] rows@[i].0 != key by {
+                if i > at {
+                    assert(rows@[at as int].0 < rows@[i].0);
+                }
+            }
+        }
+        false
+    }
+}

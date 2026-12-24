@@ -9,44 +9,8 @@ macro_rules! proof {
     ($($step:tt)*) => {};
 }
 
-#[cfg(verus_only)]
-verus! {
-    pub open spec fn sorted<T>(rows: &[(u32, T)]) -> bool {
-        forall|i: int, j: int| 0 <= i < j < rows.len() ==>
-            #[trigger] rows[i].0 <= #[trigger] rows[j].0
-    }
-}
-
-/// The insertion point before any equal keys, or the length if all keys are smaller.
-#[cfg_attr(verus_only, verus_spec(result =>
-    requires sorted(rows),
-    ensures
-        result <= rows.len(),
-        forall|i: int| 0 <= i < result ==> #[trigger] rows[i].0 < key,
-        forall|i: int| result <= i < rows.len() ==> #[trigger] rows[i].0 >= key,
-))]
-#[inline]
-pub fn lower_bound<T>(rows: &[(u32, T)], key: u32) -> usize {
-    let mut left = 0;
-    let mut right = rows.len();
-    #[cfg_attr(verus_only, verus_spec(
-        invariant
-            left <= right <= rows.len(),
-            sorted(rows),
-            forall|i: int| 0 <= i < left ==> #[trigger] rows[i].0 < key,
-            forall|i: int| right <= i < rows.len() ==> #[trigger] rows[i].0 >= key,
-        decreases right - left,
-    ))]
-    while left < right {
-        let mid = left + (right - left) / 2;
-        if rows[mid].0 < key {
-            left = mid + 1;
-        } else {
-            right = mid;
-        }
-    }
-    left
-}
+mod ordered;
+pub use ordered::{lower_bound, remove, upsert};
 
 /// A singleton needs no heap allocation. The most recent position makes append constant-time.
 #[cfg_attr(not(verus_only), derive(Debug, Clone, PartialEq, Eq, serde::Serialize))]
@@ -216,6 +180,26 @@ mod tests {
     use super::{PositionList, lower_bound};
 
     quickcheck! {
+        fn edits_match_an_ordered_map(edits: Vec<(u32, Option<u16>)>) -> bool {
+            let mut map = std::collections::BTreeMap::new();
+            let mut rows = Vec::new();
+            for (key, edit) in edits {
+                if let Some(value) = edit {
+                    let at = super::upsert(&mut rows, key, value);
+                    if rows.get(at) != Some(&(key, value)) {
+                        return false;
+                    }
+                    map.insert(key, value);
+                } else if super::remove(&mut rows, key) != map.remove(&key).is_some() {
+                    return false;
+                }
+                if !rows.iter().copied().eq(map.iter().map(|(&k, &v)| (k, v))) {
+                    return false;
+                }
+            }
+            true
+        }
+
         fn encoding_preserves_positions(values: Vec<u32>) -> bool {
             let mut values = values;
             values.sort_unstable();

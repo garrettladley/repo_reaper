@@ -28,70 +28,152 @@ impl<'a> Iterator for BTreePostingIter<'a> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A compact, sorted sequence. Bulk builds append, live edits use binary search.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OwnedPostingList {
-    postings: Vec<(DocId, TermDocument)>,
+    #[serde(deserialize_with = "read_ordered")]
+    postings: Vec<(u32, TermDocument)>,
+}
+
+fn read_ordered<'de, D: serde::Deserializer<'de>>(
+    reader: D,
+) -> Result<Vec<(u32, TermDocument)>, D::Error> {
+    use serde::{Deserialize, de::Error};
+    let rows = Vec::<(u32, TermDocument)>::deserialize(reader)?;
+    if rows.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
+        return Err(D::Error::custom("unordered or duplicate posting IDs"));
+    }
+    Ok(rows)
+}
+
+impl Default for OwnedPostingList {
+    fn default() -> Self {
+        // A large fraction of the vocabulary occurs in just one document.
+        Self {
+            postings: Vec::with_capacity(1),
+        }
+    }
+}
+
+impl FromIterator<(DocId, TermDocument)> for OwnedPostingList {
+    fn from_iter<I: IntoIterator<Item = (DocId, TermDocument)>>(values: I) -> Self {
+        let entries = values.into_iter();
+        let mut list = Self {
+            postings: Vec::with_capacity(entries.size_hint().0),
+        };
+        for (id, entry) in entries {
+            list.insert(id, entry);
+        }
+        list
+    }
 }
 
 impl OwnedPostingList {
     pub fn new(mut postings: Vec<(DocId, TermDocument)>) -> Self {
         postings.sort_by_key(|(doc_id, _)| *doc_id);
-        Self { postings }
+        postings.into_iter().collect()
+    }
+
+    pub(crate) fn insert(&mut self, id: DocId, entry: TermDocument) {
+        repo_reaper_search_kernel::upsert(&mut self.postings, id.as_u32(), entry);
+    }
+
+    pub(crate) fn remove(&mut self, id: DocId) {
+        repo_reaper_search_kernel::remove(&mut self.postings, id.as_u32());
+    }
+
+    pub fn len(&self) -> usize {
+        self.postings.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.postings.is_empty()
+    }
+
+    pub fn get(&self, id: &DocId) -> Option<&TermDocument> {
+        let key = id.as_u32();
+        let at = repo_reaper_search_kernel::lower_bound(&self.postings, key);
+        self.postings
+            .get(at)
+            .filter(|(candidate, _)| *candidate == key)
+            .map(|(_, term)| term)
+    }
+
+    pub fn contains_key(&self, id: &DocId) -> bool {
+        self.get(id).is_some()
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = DocId> + '_ {
+        self.postings.iter().map(|(id, _)| DocId::from_u32(*id))
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &TermDocument> {
+        self.postings.iter().map(|(_, posting)| posting)
     }
 }
 
-pub struct OwnedPostingIter<'a>(std::slice::Iter<'a, (DocId, TermDocument)>);
+pub struct OwnedPostingIter<'a>(std::slice::Iter<'a, (u32, TermDocument)>);
 
 impl<'a> Iterator for OwnedPostingIter<'a> {
     type Item = (DocId, &'a TermDocument);
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        self.0.next().map(|(doc_id, term_doc)| (*doc_id, term_doc))
+        self.0
+            .next()
+            .map(|(id, posting)| (DocId::from_u32(*id), posting))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
     }
 }
 
-impl PostingList for OwnedPostingList {
-    type Iter<'a>
-        = OwnedPostingIter<'a>
-    where
-        Self: 'a;
+impl<'a> IntoIterator for &'a OwnedPostingList {
+    type Item = (DocId, &'a TermDocument);
+    type IntoIter = OwnedPostingIter<'a>;
 
-    fn len(&self) -> usize {
-        self.postings.len()
-    }
-
-    fn get(&self, doc_id: DocId) -> Option<&TermDocument> {
-        self.postings
-            .binary_search_by_key(&doc_id, |(candidate, _)| *candidate)
-            .ok()
-            .map(|idx| &self.postings[idx].1)
-    }
-
-    fn iter(&self) -> Self::Iter<'_> {
+    fn into_iter(self) -> Self::IntoIter {
         OwnedPostingIter(self.postings.iter())
     }
 }
 
-impl PostingList for BTreeMap<DocId, TermDocument> {
+impl PostingList for OwnedPostingList {
+    type Iter<'a> = OwnedPostingIter<'a>;
+
+    fn len(&self) -> usize {
+        self.len()
+    }
+
+    fn get(&self, id: DocId) -> Option<&TermDocument> {
+        self.get(&id)
+    }
+
+    fn iter(&self) -> Self::Iter<'_> {
+        self.into_iter()
+    }
+}
+
+impl<P: PostingList> PostingList for &P {
     type Iter<'a>
-        = BTreePostingIter<'a>
+        = P::Iter<'a>
     where
         Self: 'a;
 
     fn len(&self) -> usize {
-        BTreeMap::len(self)
+        P::len(self)
     }
 
-    fn get(&self, doc_id: DocId) -> Option<&TermDocument> {
-        BTreeMap::get(self, &doc_id)
+    fn get(&self, id: DocId) -> Option<&TermDocument> {
+        P::get(self, id)
     }
 
     fn iter(&self) -> Self::Iter<'_> {
-        BTreePostingIter(BTreeMap::iter(self))
+        P::iter(self)
     }
 }
 
-impl PostingList for &BTreeMap<DocId, TermDocument> {
+impl PostingList for BTreeMap<DocId, TermDocument> {
     type Iter<'a>
         = BTreePostingIter<'a>
     where
@@ -130,7 +212,7 @@ pub trait RankedIndexReader {
 }
 
 impl RankedIndexReader for InvertedIndex {
-    type Postings<'a> = &'a BTreeMap<DocId, TermDocument>;
+    type Postings<'a> = &'a OwnedPostingList;
 
     fn postings(&self, term: &Term) -> Option<Self::Postings<'_>> {
         InvertedIndex::get_postings(self, term)
@@ -211,6 +293,24 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert_eq!(doc_ids, vec![DocId::from_u32(2), DocId::from_u32(9)]);
-        assert_eq!(postings.get(DocId::from_u32(2)).unwrap().term_freq, 2);
+        assert_eq!(postings.get(&DocId::from_u32(2)).unwrap().term_freq, 2);
+    }
+
+    #[test]
+    fn wire_format_preserves_lookup_invariant() {
+        let posting = TermDocument::unfielded(3, 1);
+        for ids in [[1u32, 1], [2, 1], [u32::MAX, 0]] {
+            let wire = serde_json::json!({"postings": ids.map(|id| (id, &posting))});
+            assert!(serde_json::from_value::<OwnedPostingList>(wire).is_err());
+        }
+        let ordered = OwnedPostingList::new(vec![
+            (DocId::from_u32(u32::MAX), posting.clone()),
+            (DocId::from_u32(0), posting),
+        ]);
+        let bytes = serde_json::to_vec(&ordered).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<OwnedPostingList>(&bytes).unwrap(),
+            ordered
+        );
     }
 }
