@@ -11,6 +11,7 @@ workspace = true
 repo-reaper-documents.workspace = true
 repo-reaper-index.workspace = true
 repo-reaper-query.workspace = true
+repo-reaper-search-kernel.workspace = true
 repo-reaper-types.workspace = true
 serde.workspace = true
 

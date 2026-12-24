@@ -41,3 +41,10 @@ path = "fuzz_targets/plan_structured.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "position_windows"
+path = "fuzz_targets/position_windows.rs"
+test = false
+doc = false
+bench = false

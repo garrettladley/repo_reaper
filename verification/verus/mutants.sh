@@ -105,6 +105,10 @@ mutant update-wrong-key upsert 'rows[at] = (key, value)' 'rows[at] = (0, value)'
 mutant remove-first-key remove 'rows.remove(at)' 'rows.remove(0)' ordered
 mutant skip-second-byte component_end 'let mut i = start + 1;' 'let mut i = start + 2;' segment
 mutant lowercase-acronym-split component_end 'a_upper && b_upper' 'a_lower && b_upper' segment
+mutant skip-a-position advance 'self.offset += 1;' 'self.offset += 2;' window
+mutant seek-misses-equal seek 'while self.current < target' 'while self.current <= target' window
+mutant seek-wrong-extreme extremes 'rows[i].current < rows[first].current' 'rows[i].current > rows[first].current' window
+mutant widen-cover minimum_span 'best = width;' 'best = u32::MAX;' window
 mutant zero-gap-rejected push 'position < self.last' 'position <= self.last'
 mutant wrong-position-gap push 'position - self.last' 'position - self.first'
 mutant decoder-drops-final-gap positions 'while i < self.gaps.len()' 'while i + 1 < self.gaps.len()'

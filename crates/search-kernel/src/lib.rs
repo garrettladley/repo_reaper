@@ -11,8 +11,10 @@ macro_rules! proof {
 
 mod ordered;
 mod segment;
+mod window;
 pub use ordered::{lower_bound, remove, upsert};
 pub use segment::component_end;
+pub use window::{Cursor, minimum_span};
 
 /// A singleton needs no heap allocation. The most recent position makes append constant-time.
 #[cfg_attr(not(verus_only), derive(Debug, Clone, PartialEq, Eq, serde::Serialize))]

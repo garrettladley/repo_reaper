@@ -1090,6 +1090,7 @@ dependencies = [
  "repo-reaper-documents",
  "repo-reaper-index",
  "repo-reaper-query",
+ "repo-reaper-search-kernel",
  "repo-reaper-tokenizer",
  "repo-reaper-types",
  "rust-stemmers",
@@ -1129,6 +1130,7 @@ dependencies = [
 name = "repo-reaper-search-kernel"
 version = "0.1.0"
 dependencies = [
+ "hegeltest",
  "quickcheck",
  "serde",
  "serde_json",

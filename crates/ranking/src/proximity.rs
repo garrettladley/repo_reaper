@@ -1,8 +1,7 @@
-use std::collections::{HashMap, HashSet};
-
 use repo_reaper_index::{PostingList, RankedIndexReader, TermDocument};
 use repo_reaper_query::{AnalyzedQuery, QueryPhrase};
-use repo_reaper_types::{DocId, DocumentField, Term};
+use repo_reaper_search_kernel::{Cursor, minimum_span};
+use repo_reaper_types::{DocId, DocumentField};
 
 const POSITIONAL_FIELDS: [DocumentField; 4] = [
     DocumentField::Content,
@@ -28,19 +27,148 @@ impl Default for ProximityConfig {
     }
 }
 
+/// Resolve the query once. This also keeps owned lists alive for disk-backed readers.
+pub(crate) struct Prepared<P> {
+    terms: Vec<P>,
+    phrases: Vec<Vec<P>>,
+}
+
+#[derive(Default)]
+pub(crate) struct Scratch<'a> {
+    documents: Vec<&'a TermDocument>,
+    cursors: Vec<Cursor<'a>>,
+}
+
+pub(crate) fn prepare<'a, I: RankedIndexReader>(
+    index: &'a I,
+    query: &AnalyzedQuery,
+    config: &ProximityConfig,
+) -> Prepared<I::Postings<'a>> {
+    let mut terms = if query.len() < 2 || config.window == 0 || config.proximity_boost == 0.0 {
+        Vec::new()
+    } else {
+        query
+            .terms()
+            .map(|(term, _)| index.postings(term))
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default()
+    };
+    // An absent term rules out the entire window. Check rarer lists first.
+    terms.sort_unstable_by_key(PostingList::len);
+    let phrases = query
+        .phrases()
+        .iter()
+        .filter(|p| p.terms.len() >= 2 && config.phrase_boost != 0.0)
+        .filter_map(|p| p.terms.iter().map(|term| index.postings(term)).collect())
+        .collect();
+    Prepared { terms, phrases }
+}
+
+impl<P: PostingList> Prepared<P> {
+    pub fn is_empty(&self) -> bool {
+        self.terms.is_empty() && self.phrases.is_empty()
+    }
+
+    pub fn bonus<'a>(
+        &'a self,
+        doc_id: DocId,
+        config: &ProximityConfig,
+        scratch: &mut Scratch<'a>,
+    ) -> f64 {
+        let phrases = self
+            .phrases
+            .iter()
+            .map(|lists| scratch.phrase_count(lists, doc_id) as f64 * config.phrase_boost)
+            .sum::<f64>();
+        if self.terms.is_empty() || !scratch.find(&self.terms, doc_id) {
+            return phrases;
+        }
+        let mut proximity = 0.0;
+        for field in POSITIONAL_FIELDS {
+            if scratch.field(field)
+                && let Some(span) = minimum_span(&mut scratch.cursors)
+                && span <= config.window
+            {
+                proximity += config.proximity_boost * (f64::from(config.window - span) + 1.0)
+                    / f64::from(config.window);
+            }
+        }
+        phrases + proximity
+    }
+}
+
+impl<'a> Scratch<'a> {
+    fn find(&mut self, lists: &'a [impl PostingList], doc_id: DocId) -> bool {
+        self.documents.clear();
+        for list in lists {
+            let Some(doc) = list.get(doc_id) else {
+                return false;
+            };
+            self.documents.push(doc);
+        }
+        true
+    }
+
+    fn field(&mut self, field: DocumentField) -> bool {
+        self.cursors.clear();
+        for &doc in &self.documents {
+            let Some(positions) = doc.field_positions(field) else {
+                return false;
+            };
+            self.cursors.push(Cursor::new(positions));
+        }
+        true
+    }
+
+    fn phrase_count(&mut self, lists: &'a [impl PostingList], doc_id: DocId) -> usize {
+        if lists.len() < 2 || !self.find(lists, doc_id) {
+            return 0;
+        }
+        let mut matches = 0;
+        for field in POSITIONAL_FIELDS {
+            if self.field(field) {
+                matches += count_aligned(&mut self.cursors);
+            }
+        }
+        matches
+    }
+}
+
+fn count_aligned(cursors: &mut [Cursor<'_>]) -> usize {
+    let Some((first, others)) = cursors.split_first_mut() else {
+        return 0;
+    };
+    let mut matches = 0;
+    loop {
+        let mut expected = first.position();
+        let mut aligned = true;
+        for cursor in others.iter_mut() {
+            let Some(next) = expected.checked_add(1) else {
+                return matches;
+            };
+            expected = next;
+            if !cursor.seek(expected) {
+                if cursor.position() < expected {
+                    return matches;
+                }
+                aligned = false;
+                break;
+            }
+        }
+        matches += usize::from(aligned);
+        if !first.advance() {
+            return matches;
+        }
+    }
+}
+
 pub fn positional_bonus(
     index: &impl RankedIndexReader,
     query: &AnalyzedQuery,
     doc_id: DocId,
     config: &ProximityConfig,
 ) -> f64 {
-    let phrase_bonus = query
-        .phrases()
-        .iter()
-        .map(|phrase| phrase_match_count(index, doc_id, phrase) as f64 * config.phrase_boost)
-        .sum::<f64>();
-
-    phrase_bonus + proximity_bonus(index, query, doc_id, config)
+    prepare(index, query, config).bonus(doc_id, config, &mut Scratch::default())
 }
 
 pub fn phrase_match_count(
@@ -48,134 +176,37 @@ pub fn phrase_match_count(
     doc_id: DocId,
     phrase: &QueryPhrase,
 ) -> usize {
-    if phrase.terms.len() < 2 {
-        return 0;
-    }
-
-    POSITIONAL_FIELDS
-        .into_iter()
-        .map(|field| phrase_match_count_in_field(index, doc_id, phrase, field))
-        .sum()
-}
-
-fn phrase_match_count_in_field(
-    index: &impl RankedIndexReader,
-    doc_id: DocId,
-    phrase: &QueryPhrase,
-    field: DocumentField,
-) -> usize {
-    let Some(first_doc) = term_doc(index, &phrase.terms[0], doc_id) else {
-        return 0;
-    };
-    let Some(first_positions) = first_doc.field_positions(field) else {
-        return 0;
-    };
-
-    let rest_positions = phrase.terms[1..]
+    let Some(lists) = phrase
+        .terms
         .iter()
-        .filter_map(|term| {
-            let term_doc = term_doc(index, term, doc_id)?;
-            term_doc
-                .field_positions(field)
-                .map(|positions| positions.positions())
-        })
-        .collect::<Vec<_>>();
-
-    if rest_positions.len() != phrase.terms.len() - 1 {
+        .map(|term| index.postings(term))
+        .collect::<Option<Vec<_>>>()
+    else {
         return 0;
-    }
-
-    first_positions
-        .positions()
-        .into_iter()
-        .filter(|start| {
-            rest_positions
-                .iter()
-                .enumerate()
-                .all(|(offset, positions)| {
-                    positions
-                        .binary_search(&(*start + offset as u32 + 1))
-                        .is_ok()
-                })
-        })
-        .count()
+    };
+    Scratch::default().phrase_count(&lists, doc_id)
 }
 
-fn proximity_bonus(
-    index: &impl RankedIndexReader,
-    query: &AnalyzedQuery,
-    doc_id: DocId,
-    config: &ProximityConfig,
-) -> f64 {
-    let unique_terms = query
-        .terms()
-        .map(|(term, _)| term.clone())
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
+#[cfg(test)]
+mod tests {
+    use repo_reaper_index::PositionList;
+    use repo_reaper_search_kernel::Cursor;
 
-    if unique_terms.len() < 2 {
-        return 0.0;
-    }
+    use super::count_aligned;
 
-    POSITIONAL_FIELDS
-        .into_iter()
-        .filter_map(|field| minimum_covering_span(index, doc_id, &unique_terms, field))
-        .filter(|span| *span <= config.window)
-        .map(|span| {
-            config.proximity_boost * (config.window - span + 1) as f64 / config.window as f64
-        })
-        .sum()
-}
-
-fn minimum_covering_span(
-    index: &impl RankedIndexReader,
-    doc_id: DocId,
-    terms: &[Term],
-    field: DocumentField,
-) -> Option<u32> {
-    let mut occurrences = Vec::new();
-    for (term_idx, term) in terms.iter().enumerate() {
-        let term_doc = term_doc(index, term, doc_id)?;
-        let positions = term_doc.field_positions(field)?.positions();
-        for position in positions {
-            occurrences.push((position, term_idx));
+    quickcheck::quickcheck! {
+        fn aligned_matches_naive_phrase(rows: Vec<Vec<u8>>) -> bool {
+            let rows: Vec<_> = rows.iter().take(6).filter(|r| !r.is_empty()).map(|r| {
+                let mut row:Vec<_> = r.iter().map(|&v| if v==255 {u32::MAX} else {u32::from(v % 25)}).collect();
+                row.sort_unstable();
+                row
+            }).collect();
+            let encoded = rows.iter().map(|r| PositionList::from_positions(r).unwrap()).collect::<Vec<_>>();
+            let mut cursors:Vec<_> = encoded.iter().map(Cursor::new).collect();
+            let expected = rows.first().map_or(0, |first| first.iter().filter(|&&start| {
+                rows.iter().enumerate().all(|(offset, row)| start.checked_add(offset as u32).is_some_and(|p|row.contains(&p)))
+            }).count());
+            count_aligned(&mut cursors) == expected
         }
     }
-
-    occurrences.sort_unstable();
-    let mut counts: HashMap<usize, usize> = HashMap::new();
-    let mut covered_terms = 0;
-    let mut left = 0;
-    let mut best = None;
-
-    for right in 0..occurrences.len() {
-        let right_term = occurrences[right].1;
-        let count = counts.entry(right_term).or_insert(0);
-        if *count == 0 {
-            covered_terms += 1;
-        }
-        *count += 1;
-
-        while covered_terms == terms.len() {
-            let span = occurrences[right].0 - occurrences[left].0;
-            best = Some(best.map_or(span, |current: u32| current.min(span)));
-
-            let left_term = occurrences[left].1;
-            let Some(count) = counts.get_mut(&left_term) else {
-                break;
-            };
-            *count -= 1;
-            if *count == 0 {
-                covered_terms -= 1;
-            }
-            left += 1;
-        }
-    }
-
-    best
-}
-
-fn term_doc(index: &impl RankedIndexReader, term: &Term, doc_id: DocId) -> Option<TermDocument> {
-    index.postings(term)?.get(doc_id).cloned()
 }

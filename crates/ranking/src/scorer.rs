@@ -162,13 +162,16 @@ impl RankingAlgo {
                     index,
                     query,
                 );
-                for candidate in &mut scores {
-                    candidate.score += crate::proximity::positional_bonus(
-                        index,
-                        query,
-                        candidate.metadata.id,
-                        config,
-                    );
+                if scores.is_empty() {
+                    return scores;
+                }
+                let prepared = crate::proximity::prepare(index, query, config);
+                if !prepared.is_empty() {
+                    let mut scratch = crate::proximity::Scratch::default();
+                    for candidate in &mut scores {
+                        candidate.score +=
+                            prepared.bonus(candidate.metadata.id, config, &mut scratch);
+                    }
                 }
                 scores
             }
