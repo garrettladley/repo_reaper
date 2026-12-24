@@ -265,6 +265,39 @@ python3 benchmarks/repeat.py target/release/rr target/example/eval.json --count 
 python3 benchmarks/repeat.py target/release/rr target/example/eval.json --count 16 --index-dir target/example-cache
 ```
 
+## Profile-guided builds
+
+Install the matching `llvm-tools-preview` rustup component, or pass the path
+to that toolchain's `llvm-profdata` with `--profdata`. Run from the workspace
+root with no custom Rust compiler flags. Pick a fresh output directory.
+
+```sh
+export CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=3
+python3 benchmarks/build_pgo.py target/guided
+just corpus target/pgo-eval xl 1592642302
+python3 benchmarks/measure.py --runs 9 --baseline target/guided/rr-release \
+    target/guided/rr-pgo --json -d target/pgo-eval/tree 'order status job'
+python3 benchmarks/latency.py --runs 9 --baseline target/guided/rr-release \
+    --binary target/guided/rr-pgo --regex --evaluation target/pgo-eval/eval.json
+```
+
+The paired release, instrumented and optimized binaries use the same
+explicit host target, locked dependencies and feature set. Use `--minimal`
+for parser-free builds on all three passes. Training uses a medium tree
+with seed `0xCAFEF00D` and exercises thirteen workloads, including cached
+and fresh rankings, streamed requests, regex and ripgrep input. Neither
+the issue benchmark nor its labels enter the profile. The check uses a
+small tree with seed `0x5EEDCAFE`. It compares the reference and optimized
+output bytes by SHA-256 and checks single responses against batch prefixes.
+Inspect `report.json` for compiler versions, flags, binary sizes, profile
+counts and digests. Build times can include reused dependencies.
+
+Keep the uninstrumented binary as the reference. Workloads with different
+branches can regress with a profile. Re-measure on separate inputs before
+adopting a profile. The locked `cc` build dependency keeps Rust profiling
+flags off native C and C++ compilers with potentially incompatible profile
+formats. Discard profiles from failed runs.
+
 ## Localizing a change within a file
 
 Measure the cost of reading and selecting a source range on a frozen
