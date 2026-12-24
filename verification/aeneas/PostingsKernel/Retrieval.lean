@@ -557,3 +557,18 @@ theorem overlay_budget (n bytes extra maxFiles maxBytes : ℕ)
       (n < maxFiles ∧ extra ≤ maxBytes - bytes) := by omega
 
 end Retrieval
+
+namespace Retrieval
+
+/-- A query's capture names never change after compilation. Mapping the
+    capture names to fields once preserves each subsequent lookup. -/
+theorem capture_table {Name Field : Type} (resolve : Name → Option Field)
+    (names : List Name) (indices : List ℕ) :
+    (indices.filterMap fun i => ((names.map resolve)[i]?).join) =
+      indices.filterMap fun i => names[i]?.bind resolve := by
+  apply List.filterMap_congr
+  intro i _
+  rw [List.getElem?_map]
+  cases names[i]? <;> rfl
+
+end Retrieval

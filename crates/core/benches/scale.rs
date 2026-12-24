@@ -109,10 +109,55 @@ fn scale(c: &mut Criterion) {
     }
 }
 
+#[cfg(feature = "tree-sitter")]
+fn syntax(c: &mut Criterion) {
+    use std::path::Path;
+
+    use repo_reaper_core::{code_intelligence::extract, tokenizer::FileType};
+
+    let inputs = [
+        (
+            "a.rs",
+            "// first\npub fn submit_job() -> String { String::new() }",
+        ),
+        ("b.go", "package work\nfunc RunTask() {}"),
+        (
+            "c.py",
+            "from jobs import api\ndef queue_job():\n    return api()",
+        ),
+        (
+            "d.tsx",
+            "export function View() { return <main>Done</main> }",
+        ),
+        ("e.md", "# System\n\nCache syntax captures.\n"),
+    ];
+    let mut group = c.benchmark_group("syntax");
+    group.throughput(Throughput::Elements(inputs.len() as u64));
+    for (label, same) in [("mixed", false), ("single", true)] {
+        group.bench_function(label, |b| {
+            b.iter(|| {
+                for &input in &inputs {
+                    let (name, content) = if same { inputs[0] } else { input };
+                    let path = Path::new(name);
+                    black_box(
+                        extract(FileType::detect(path), path, black_box(content))
+                            .unwrap()
+                            .unwrap(),
+                    );
+                }
+            })
+        });
+    }
+    group.finish();
+}
+
+#[cfg(not(feature = "tree-sitter"))]
+fn syntax(_: &mut Criterion) {}
+
 criterion_group! {
     name = benches;
     config = Criterion::default().sample_size(15).warm_up_time(Duration::from_secs(1))
         .measurement_time(Duration::from_secs(3));
-    targets = scale
+    targets = scale, syntax
 }
 criterion_main!(benches);

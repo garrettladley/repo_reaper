@@ -1,4 +1,4 @@
-use std::{path::Path, str::Utf8Error, sync::LazyLock};
+use std::{cell::Cell, path::Path, str::Utf8Error, sync::LazyLock};
 
 use repo_reaper_types::{ByteSpan, DocumentFeature, DocumentField, FileType};
 use tree_sitter::{Language, Parser, Query, QueryCursor, StreamingIterator};
@@ -28,66 +28,78 @@ pub enum CodeIntelligenceError {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct QueryCompileError {
+/// A grammar, its query, and the column for each capture are compiled together.
+struct Grammar {
+    language: Language,
+    query: Query,
+    fields: Box<[Option<DocumentField>]>,
+}
+
+impl Grammar {
+    fn compile(language: Language, source: &str) -> Result<Self, String> {
+        let query = Query::new(&language, source).map_err(|e| e.to_string())?;
+        let fields = query
+            .capture_names()
+            .iter()
+            .map(|name| field_for_capture(name))
+            .collect();
+        Ok(Self {
+            language,
+            query,
+            fields,
+        })
+    }
+}
+
+fn grammar_for(
     file_type: FileType,
-    message: String,
-}
-
-macro_rules! static_language_query {
-    ($name:ident, $file_type:expr, $language:expr, $query_path:literal) => {
-        static $name: LazyLock<Result<Query, QueryCompileError>> = LazyLock::new(|| {
-            let language: Language = $language.into();
-            Query::new(&language, include_str!($query_path)).map_err(|source| QueryCompileError {
-                file_type: $file_type,
-                message: source.to_string(),
-            })
-        });
+    path: &Path,
+) -> Result<Option<&'static Grammar>, CodeIntelligenceError> {
+    macro_rules! grammar {
+        ($language:expr,$name:literal) => {{
+            static ENTRY: LazyLock<Result<Grammar, String>> = LazyLock::new(|| {
+                Grammar::compile(
+                    $language.into(),
+                    include_str!(concat!("queries/", $name, ".scm")),
+                )
+            });
+            ENTRY.as_ref()
+        }};
+    }
+    let entry = match file_type {
+        FileType::Rust => grammar!(tree_sitter_rust::LANGUAGE, "rust"),
+        FileType::Python => grammar!(tree_sitter_python::LANGUAGE, "python"),
+        FileType::JavaScript => grammar!(tree_sitter_javascript::LANGUAGE, "javascript"),
+        FileType::TypeScript
+            if path.extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("tsx") || ext.eq_ignore_ascii_case("jsx")
+            }) =>
+        {
+            grammar!(tree_sitter_typescript::LANGUAGE_TSX, "typescript")
+        }
+        FileType::TypeScript => grammar!(tree_sitter_typescript::LANGUAGE_TYPESCRIPT, "typescript"),
+        FileType::Go => grammar!(tree_sitter_go::LANGUAGE, "go"),
+        FileType::Markdown => grammar!(tree_sitter_md_025::LANGUAGE, "markdown"),
+        _ => return Ok(None),
     };
+    entry
+        .map(Some)
+        .map_err(|message| CodeIntelligenceError::Query {
+            file_type,
+            message: message.clone(),
+        })
 }
 
-static_language_query!(
-    RUST_QUERY,
-    FileType::Rust,
-    tree_sitter_rust::LANGUAGE,
-    "queries/rust.scm"
-);
-static_language_query!(
-    PYTHON_QUERY,
-    FileType::Python,
-    tree_sitter_python::LANGUAGE,
-    "queries/python.scm"
-);
-static_language_query!(
-    JAVASCRIPT_QUERY,
-    FileType::JavaScript,
-    tree_sitter_javascript::LANGUAGE,
-    "queries/javascript.scm"
-);
-static_language_query!(
-    TYPESCRIPT_QUERY,
-    FileType::TypeScript,
-    tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
-    "queries/typescript.scm"
-);
-static_language_query!(
-    TSX_QUERY,
-    FileType::TypeScript,
-    tree_sitter_typescript::LANGUAGE_TSX,
-    "queries/typescript.scm"
-);
-static_language_query!(
-    GO_QUERY,
-    FileType::Go,
-    tree_sitter_go::LANGUAGE,
-    "queries/go.scm"
-);
-static_language_query!(
-    MARKDOWN_QUERY,
-    FileType::Markdown,
-    tree_sitter_md_025::LANGUAGE,
-    "queries/markdown.scm"
-);
+#[derive(Default)]
+struct Worker {
+    parser: Parser,
+    cursor: QueryCursor,
+    active: Option<&'static Grammar>,
+}
+
+thread_local! {
+    static WORKER: Cell<Option<Worker>> = const {Cell::new(None)};
+}
 
 #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.syntax.parse", level = "debug", skip_all, fields(language = ?file_type, bytes = content.len())))]
 pub fn extract(
@@ -95,21 +107,17 @@ pub fn extract(
     path: &Path,
     content: &str,
 ) -> Result<Option<CodeIntelligence>, CodeIntelligenceError> {
-    let Some(language) = language_for(file_type, path) else {
+    let Some(grammar) = grammar_for(file_type, path)? else {
         return Ok(None);
     };
-    let Some(query) = query_for(file_type, path)? else {
-        return Ok(None);
-    };
-    let mut parser = Parser::new();
-    parser
-        .set_language(&language)
-        .map_err(|source| CodeIntelligenceError::ParserLanguage { file_type, source })?;
-
-    let Some(tree) = parser.parse(content, None) else {
-        return Err(CodeIntelligenceError::Parse { file_type });
-    };
-    let mut fields = query_fields(file_type, query, tree.root_node(), content.as_bytes())?;
+    let mut fields = WORKER.with(|slot| {
+        // Taking the worker also allows reentrant extraction. A failed parse
+        // discards the parser instead of resuming it on an unrelated file.
+        let mut worker = slot.take().unwrap_or_default();
+        let fields = worker.extract(file_type, grammar, content)?;
+        slot.set(Some(worker));
+        Ok::<_, CodeIntelligenceError>(fields)
+    })?;
 
     if file_type == FileType::Markdown {
         fields.extend(markdown_frontmatter(content));
@@ -119,48 +127,63 @@ pub fn extract(
 }
 
 pub fn compile_language_query(file_type: FileType) -> Result<(), CodeIntelligenceError> {
-    query_for(file_type, Path::new(""))?;
+    grammar_for(file_type, Path::new(""))?;
     Ok(())
 }
 
-fn query_fields(
-    file_type: FileType,
-    query: &Query,
-    root: tree_sitter::Node<'_>,
-    source: &[u8],
-) -> Result<Vec<DocumentFeature>, CodeIntelligenceError> {
-    let capture_names = query.capture_names();
-    let mut cursor = QueryCursor::new();
-    let mut matches = cursor.matches(query, root, source);
-    let mut fields = Vec::new();
-
-    while let Some(query_match) = matches.next() {
-        for capture in query_match.captures {
-            let name = capture_names[capture.index as usize];
-            let Some(field) = field_for_capture(name) else {
-                continue;
-            };
-            let text = capture
-                .node
-                .utf8_text(source)
-                .map_err(|source| CodeIntelligenceError::CaptureText { file_type, source })?
-                .trim()
-                .to_string();
-            if text.is_empty() {
-                continue;
-            }
-            fields.push(DocumentFeature {
-                field,
-                text,
-                span: Some(ByteSpan {
-                    start: capture.node.start_byte(),
-                    end: capture.node.end_byte(),
-                }),
-            });
+impl Worker {
+    fn extract(
+        &mut self,
+        file_type: FileType,
+        grammar: &'static Grammar,
+        content: &str,
+    ) -> Result<Vec<DocumentFeature>, CodeIntelligenceError> {
+        if !self
+            .active
+            .is_some_and(|active| std::ptr::eq(active, grammar))
+        {
+            self.parser
+                .set_language(&grammar.language)
+                .map_err(|source| CodeIntelligenceError::ParserLanguage { file_type, source })?;
+            self.active = Some(grammar);
         }
-    }
+        let tree = self
+            .parser
+            .parse(content, None)
+            .ok_or(CodeIntelligenceError::Parse { file_type })?;
+        let source = content.as_bytes();
+        let mut matches = self
+            .cursor
+            .matches(&grammar.query, tree.root_node(), source);
+        let mut fields = Vec::new();
 
-    Ok(fields)
+        while let Some(query_match) = matches.next() {
+            for capture in query_match.captures {
+                let Some(field) = grammar.fields[capture.index as usize] else {
+                    continue;
+                };
+                let text = capture
+                    .node
+                    .utf8_text(source)
+                    .map_err(|source| CodeIntelligenceError::CaptureText { file_type, source })?
+                    .trim()
+                    .to_string();
+                if text.is_empty() {
+                    continue;
+                }
+                fields.push(DocumentFeature {
+                    field,
+                    text,
+                    span: Some(ByteSpan {
+                        start: capture.node.start_byte(),
+                        end: capture.node.end_byte(),
+                    }),
+                });
+            }
+        }
+
+        Ok(fields)
+    }
 }
 
 fn field_for_capture(name: &str) -> Option<DocumentField> {
@@ -175,64 +198,6 @@ fn field_for_capture(name: &str) -> Option<DocumentField> {
         "frontmatter" => Some(DocumentField::Frontmatter),
         _ => None,
     }
-}
-
-fn language_for(file_type: FileType, path: &Path) -> Option<Language> {
-    match file_type {
-        FileType::Rust => Some(tree_sitter_rust::LANGUAGE.into()),
-        FileType::Python => Some(tree_sitter_python::LANGUAGE.into()),
-        FileType::JavaScript => Some(tree_sitter_javascript::LANGUAGE.into()),
-        FileType::TypeScript => {
-            if path
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| matches!(extension, "tsx" | "jsx"))
-            {
-                Some(tree_sitter_typescript::LANGUAGE_TSX.into())
-            } else {
-                Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into())
-            }
-        }
-        FileType::Go => Some(tree_sitter_go::LANGUAGE.into()),
-        FileType::Markdown => Some(tree_sitter_md_025::LANGUAGE.into()),
-        _ => None,
-    }
-}
-
-fn query_for(
-    file_type: FileType,
-    path: &Path,
-) -> Result<Option<&'static Query>, CodeIntelligenceError> {
-    match file_type {
-        FileType::Rust => cached_query(&RUST_QUERY).map(Some),
-        FileType::Python => cached_query(&PYTHON_QUERY).map(Some),
-        FileType::JavaScript => cached_query(&JAVASCRIPT_QUERY).map(Some),
-        FileType::TypeScript => {
-            if path
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| matches!(extension, "tsx" | "jsx"))
-            {
-                cached_query(&TSX_QUERY).map(Some)
-            } else {
-                cached_query(&TYPESCRIPT_QUERY).map(Some)
-            }
-        }
-        FileType::Go => cached_query(&GO_QUERY).map(Some),
-        FileType::Markdown => cached_query(&MARKDOWN_QUERY).map(Some),
-        _ => Ok(None),
-    }
-}
-
-fn cached_query(
-    query: &'static LazyLock<Result<Query, QueryCompileError>>,
-) -> Result<&'static Query, CodeIntelligenceError> {
-    query
-        .as_ref()
-        .map_err(|source| CodeIntelligenceError::Query {
-            file_type: source.file_type,
-            message: source.message.clone(),
-        })
 }
 
 fn markdown_frontmatter(content: &str) -> Vec<DocumentFeature> {
@@ -335,5 +300,50 @@ impl Scorer for SearchHit {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn cached_grammars_distinguish_tsx_independently_of_extension_case() {
+        use super::grammar_for;
+        let grammar = |file: &str| {
+            grammar_for(FileType::TypeScript, Path::new(file))
+                .unwrap()
+                .unwrap()
+        };
+        assert!(std::ptr::eq(grammar("x.tsx"), grammar("x.TSX")));
+        assert!(!std::ptr::eq(grammar("x.ts"), grammar("x.TSX")));
+        assert!(std::ptr::eq(grammar("x.ts"), grammar("other.ts")));
+    }
+
+    #[test]
+    fn alternating_languages_and_malformed_inputs_match_fresh_workers() {
+        use super::{Worker, grammar_for};
+        let files = [
+            ("empty.rs", ""),
+            ("parse.rs", "fn x( { let s = \"α\";"),
+            ("types.ts", "export interface Thing { run(): string; }"),
+            ("view.TSX", "function Panel() { return <div>Ω</div> }"),
+            ("view.jsx", "function Button() { return <button/> }"),
+            (
+                "main.go",
+                "package control\nimport \"strings\"\nfunc RunTask() {}",
+            ),
+            ("app.py", "from abc import x\nclass Each: pass"),
+            ("tiny.py", "# short"),
+            ("readme.md", "# Name\n\nbody\n"),
+            ("other.rs", "mod abc; fn active() {}"),
+        ];
+        for (name, content) in files.into_iter().cycle().take(50) {
+            let path = Path::new(name);
+            let kind = FileType::detect(path);
+            let grammar = grammar_for(kind, path).unwrap().unwrap();
+            let fresh = Worker::default().extract(kind, grammar, content).unwrap();
+            let reused = extract(kind, path, content).unwrap().unwrap();
+            assert_eq!(reused.features(), fresh.as_slice(), "{name}");
+            for feature in reused.features() {
+                let span = feature.span.unwrap();
+                assert_eq!(feature.text, content[span.start..span.end].trim());
+            }
+        }
     }
 }

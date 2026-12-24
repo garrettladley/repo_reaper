@@ -13,7 +13,7 @@ use repo_reaper_types::{DocId, Term};
 
 use crate::{CorpusStats, InvertedIndex, TermDocument};
 
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 5;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 6;
 const SNAPSHOT_FILE: &str = "snapshot.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -76,6 +76,7 @@ pub fn config_hash(config: &Config) -> u64 {
     let mut hasher = DefaultHasher::new();
     // The block cache and JSON snapshot must both reject obsolete analyzers.
     SNAPSHOT_SCHEMA_VERSION.hash(&mut hasher);
+    crate::HAS_SYNTAX_PARSER.hash(&mut hasher);
     config.n_grams.hash(&mut hasher);
     let mut stop_words = config.stop_words.iter().collect::<Vec<_>>();
     stop_words.sort();
