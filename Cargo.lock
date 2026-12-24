@@ -1094,8 +1094,12 @@ dependencies = [
 name = "repo-reaper-core"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "blake3",
+ "clap",
  "criterion",
  "rayon",
+ "regex",
  "repo-reaper-cache",
  "repo-reaper-code-intelligence",
  "repo-reaper-documents",
@@ -1111,6 +1115,7 @@ dependencies = [
  "repo-reaper-types",
  "repo-reaper-workload",
  "rust-stemmers",
+ "serde",
  "serde_json",
  "stop-words",
  "tempfile",

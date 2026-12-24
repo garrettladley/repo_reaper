@@ -149,6 +149,11 @@ fuzz target="plan_soundness" seconds="60" seed="0":
     if [[ "{{target}}" == plan_* ]]; then args+=(-dict=fuzz/regex.dict); fi
     cargo +nightly fuzz run {{target}} fuzz/corpus/{{target}} fuzz/seeds/{{target}} -- "${args[@]}"
 
+# Emit JSONL for seeded retrieval checks or replay a saved pair
+[group("verify")]
+perf-fuzz *ARGS:
+    cargo run --locked --quiet --release -p repo-reaper-core --example perf_fuzz -- {{ARGS}}
+
 # Benchmark fielded and flat indexing, ranked lookup, and regex at selected scales
 [group("dev")]
 bench-scale scales="micro,small" *ARGS:

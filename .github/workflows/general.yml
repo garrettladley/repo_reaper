@@ -46,6 +46,14 @@ jobs:
           shared-key: ci
           save-if: false
       - run: cargo test --workspace
+      - name: Check the evaluation adapters
+        run: python3 -B -m unittest discover -s benchmarks
+      - name: Replay seeded search and edit cases
+        run: |
+          cargo run --locked --quiet -p repo-reaper-core --example perf_fuzz -- \
+            --check-only --cases 32 --small 1024 --large 4096 --seed 1592642302 \
+            > target/generated.jsonl 2> target/generated.log || { cat target/generated.log && exit 1; }
+          python3 -B benchmarks/report_fuzz.py target/generated.jsonl --log target/generated.log
 
   deny:
     name: Deny

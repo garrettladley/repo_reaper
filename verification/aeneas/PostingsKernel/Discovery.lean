@@ -35,6 +35,34 @@ theorem cycle (n m x y : ℕ) (hn : 0 < n) (hm : 0 < m) (coprime : n.Coprime m) 
 
 example : Nat.Coprime 19 32 ∧ Nat.Coprime 9 32 := by decide
 
+/-- Different worker offsets cannot replay the same generated case. -/
+theorem shard {stride a b : ℕ} (ha : a < stride) (hb : b < stride)
+    (i j : ℕ) (eq : a + i * stride = b + j * stride) : a = b ∧ i = j := by
+  have same := congrArg (· % stride) eq
+  simp [Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt ha, Nat.mod_eq_of_lt hb] at same
+  subst b
+  exact ⟨rfl, Nat.eq_of_mul_eq_mul_right (by omega) (Nat.add_left_cancel eq)⟩
+
+/-- Retaining only dependencies absent from a result is equivalent to
+    recomputing the unknown names from all visible evidence. -/
+theorem evidence (dependencies observed visible : Finset ℕ) :
+    (dependencies \ observed) \ visible = dependencies \ (observed ∪ visible) := by
+  ext token
+  simp only [Finset.mem_sdiff, Finset.mem_union]
+  tauto
+
+/-- A scripted request is available exactly when all its dependencies
+    occur in the issue or in earlier returned paths or excerpts. -/
+theorem issued (required dependencies observed : Finset ℕ)
+    (subset : required ⊆ dependencies) :
+    (∀ token ∈ required, token ∉ dependencies \ observed) ↔ required ⊆ observed := by
+  constructor
+  · intro available token mem
+    by_contra absent
+    exact available token mem (Finset.mem_sdiff.mpr ⟨subset mem, absent⟩)
+  · intro known token mem missing
+    exact (Finset.mem_sdiff.mp missing).2 (known mem)
+
 /-- Even if the benchmark threshold saturates, the comparison cannot
     succeed spuriously. The measured product is below the saturation cap. -/
 theorem threshold (smallNs largeNs smallBytes largeBytes factor limit : ℕ)
