@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::Result;
-use repo_reaper_cache::{Loaded, prepare};
+use repo_reaper_cache::{Layout, Loaded, open_frozen, prepare};
 use repo_reaper_index::{FileSystemIndexCorpus, InvertedIndex};
 use repo_reaper_passages::{Passage, PassageQuery};
 use repo_reaper_query::AnalyzedQuery;
@@ -17,11 +17,7 @@ use repo_reaper_rg_input::{Matches, Scope};
 use repo_reaper_tokenizer::{Config as ReaperConfig, FieldAnalyzer};
 use repo_reaper_types::Term;
 
-use crate::{
-    Args,
-    live_search::{LiveSearchOptions, analyze_query},
-    live_search_options,
-};
+use crate::{Args, live_search::analyze_query};
 
 #[derive(serde::Serialize)]
 struct Hit<'a> {
@@ -117,16 +113,12 @@ pub(crate) fn batch(args: &Args, config: &ReaperConfig) -> Result<()> {
             Some(current) => {
                 // A corrupt block may first be encountered on a later request.
                 // Rebuild before ranking instead of treating it as a miss.
-                if current.loaded.include(lookup_terms(&query)).is_err() {
-                    let mut options = live_search_options(args);
-                    options.reindex = true;
-                    current.loaded = prepare_ranked_search(
-                        &current.scope,
-                        config,
-                        &args.ranking_algorithm,
-                        &options,
-                        None,
-                    )?;
+                if let Err(err) = current.loaded.include(lookup_terms(&query)) {
+                    if args.frozen_index {
+                        return Err(err.into());
+                    }
+                    current.loaded =
+                        prepare_ranked_search(&current.scope, config, args, None, true)?;
                 }
                 current
             }
@@ -176,13 +168,7 @@ impl<'a> Session<'a> {
                 Default::default(),
             ))
         } else {
-            prepare_ranked_search(
-                &scope,
-                config,
-                &args.ranking_algorithm,
-                &live_search_options(args),
-                projection,
-            )?
+            prepare_ranked_search(&scope, config, args, projection, args.reindex)?
         };
         if let Some(matches) = &supplied {
             let selected =
@@ -206,6 +192,18 @@ impl<'a> Session<'a> {
     }
 
     fn write(&self, query: &AnalyzedQuery, out: &mut impl Write, terminal: bool) -> Result<bool> {
+        if self.args.frozen_index && !self.args.files && (self.args.json || self.args.batch) {
+            // Emit one complete array only after checking all requested excerpts.
+            let mut answer = Vec::new();
+            let found = self.emit(query, &mut answer, terminal)?;
+            out.write_all(&answer)?;
+            out.flush()?;
+            return Ok(found);
+        }
+        self.emit(query, out, terminal)
+    }
+
+    fn emit(&self, query: &AnalyzedQuery, out: &mut impl Write, terminal: bool) -> Result<bool> {
         let Self {
             args,
             config,
@@ -234,6 +232,7 @@ impl<'a> Session<'a> {
                     evidence
                 } else {
                     source = scope.read(path)?;
+                    loaded.verify_source(path, &source)?;
                     query.select_in(path, 1, &source, field, args.lines)
                 }
             } else {
@@ -309,17 +308,21 @@ impl Hit<'_> {
     }
 }
 
-#[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.prepare", skip_all, fields(cache = options.index_dir.is_some(), reindex = options.reindex)))]
+#[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.prepare", skip_all, fields(cache = args.index_dir.is_some(), reindex, frozen = args.frozen_index)))]
 fn prepare_ranked_search(
     scope: &Scope,
     config: &ReaperConfig,
-    algo: &RankingAlgo,
-    options: &LiveSearchOptions,
+    args: &Args,
     projection: Option<&AnalyzedQuery>,
+    reindex: bool,
 ) -> Result<Loaded> {
     let directory = scope.root();
-    let layout = options.layout(algo);
-    if let Some(dir) = &options.index_dir {
+    let algo = &args.ranking_algorithm;
+    let layout = Layout {
+        mode: algo.index_mode(),
+        respect_gitignore: args.respect_gitignore,
+    };
+    if let Some(dir) = &args.index_dir {
         let local = matches!(
             algo,
             RankingAlgo::Code
@@ -329,14 +332,17 @@ fn prepare_ranked_search(
                 | RankingAlgo::TFIDF
         );
         let terms = projection
-            .filter(|_| local && !options.feedback_expansion)
+            .filter(|_| local && !args.feedback_expansion)
             .map(|query| lookup_terms(query).collect());
+        if args.frozen_index {
+            return Ok(open_frozen(directory, dir, config, layout, terms.as_ref())?);
+        }
         let mut loaded = prepare(
             directory,
             Some(dir),
             config,
             layout,
-            options.reindex,
+            reindex,
             terms.as_ref(),
         )?;
         loaded.tracker = None;
@@ -346,7 +352,7 @@ fn prepare_ranked_search(
     // One-shot searches without persistence avoid computing content digests.
     let corpus = FileSystemIndexCorpus::new(directory, Some(scope.prefix()))
         .with_respect_gitignore(layout.respect_gitignore);
-    let selected = field_terms(algo, options.feedback_expansion, projection);
+    let selected = field_terms(algo, args.feedback_expansion, projection);
     Ok(Loaded::uncached(
         InvertedIndex::with_terms(&corpus, config, layout.mode, selected.as_ref()).index,
     ))

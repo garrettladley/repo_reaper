@@ -117,6 +117,9 @@ struct Args {
     /// Rebuild the ranked index even when a compatible snapshot exists
     #[arg(long, visible_alias = "refresh-cache", requires = "index_dir")]
     reindex: bool,
+    /// Use the last saved index without scanning for edits. Requires a fixed checkout
+    #[arg(long, requires_all = ["index_dir", "ranked"], conflicts_with_all = ["reindex", "rg_json", "no_cache"])]
+    frozen_index: bool,
     /// Respect Git ignore rules when indexing inside a Git repository
     #[clap(long, default_value_t = true, action = clap::ArgAction::Set)]
     respect_gitignore: bool,

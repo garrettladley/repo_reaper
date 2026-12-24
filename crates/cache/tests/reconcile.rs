@@ -1,6 +1,6 @@
 use std::{collections::HashSet, fs, path::Path};
 
-use repo_reaper_cache::{Layout, Status, prepare};
+use repo_reaper_cache::{Layout, Status, open_frozen, prepare};
 use repo_reaper_index::{FileSystemIndexCorpus, IndexMode, InvertedIndex};
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::RankingAlgo;
@@ -51,6 +51,38 @@ fn same_results(a: &InvertedIndex, b: &InvertedIndex, config: &Config) {
             );
         }
     }
+}
+
+#[test]
+fn frozen_reads_keep_one_version_even_after_a_new_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cache = root.join(".rr");
+    let config = config();
+    let path = Path::new("one");
+    fs::write(root.join(path), "alpha beta").unwrap();
+    let build = || prepare(root, Some(&cache), &config, LAYOUT, true, None).unwrap();
+    let first = build();
+    let full = open_frozen(root, &cache, &config, LAYOUT, None).unwrap();
+    assert_eq!(full.status, Status::Frozen);
+    assert!(full.tracker.is_none());
+    same_results(&first.index, &full.index, &config);
+    let query = AnalyzedQuery::new_code_search("alpha beta", &config);
+    let mut frozen = open_frozen(root, &cache, &config, LAYOUT, Some(&HashSet::new())).unwrap();
+    fs::write(root.join(path), "delta beta").unwrap();
+    let second = build();
+    frozen.include(query.terms().map(|(t, _)| t)).unwrap();
+    let rank =
+        |loaded: &repo_reaper_cache::Loaded| RankingAlgo::Code.rank(&loaded.index, &query, 10);
+    assert_eq!(rank(&first), rank(&frozen));
+    assert_ne!(rank(&first), rank(&second));
+    frozen.verify_source(path, "alpha beta").unwrap();
+    assert!(frozen.verify_source(path, "delta beta").is_err());
+    assert!(
+        frozen
+            .verify_source(Path::new("new"), "alpha beta")
+            .is_err()
+    );
 }
 
 #[test]

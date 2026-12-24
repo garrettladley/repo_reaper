@@ -180,6 +180,28 @@ query likelihood, feedback and interactive search require the complete index.
 Interactive search coalesces file events and reconciles on the next query. Query logging is opt-in with
 `--query-log PATH`. Keep logs outside the corpus.
 
+### Fixed checkouts
+
+For repeated commands on a fixed checkout, save a snapshot and open it
+with `--frozen-index`. This mode skips the source walk and never rebuilds.
+
+```sh
+rr --index-dir .rr --reindex 'order status' src
+rr --index-dir .rr --frozen-index --json 'lookup job' src
+```
+
+Rankings describe the **last saved snapshot**. They ignore later edits,
+additions, removals, ignore-rule changes and any temporary in-memory edits
+from another search. Use `--reindex` to save a new snapshot. The usual
+search without `--frozen-index` still checks the current files.
+
+Use this option with a ranked query or `--batch`. A missing or incompatible
+snapshot or a damaged requested block is an error. `--files` needs no source
+reads. For excerpts, the CLI compares the displayed files to their stored
+content hashes and fails if the bytes differ. JSON output buffers one
+answer until every requested excerpt passes. Changes elsewhere can still
+make the ranking stale.
+
 ## Rank ripgrep results
 
 To choose starting points from an issue, run

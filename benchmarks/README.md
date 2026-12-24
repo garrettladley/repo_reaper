@@ -87,7 +87,7 @@ still build the fixture and index once.
 ```sh
 export RAYON_NUM_THREADS=3
 just bench-scale medium 'rank/medium/bm25-proximity/common' --noplot
-just bench-scale medium 'cache/medium/(rebuild|full|projected)' --noplot
+just bench-scale medium 'cache/medium/(rebuild|full|projected|frozen)' --noplot
 just bench-scale micro '^source/' --noplot
 just corpus target/example medium 1592642302
 target/release/rr --evaluate --eval-data target/example/eval.json
@@ -129,16 +129,20 @@ python3 benchmarks/measure.py --runs 11 --baseline target/before/rr target/relea
 
 The cache group measures lexical snapshot rebuilds including persistence,
 complete reads and reads for the three terms in `order status job`.
-Both reads validate the current source files and assert snapshot reuse.
+The full and projected reads validate the current source files and assert snapshot reuse.
+The frozen measurement projects the same terms on a fixed source tree, skipping validation.
 The timed operations include teardown and exclude ranking.
 
 To compare two cache formats end to end, give each binary its own temporary
 directory. The harness requires a successful search. It compares the complete
 JSON from each warm-up against the baseline's fresh answer and rejects snapshot
-rewrites during warm lookups. It records the index size in bytes.
+rewrites during warm lookups. It records the index size in bytes. With
+`--frozen` it interleaves validating and frozen reads of the same snapshot.
+Both modes must reproduce the fresh JSON. Report them separately.
 
 ```sh
 python3 benchmarks/measure_cache.py --runs 9 --baseline target/before/rr target/release/rr target/example/tree 'order status job'
+python3 benchmarks/measure_cache.py --runs 9 --frozen target/release/rr target/example/tree 'order status job'
 ```
 
 For the first cached search after editing files, use a private generated

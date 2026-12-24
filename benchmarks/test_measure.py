@@ -30,6 +30,14 @@ class CacheTest(unittest.TestCase):
             self.assertNotEqual(warm[0][2], warm[1][2])
             self.assertEqual(warm[0][-2:], ['--', '-x'])
 
+            interleaved.side_effect = lambda commands, _: [{} for _ in commands]
+            snapshots = list(measure_cache.measure(*args, frozen=True))
+            self.assertEqual([row['mode'] for row in snapshots],
+                             ['rebuild'] * 2 + ['warm'] * 2 + ['frozen'] * 2)
+            reads = interleaved.call_args.args[0]
+            self.assertEqual(reads[2], ['a', '--frozen-index', *reads[0][1:]])
+            self.assertEqual(reads[3], ['b', '--frozen-index', *reads[1][1:]])
+
             def corrupt(commands, runs):
                 if '--reindex' not in commands[0]:
                     (Path(temp) / '1' / 'ranked.rr').write_bytes(b'changed size')

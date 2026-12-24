@@ -27,6 +27,81 @@ fn hits(output: Output) -> Vec<Value> {
 }
 
 #[test]
+fn frozen_use_requires_an_existing_compatible_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/fragment"), "alpha beta").unwrap();
+    let args = ["--index-dir", "idx", "--json", "alpha", "src"];
+    let mut frozen = args.to_vec();
+    frozen.push("--frozen-index");
+    let index = root.join("idx/ranked.rr");
+    assert_eq!(search(root, &frozen).status.code(), Some(2));
+    assert!(!root.join("idx").exists());
+    let expected = hits(search(root, &args));
+    assert_eq!(hits(search(root, &frozen)), expected);
+    let before = fs::read(&index).unwrap();
+    for flags in [
+        &["--reindex"][..],
+        &["--rg-json", "unrelated"],
+        &["--respect-gitignore", "false"],
+        &["-r", "bm25"],
+    ] {
+        let mut invalid = frozen.clone();
+        invalid.extend_from_slice(flags);
+        assert_eq!(search(root, &invalid).status.code(), Some(2), "{flags:?}");
+    }
+    assert_eq!(
+        search(root, &["alpha", "--frozen-index"]).status.code(),
+        Some(2)
+    );
+    assert_eq!(
+        search(root, &["--index-dir", "idx", "--frozen-index"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(fs::read(&index).unwrap(), before);
+}
+
+#[test]
+fn frozen_paths_stay_fixed_and_stale_excerpts_cannot_mix_with_scores() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("src")).unwrap();
+    for path in ["a", "b"] {
+        fs::write(root.join("src").join(path), "alpha").unwrap();
+    }
+    let normal = ["--index-dir", "idx", "--json", "alpha", "src"];
+    let expected = hits(search(root, &normal));
+    assert_eq!(expected.len(), 2);
+    let mut frozen = normal.to_vec();
+    frozen.push("--frozen-index");
+    let index = root.join("idx/ranked.rr");
+    let before = fs::read(&index).unwrap();
+    fs::write(root.join("src/c"), "alpha").unwrap();
+    assert_eq!(hits(search(root, &frozen)), expected);
+    let changed = expected[1]["path"].as_str().unwrap();
+    fs::write(root.join("src").join(changed), "delta").unwrap();
+    let stale = search(root, &frozen);
+    assert_eq!(stale.status.code(), Some(2));
+    assert!(stale.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("frozen index"));
+    frozen.push("--files");
+    let files = hits(search(root, &frozen));
+    assert_eq!(files.len(), expected.len());
+    for (file, original) in files.iter().zip(&expected) {
+        assert_eq!(file["path"], original["path"]);
+        assert_eq!(file["score"], original["score"]);
+    }
+    assert_eq!(fs::read(&index).unwrap(), before);
+    let fresh = hits(search(root, &normal));
+    assert_eq!(fresh.len(), 2);
+    assert!(fresh.iter().any(|hit| hit["path"] == "c"));
+    assert!(fresh.iter().all(|hit| hit["path"] != changed));
+}
+
+#[test]
 fn suggests_literal_arguments_without_opening_the_checkout() {
     let tmp = tempfile::tempdir().unwrap();
     let query = "readPacket alpha_beta\nfooter";

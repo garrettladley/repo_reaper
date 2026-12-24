@@ -1,7 +1,7 @@
 use std::{env, fs, hint::black_box, path::Path, time::Duration};
 
 use criterion::{Criterion, SamplingMode, Throughput, criterion_group, criterion_main};
-use repo_reaper_cache::{Layout, Status, prepare};
+use repo_reaper_cache::{Layout, Status, open_frozen, prepare};
 use repo_reaper_core::{
     config::Config,
     index::{
@@ -51,6 +51,16 @@ fn snapshots(c: &mut Criterion, root: &Path, size: &str, count: usize, config: &
             })
         });
     }
+    group.bench_function("frozen", |b| {
+        if !cache.exists() {
+            prepare(root, Some(&cache), config, layout, true, None).unwrap();
+        }
+        b.iter(|| {
+            let loaded = open_frozen(root, &cache, config, layout, Some(&terms)).unwrap();
+            assert_eq!(loaded.status, Status::Frozen);
+            loaded
+        })
+    });
     group.finish();
 }
 

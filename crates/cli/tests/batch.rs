@@ -80,6 +80,17 @@ fn a_corrupt_block_in_a_later_query_rebuilds_before_answering() {
     // alpha is the first block, directly after the magic bytes.
     damaged[8] ^= 0x80;
     fs::write(&cache, &damaged).unwrap();
+    let mut frozen = args.to_vec();
+    frozen.push("--frozen-index");
+    let refused = run(root, &frozen, input);
+    assert_eq!(refused.status.code(), Some(2));
+    let first = before
+        .stdout
+        .split_inclusive(|b| *b == b'\n')
+        .next()
+        .unwrap();
+    assert_eq!(refused.stdout, first);
+    assert_eq!(fs::read(&cache).unwrap(), damaged);
     let after = run(root, &args, input);
     assert!(after.status.success());
     assert_eq!(after.stdout, before.stdout);

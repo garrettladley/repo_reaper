@@ -77,4 +77,23 @@ theorem extend (source cache : Term → Option Row) (requests : List Term) (q : 
     rw [List.foldl_cons, ih]
     by_cases same : q = t <;> simp [same, includeTerm]
 
+/-- With an unchanged checkout, paging in just the requested terms from
+    one snapshot gives the same answer as a validated zero-edit overlay.
+    The ranking function may depend on arbitrary shared corpus statistics. -/
+theorem frozen {Stats Result : Type} (base : Id → Option Doc)
+    (extract : Doc → Term → Option Row) (requests : List Term)
+    (stats : Stats) (rank : Stats → List (Id → Option Row) → Result) :
+    let source := fun id t => (base id).bind (extract · t)
+    let resident := fun id =>
+      requests.foldl (includeTerm (source id)) (fun _ => none)
+    rank stats (requests.map (fun t id => resident id t)) =
+      rank stats (requests.map (fun t id =>
+        merge (retired (Edit.keep (Doc := Doc))) (source id t) (additions extract t .keep))) := by
+  intro source resident
+  apply congrArg (rank stats)
+  apply List.map_congr_left
+  intro t present
+  funext id
+  simp [resident, extend, present, retired, additions, merge]
+
 end Retrieval.Overlay

@@ -35,6 +35,8 @@ pub enum CacheError {
     Incompatible,
     #[error("the index directory must be separate from the search root")]
     SameDirectory,
+    #[error("source differs from the frozen index, rebuild with --reindex")]
+    SourceChanged,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,10 +53,24 @@ struct Key {
     syntax: bool,
 }
 
+impl Key {
+    fn new(root: PathBuf, config: &Config, layout: Layout) -> Self {
+        Self {
+            root,
+            layout,
+            tokenizer: config_hash(config),
+            syntax: matches!(layout.mode, IndexMode::Fielded | IndexMode::Ranked)
+                && repo_reaper_index::HAS_SYNTAX_PARSER,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     Built,
     Reused,
+    /// No source walk. Results describe the last persisted snapshot.
+    Frozen,
     Updated {
         changed: usize,
         removed: usize,
@@ -75,6 +91,7 @@ pub struct Loaded {
     pub status: Status,
     pub tracker: Option<Tracker>,
     projection: Option<format::Projection>,
+    frozen: Option<Fingerprints>,
 }
 
 impl Loaded {
@@ -84,6 +101,7 @@ impl Loaded {
             status: Status::Built,
             tracker: None,
             projection: None,
+            frozen: None,
         }
     }
 
@@ -92,6 +110,17 @@ impl Loaded {
     pub fn include<'a>(&mut self, terms: impl Iterator<Item = &'a Term>) -> Result<(), CacheError> {
         if let Some(reader) = &mut self.projection {
             reader.include(&mut self.index, terms)?;
+        }
+        Ok(())
+    }
+
+    /// In frozen mode a live excerpt must agree with the indexed bytes.
+    /// This does not check other files or discover new paths.
+    pub fn verify_source(&self, path: &Path, source: &str) -> Result<(), CacheError> {
+        if let Some(hashes) = &self.frozen
+            && hashes.get(path) != Some(blake3::hash(source.as_bytes()).as_bytes())
+        {
+            return Err(CacheError::SourceChanged);
         }
         Ok(())
     }
@@ -184,6 +213,7 @@ impl IndexCorpus for RecordingCorpus<'_> {
 }
 
 /// Accumulate only a bounded overlay. Large changes use the streaming builder.
+#[derive(Default)]
 struct Delta {
     changed: Vec<IndexCorpusDocument>,
     removed: Vec<PathBuf>,
@@ -280,6 +310,38 @@ fn build(
     (result.index, recording.fingerprints.into_inner())
 }
 
+/// Use exactly the existing snapshot without walking the source tree or
+/// writing to disk. Callers that read live text must use `verify_source`
+/// before displaying it. Pending edits are intentionally invisible.
+#[cfg_attr(
+    feature = "tracing",
+    tracing::instrument(name = "rr.cache.frozen", skip_all)
+)]
+pub fn open_frozen(
+    root: &Path,
+    directory: &Path,
+    config: &Config,
+    layout: Layout,
+    selected: Option<&HashSet<&Term>>,
+) -> Result<Loaded, CacheError> {
+    let key = Key::new(root.canonicalize()?, config, layout);
+    let mut snapshot = format::Snapshot::open(directory, &key)?;
+    let frozen = Some(std::mem::take(&mut snapshot.fingerprints));
+    let (index, projection) = if let Some(terms) = selected {
+        let (index, projection) = snapshot.project(terms, Delta::default(), config, layout.mode)?;
+        (index, Some(projection))
+    } else {
+        (snapshot.read()?, None)
+    };
+    Ok(Loaded {
+        index,
+        status: Status::Frozen,
+        projection,
+        tracker: None,
+        frozen,
+    })
+}
+
 /// Open a cache scoped to a canonical source root and layout. A cache miss,
 /// incompatible schema or invalid checksum falls back to a complete rebuild.
 /// Only request a projection when all terms the ranker will read are known.
@@ -312,13 +374,7 @@ pub fn prepare(
         }
         corpus = corpus.excluding(dir);
     }
-    let key = Key {
-        root,
-        layout,
-        tokenizer: config_hash(config),
-        syntax: matches!(layout.mode, IndexMode::Fielded | IndexMode::Ranked)
-            && repo_reaper_index::HAS_SYNTAX_PARSER,
-    };
+    let key = Key::new(root, config, layout);
     if !reindex
         && let Some(dir) = &directory
         && let Ok(mut snapshot) = format::Snapshot::open(dir, &key)
@@ -342,6 +398,7 @@ pub fn prepare(
                     status,
                     projection: Some(projection),
                     tracker: None,
+                    frozen: None,
                 });
             }
         } else if let Ok(mut index) = snapshot.read() {
@@ -369,6 +426,7 @@ pub fn prepare(
                 status,
                 projection: None,
                 tracker: selected.is_none().then_some(tracker),
+                frozen: None,
             });
         }
     }
@@ -385,6 +443,7 @@ pub fn prepare(
         projection: None,
         status: Status::Built,
         tracker: selected.is_none().then_some(tracker),
+        frozen: None,
     })
 }
 
