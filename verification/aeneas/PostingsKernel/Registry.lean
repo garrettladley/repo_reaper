@@ -70,3 +70,25 @@ theorem fingerprint {Digest : Type} (rows : List (Key × Id × Digest))
     exact List.mem_map.mpr ⟨(p,i,h), member, by simp [byId p h member]⟩
 
 end Retrieval.Registry
+
+namespace Retrieval.TermRows
+
+variable {Word : Type} [DecidableEq Word]
+
+def observe (rows : List Word) (term : Word) : List Word :=
+  if term ∈ rows then rows else rows ++ [term]
+
+/-- Restricting the input to the requested vocabulary before assigning
+    rows preserves the relative order of every retained row. This holds
+    for any repeated terms and for any order of the query dictionary. -/
+theorem filtered_rows (keep : Word → Bool) (stream rows : List Word) :
+    (stream.foldl observe rows).filter keep =
+      (stream.filter keep).foldl observe (rows.filter keep) := by
+  induction stream generalizing rows with
+  | nil => rfl
+  | cons key rest ih =>
+    rw [List.foldl_cons, ih]
+    by_cases requested : keep key <;> by_cases prior : key ∈ rows <;>
+      simp [observe, requested, prior]
+
+end Retrieval.TermRows

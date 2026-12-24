@@ -4,7 +4,8 @@
 #[cfg(verus_only)]
 use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 
-pub const MAX_PASSAGE_TERMS: usize = 128;
+pub const MAX_QUERY_TERMS: usize = 128;
+pub const MAX_PASSAGE_TERMS: usize = MAX_QUERY_TERMS;
 const NONE: u8 = u8::MAX;
 
 struct Entry<'a> {
@@ -21,6 +22,10 @@ pub struct QueryTerms<'a> {
 
 #[cfg(verus_only)]
 verus! {
+    pub proof fn query_capacity()
+        ensures MAX_QUERY_TERMS == 128,
+    {}
+
     spec fn key(word: &str) -> u8 { signature(word.spec_bytes()) }
 
     #[verifier::opaque]

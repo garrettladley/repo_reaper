@@ -44,8 +44,10 @@ pub use packed::{
 pub use quote::closing_quote;
 mod segment;
 mod signature;
+mod slots;
 mod terms;
-pub use terms::{MAX_PASSAGE_TERMS, QueryTerms};
+pub use slots::DocumentSlots;
+pub use terms::{MAX_PASSAGE_TERMS, MAX_QUERY_TERMS, QueryTerms};
 mod transpose;
 pub use signature::{may_have_key, record_windows, six_key, triple_key};
 pub use transpose::{count_first, count_last, transpose_pair};

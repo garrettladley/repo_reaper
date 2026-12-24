@@ -5,7 +5,8 @@ use repo_reaper_cache::{Layout, Status, open_frozen, prepare};
 use repo_reaper_core::{
     config::Config,
     index::{
-        FileSystemIndexCorpus, IndexMode, InvertedIndex, StaticQualitySignals,
+        FileSystemIndexCorpus, IndexCorpus, IndexCorpusScan, IndexMode, InvertedIndex,
+        StaticQualitySignals,
         inverted_file::{InvertedFileLayout, materialize_compressed_postings},
         skips::SkipTable,
     },
@@ -17,6 +18,55 @@ use repo_reaper_core::{
 };
 use repo_reaper_workload::{SCALES, SEED, generate};
 use rust_stemmers::{Algorithm, Stemmer};
+
+/// Isolate analysis and index construction from traversal, opens and
+/// scheduling. The default corpus processor feeds owned documents serially.
+struct InMemory(IndexCorpusScan);
+
+impl IndexCorpus for InMemory {
+    fn scan(&self) -> IndexCorpusScan {
+        self.0.clone()
+    }
+}
+
+fn projection(
+    c: &mut Criterion,
+    size: &str,
+    corpus: &impl IndexCorpus,
+    config: &Config,
+    issue: &str,
+) {
+    let mut group = c.benchmark_group(format!("projection/{size}"));
+    let cached = InMemory(corpus.scan());
+    assert!(cached.0.skipped_documents.is_empty());
+    let bytes = cached
+        .0
+        .documents
+        .iter()
+        .map(|doc| doc.file_size_bytes)
+        .sum();
+    group.throughput(Throughput::Bytes(bytes));
+    group.sampling_mode(SamplingMode::Flat);
+    for (kind, text) in [
+        ("absent", "qzxnonexistent"),
+        ("common", "order status job"),
+        ("issue", issue),
+    ] {
+        let query = AnalyzedQuery::new_code_search(text, config);
+        let selected = query.terms().map(|(term, _)| term.0.as_str()).collect();
+        group.bench_function(kind, |b| {
+            b.iter(|| {
+                InvertedIndex::with_terms(
+                    &cached,
+                    config,
+                    IndexMode::Lexical,
+                    Some(black_box(&selected)),
+                )
+            })
+        });
+    }
+    group.finish();
+}
 
 fn candidates(c: &mut Criterion, root: &Path, size: &str, index: &InvertedIndex) {
     use rayon::prelude::*;
@@ -288,6 +338,7 @@ fn scale(c: &mut Criterion) {
                 .map(|i| format!("worker_{i}: retry job for order_{i} returned a stale status\n"))
                 .collect::<String>()
         );
+        projection(c, size, &corpus, &config, &issue);
         let mut request = c.benchmark_group(format!("request/{size}"));
         let nearby = format!("{rare} status");
         for (kind, text) in [

@@ -1,36 +1,16 @@
 //! Borrow source fields and feed the analyzer in field order.
 
-use std::{collections::HashSet, path::Path};
+use std::path::Path;
 
-use indexmap::IndexMap;
 use repo_reaper_code_intelligence::Hints;
-use repo_reaper_search_kernel::TermMask;
 use repo_reaper_tokenizer::{Config, FieldAnalyzer};
 use repo_reaper_types::{DocumentFeature, DocumentField, FileType, Term};
 
-use crate::{
-    IndexMode,
-    posting::{TermBuilder, TermDocument},
-};
+use crate::{IndexMode, posting::TermDocument};
 
-pub(crate) struct Selection<'a> {
-    words: &'a HashSet<&'a str>,
-    mask: TermMask,
-}
-
-impl<'a> Selection<'a> {
-    pub fn new(words: &'a HashSet<&'a str>) -> Self {
-        Self {
-            words,
-            mask: words.iter().copied().collect(),
-        }
-    }
-
-    #[inline]
-    fn contains(&self, token: &str) -> bool {
-        self.mask.may_contain(token.as_bytes()) && self.words.contains(token)
-    }
-}
+mod vocabulary;
+pub(crate) use vocabulary::Selection;
+use vocabulary::{Dictionary, Local, Selected};
 
 pub(crate) struct Fields {
     pub terms: Vec<(Term, TermDocument)>,
@@ -85,11 +65,21 @@ impl Fields {
         config: &Config,
         selected: Option<&Selection<'_>>,
     ) -> Self {
-        // Reserve for the common small-file vocabulary. Bound speculation
-        // for repetitive files and let the map grow when necessary.
-        let capacity = (16 + bytes / 24).min(4096);
-        let capacity = selected.map_or(capacity, |set| capacity.min(set.words.len()));
-        let mut terms = IndexMap::<Term, TermBuilder>::with_capacity(capacity);
+        if let Some(selection) = selected
+            && let Some(terms) = Selected::new(selection)
+        {
+            return Self::collect(path, regions, captures, config, terms);
+        }
+        Self::collect(path, regions, captures, config, Local::new(bytes, selected))
+    }
+
+    fn collect(
+        path: &Path,
+        regions: &[impl AsRef<str>],
+        captures: Captures<'_>,
+        config: &Config,
+        mut terms: impl Dictionary,
+    ) -> Self {
         let mut identifiers = Vec::new();
         let mut identifier_len = 0;
         let mut lengths = [0; DocumentField::ALL.len()];
@@ -101,15 +91,8 @@ impl Fields {
             let mut record = |token: &str, length: &mut usize| {
                 let position = *length;
                 *length += 1;
-                if selected.is_some_and(|set| !set.contains(token)) {
-                    return None;
-                }
-                let id = terms.get_index_of(token).unwrap_or_else(|| {
-                    terms
-                        .insert_full(Term(token.to_owned()), TermBuilder::default())
-                        .0
-                });
-                terms[id].record(field, position);
+                let id = terms.id(token)?;
+                terms.builder(id).record(field, position);
                 Some(id)
             };
             let mut emit = |term: &str| {
@@ -155,7 +138,7 @@ impl Fields {
                     // while content postings finish in field order.
                     *length = identifier_len;
                     for (position, id) in identifiers.drain(..) {
-                        terms[id].record(field, position);
+                        terms.builder(id).record(field, position);
                     }
                 }
                 _ => {
@@ -171,7 +154,7 @@ impl Fields {
         }
         let length = lengths.iter().sum();
         let terms = terms
-            .into_iter()
+            .entries()
             .map(|(term, builder)| (term, builder.finish(length, &lengths)))
             .collect();
         Self {
@@ -310,6 +293,48 @@ mod tests {
     use rust_stemmers::{Algorithm, Stemmer};
 
     use super::*;
+
+    #[test]
+    fn projection_keeps_first_seen_order_across_the_dictionary_limit() {
+        let config = Config {
+            n_grams: 1,
+            stemmer: Stemmer::create(Algorithm::English),
+            stop_words: HashSet::new(),
+        };
+        let cap = repo_reaper_search_kernel::MAX_QUERY_TERMS;
+        // Equal byte lengths and initial bytes exercise a single long chain.
+        let words: Vec<_> = (0..=cap).map(|i| format!("δ{i:04}")).collect();
+        let source = words
+            .iter()
+            .rev()
+            .chain(&words)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let analyze = |selection: Option<&Selection<'_>>| {
+            Fields::analyze(
+                Path::new("names"),
+                &source,
+                FileType::Rust,
+                &config,
+                IndexMode::Lexical,
+                selection,
+            )
+        };
+        let full = analyze(None);
+        for size in [0, 1, cap - 1, cap, cap + 1] {
+            let keep: HashSet<_> = words[..size].iter().map(String::as_str).collect();
+            let filtered = analyze(Some(&Selection::new(&keep)));
+            assert_eq!(filtered.lengths, full.lengths);
+            assert_eq!(filtered.terms.len(), size);
+            assert!(
+                filtered.terms.iter().eq(full
+                    .terms
+                    .iter()
+                    .filter(|(term, _)| { keep.contains(term.0.as_str()) }))
+            );
+        }
+    }
 
     fn check_streams(text: &str) {
         let config = Config {

@@ -127,6 +127,9 @@ file at a time using a fixed 64-bit recurrence and sixteen source templates.
 The five sizes are 16, 128, 1,024, 4,096 and 16,384 files. Set `RR_SEED` to
 an unsigned decimal value to change the default 1592642302. Files are generated
 before timing. Build benchmarks include filesystem reads, analysis and drop.
+The `projection/SIZE/{absent,common,issue}` group instead starts from a
+resident corpus. It includes cloning the owned inputs, serial lexical
+analysis, building just the requested postings and dropping the index.
 Rank benchmarks reuse the index and the analyzed query. A filtered run can
 still build the fixture and index once.
 

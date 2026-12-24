@@ -148,6 +148,9 @@ mutant drop-collisions push 'let next = self.heads[slot];' 'let next = NONE;' te
 mutant skip-tail-of-chain get 'id = entry.next;' 'id = NONE;' terms
 mutant ignore-word get 'if entry.word == term' 'if entry.word != term' terms
 mutant wrong-weight total '    self.total' '    self.total - 1' terms
+mutant reuse-unseen-row assign 'if prior != EMPTY' 'if prior == EMPTY' slots
+mutant repeated-id assign 'self.used += 1;' 'self.used += 0;' slots
+mutant discard-fresh-id assign 'self.ids[slot] = row;' 'self.ids[slot] = EMPTY;' slots
 mutant zero-gap-rejected push 'position < self.last' 'position <= self.last'
 mutant wrong-position-gap push 'position - self.last' 'position - self.first'
 mutant pack-field-overlap inline_field 'last * 16 + field' 'last * 15 + field' packed
