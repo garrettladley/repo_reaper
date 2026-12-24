@@ -138,3 +138,17 @@ path = "fuzz_targets/generated_search.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "batch_filters"
+path = "fuzz_targets/batch_filters.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "generated_edits"
+path = "fuzz_targets/generated_edits.rs"
+test = false
+doc = false
+bench = false

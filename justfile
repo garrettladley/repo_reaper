@@ -142,7 +142,10 @@ fuzz target="plan_soundness" seconds="60" seed="0":
     mkdir -p fuzz/corpus/{{target}} fuzz/seeds/{{target}}
     args=(-max_total_time={{seconds}})
     if [[ "{{seed}}" != 0 ]]; then args+=(-seed={{seed}}); fi
-    if [[ "{{target}}" == generated_search ]]; then args+=(-max_len=17); fi
+    case "{{target}}" in
+        generated_search|generated_edits) args+=(-max_len=17) ;;
+        batch_filters) args+=(-max_len=12) ;;
+    esac
     if [[ "{{target}}" == plan_* ]]; then args+=(-dict=fuzz/regex.dict); fi
     cargo +nightly fuzz run {{target}} fuzz/corpus/{{target}} fuzz/seeds/{{target}} -- "${args[@]}"
 
