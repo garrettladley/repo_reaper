@@ -98,6 +98,7 @@ fn average_evaluations_divides_each_metric_by_query_count() {
             k: 2,
             precision_at_k: 0.5,
             recall_at_k: 0.25,
+            f1_at_k: 1.0 / 3.0,
             mean_average_precision: 0.75,
             mean_reciprocal_rank: 1.0,
             normalized_discounted_cumulative_gain: 0.9,
@@ -106,6 +107,7 @@ fn average_evaluations_divides_each_metric_by_query_count() {
             k: 2,
             precision_at_k: 1.0,
             recall_at_k: 0.5,
+            f1_at_k: 2.0 / 3.0,
             mean_average_precision: 0.25,
             mean_reciprocal_rank: 0.5,
             normalized_discounted_cumulative_gain: 0.7,
@@ -116,6 +118,7 @@ fn average_evaluations_divides_each_metric_by_query_count() {
     assert_eq!(avg.k, 2);
     assert!((avg.precision_at_k - 0.75).abs() < 1e-10);
     assert!((avg.recall_at_k - 0.375).abs() < 1e-10);
+    assert!((avg.f1_at_k - 0.5).abs() < 1e-10);
     assert!((avg.mean_average_precision - 0.5).abs() < 1e-10);
     assert!((avg.mean_reciprocal_rank - 0.75).abs() < 1e-10);
     assert!((avg.normalized_discounted_cumulative_gain - 0.8).abs() < 1e-10);
@@ -142,6 +145,7 @@ fn evaluation_slices_average_metrics_by_query_shape() {
                 k: 10,
                 precision_at_k: 0.2,
                 recall_at_k: 0.4,
+                f1_at_k: 4.0 / 15.0,
                 mean_average_precision: 0.6,
                 mean_reciprocal_rank: 0.8,
                 normalized_discounted_cumulative_gain: 1.0,
@@ -153,6 +157,7 @@ fn evaluation_slices_average_metrics_by_query_shape() {
                 k: 10,
                 precision_at_k: 0.4,
                 recall_at_k: 0.6,
+                f1_at_k: 0.48,
                 mean_average_precision: 0.2,
                 mean_reciprocal_rank: 0.4,
                 normalized_discounted_cumulative_gain: 0.6,
@@ -164,6 +169,7 @@ fn evaluation_slices_average_metrics_by_query_shape() {
                 k: 10,
                 precision_at_k: 1.0,
                 recall_at_k: 1.0,
+                f1_at_k: 1.0,
                 mean_average_precision: 1.0,
                 mean_reciprocal_rank: 1.0,
                 normalized_discounted_cumulative_gain: 1.0,
@@ -422,4 +428,38 @@ fn evaluate_report_includes_query_metrics_and_evidence_boundary() {
     assert_eq!(report.evidence.total_evidence_spans, 2);
     assert_eq!(report.evidence.groundedness.expected_evidence, 1);
     assert_eq!(report.evidence.token_efficiency.k, 10);
+}
+
+#[test]
+fn repeated_hits_cannot_inflate_any_metric() {
+    let ranked = scored(&["a", "a", "b"]);
+    let labels = relevant(&["a", "a", "b"]);
+    let eval = evaluate_query_at_k(&ranked, &labels, 3);
+    assert_eq!(eval.recall_at_k, 1.0);
+    assert_eq!(eval.precision_at_k, 2.0 / 3.0);
+    assert_eq!(eval.f1_at_k, 0.8);
+    assert!((eval.mean_average_precision - 5.0 / 6.0).abs() < 1e-12);
+    assert!(eval.normalized_discounted_cumulative_gain < 1.0);
+}
+
+#[test]
+fn f1_averages_per_query_even_with_different_label_counts() {
+    let one = evaluate_query_at_k(&scored(&["a"]), &relevant(&["a"]), 2);
+    let many = evaluate_query_at_k(&scored(&["b", "c"]), &relevant(&["a", "b", "c", "d"]), 2);
+    assert_eq!(average_evaluations(&[one, many]).f1_at_k, 2.0 / 3.0);
+    for k in 0..12 {
+        for hits in 0..=k {
+            let labels: Vec<_> = (0..12).map(|i| PathBuf::from(i.to_string())).collect();
+            let ranked: Vec<_> = labels
+                .iter()
+                .take(hits)
+                .map(|p| Score {
+                    doc_path: p.clone(),
+                    score: 0.0,
+                })
+                .collect();
+            let report = evaluate_query_at_k(&ranked, &labels, k);
+            assert_eq!(report.f1_at_k, 2.0 * hits as f64 / (k + 12) as f64);
+        }
+    }
 }

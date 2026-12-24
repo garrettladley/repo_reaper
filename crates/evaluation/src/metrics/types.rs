@@ -31,6 +31,9 @@ pub struct Evaluation {
     pub k: usize,
     pub precision_at_k: f64,
     pub recall_at_k: f64,
+    /// Mean of per-query harmonic means. Absent in legacy reports.
+    #[serde(default)]
+    pub f1_at_k: f64,
     pub mean_average_precision: f64,
     pub mean_reciprocal_rank: f64,
     pub normalized_discounted_cumulative_gain: f64,
@@ -42,6 +45,7 @@ impl Evaluation {
             k,
             precision_at_k: 0.0,
             recall_at_k: 0.0,
+            f1_at_k: 0.0,
             mean_average_precision: 0.0,
             mean_reciprocal_rank: 0.0,
             normalized_discounted_cumulative_gain: 0.0,
@@ -168,10 +172,11 @@ impl fmt::Display for Evaluation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "P@{k}: {p_at_k:.4}\nR@{k}: {r_at_k:.4}\nMAP@{k}: {map:.4}\nMRR@{k}: {mrr:.4}\nNDCG@{k}: {ndcg:.4}",
+            "P@{k}: {p_at_k:.4}\nR@{k}: {r_at_k:.4}\nF1@{k}: {f1:.4}\nMAP@{k}: {map:.4}\nMRR@{k}: {mrr:.4}\nNDCG@{k}: {ndcg:.4}",
             k = self.k,
             p_at_k = self.precision_at_k,
             r_at_k = self.recall_at_k,
+            f1 = self.f1_at_k,
             map = self.mean_average_precision,
             mrr = self.mean_reciprocal_rank,
             ndcg = self.normalized_discounted_cumulative_gain,

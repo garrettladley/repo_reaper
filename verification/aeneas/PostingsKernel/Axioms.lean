@@ -1,3 +1,4 @@
+import PostingsKernel.Retrieval
 import PostingsKernel.Proofs
 
 /-! Fails the build on `sorry` or any non-standard axiom. -/

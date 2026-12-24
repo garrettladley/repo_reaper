@@ -1,0 +1,31 @@
+import PostingsKernel.Generated
+
+/-! Exact file-level metric specification. Floating-point rounding is outside this model. -/
+namespace Retrieval
+
+/-- A repeated path cannot increase the hit count. The cutoff is a slot budget. -/
+theorem f1_bounds {α : Type} [DecidableEq α] (returned relevant : Finset α)
+    (k : ℕ) (budget : returned.card ≤ k) :
+    2 * (returned ∩ relevant).card ≤ k + relevant.card := by
+  have h1 : (returned ∩ relevant).card ≤ returned.card :=
+    Finset.card_le_card Finset.inter_subset_left
+  have h2 : (returned ∩ relevant).card ≤ relevant.card :=
+    Finset.card_le_card Finset.inter_subset_right
+  omega
+
+/-- The single-pass count formula equals the harmonic mean of precision and recall. -/
+theorem f1_harmonic (hits k gold : ℚ) (hk : k ≠ 0) (hg : gold ≠ 0)
+    (hd : k + gold ≠ 0) :
+    2 * hits / (k + gold) =
+      2 * (hits / k) * (hits / gold) / (hits / k + hits / gold) := by
+  by_cases h : hits = 0
+  · simp [h]
+  rw [div_add_div _ _ hk hg, div_div_eq_mul_div]
+  have denom : hits * gold + k * hits ≠ 0 := by
+    rw [show hits * gold + k * hits = hits * (k + gold) by ring]
+    exact mul_ne_zero h hd
+  apply (div_eq_div_iff hd denom).mpr
+  rw [mul_div_assoc' 2 hits k, div_mul_div_comm, div_mul_cancel₀ _ (mul_ne_zero hk hg)]
+  ring
+
+end Retrieval

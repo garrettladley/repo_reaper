@@ -47,6 +47,7 @@ struct QueryEvaluationDelta {
 struct EvaluationDelta {
     precision_at_k: MetricDelta,
     recall_at_k: MetricDelta,
+    f1_at_k: Option<MetricDelta>,
     mean_average_precision: MetricDelta,
     mean_reciprocal_rank: MetricDelta,
     normalized_discounted_cumulative_gain: MetricDelta,
@@ -393,6 +394,9 @@ fn compare_evaluations(baseline: &Evaluation, current: &Evaluation) -> Evaluatio
     EvaluationDelta {
         precision_at_k: metric_delta(baseline.precision_at_k, current.precision_at_k),
         recall_at_k: metric_delta(baseline.recall_at_k, current.recall_at_k),
+        // Legacy reports can have positive precision but no recorded macro F1.
+        f1_at_k: (baseline.f1_at_k > 0.0 || baseline.precision_at_k == 0.0)
+            .then(|| metric_delta(baseline.f1_at_k, current.f1_at_k)),
         mean_average_precision: metric_delta(
             baseline.mean_average_precision,
             current.mean_average_precision,
@@ -447,6 +451,10 @@ fn push_key_metric_regressions(
 ) {
     for (metric, value) in [
         ("recall_at_k", delta.recall_at_k.delta),
+        (
+            "f1_at_k",
+            delta.f1_at_k.as_ref().map_or(0.0, |metric| metric.delta),
+        ),
         ("mean_average_precision", delta.mean_average_precision.delta),
         ("mean_reciprocal_rank", delta.mean_reciprocal_rank.delta),
         (
@@ -468,6 +476,9 @@ fn print_evaluation_comparison(comparison: &EvaluationComparison) {
     println!("file retrieval aggregate deltas:");
     print_metric_delta("P", &comparison.file_retrieval.aggregate.precision_at_k);
     print_metric_delta("R", &comparison.file_retrieval.aggregate.recall_at_k);
+    if let Some(f1) = &comparison.file_retrieval.aggregate.f1_at_k {
+        print_metric_delta("F1", f1);
+    }
     print_metric_delta(
         "MAP",
         &comparison.file_retrieval.aggregate.mean_average_precision,
