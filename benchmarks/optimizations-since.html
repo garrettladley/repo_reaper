@@ -1,0 +1,454 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>repo_reaper · Performance since the previous run</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --ink: var(--foreground, CanvasText);
+      --quiet: var(--muted-foreground, color-mix(in srgb, var(--ink) 70%, transparent));
+      --copy: color-mix(in srgb, var(--quiet) 65%, var(--ink));
+      --line: var(--border, color-mix(in srgb, var(--ink) 18%, transparent));
+      --old: color-mix(in srgb, var(--ink) 46%, transparent);
+      --new: var(--chart-2, light-dark(teal, mediumturquoise));
+      --tint: color-mix(in srgb, var(--new) 9%, transparent);
+      --soft: color-mix(in srgb, var(--ink) 6%, transparent);
+      --mono: var(--font-mono, ui-monospace, monospace);
+      --round: var(--radius, 10px);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 14px/1.48 var(--font-sans, system-ui, sans-serif);
+      font-variant-numeric: tabular-nums;
+      color: var(--ink);
+    }
+    main { max-width: 920px; margin: auto; }
+    h2, h3, p, figure, ol, ul { margin: 0; }
+    button, summary { color: inherit; font: inherit; cursor: pointer; }
+    button:focus-visible, summary:focus-visible { outline: 2px solid var(--ring, Highlight); outline-offset: 3px; }
+    code, .legend { font: 12px/1.5 var(--mono); }
+    .comparison { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+    .workloads { display: flex; gap: 4px; font-size: 12px; }
+    .workloads button {
+      border: 1px solid transparent;
+      border-radius: var(--round);
+      padding: 6px 10px;
+      font-weight: 550;
+      background: none;
+      color: var(--copy);
+    }
+    .workloads button:hover { background: var(--soft); }
+    .workloads button[aria-pressed="true"] { background: var(--tint); border-color: var(--new); color: var(--ink); }
+    .legend { display: flex; gap: 8px 18px; align-items: center; flex-wrap: wrap; }
+    .legend span { display: inline-flex; align-items: center; gap: 7px; }
+    .legend span::before { content: ""; width: 14px; height: 7px; border-radius: 2px; background: var(--series); }
+    .baseline { --series: var(--old); }
+    .candidate { --series: var(--new); }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px 0;
+      margin: 18px 0 10px;
+    }
+    .metric { min-width: 0; padding-inline: clamp(11px, 2.5vw, 24px); }
+    .metric:first-child { padding-left: 0; }
+    .metric:last-child { padding-right: 0; }
+    .metric + .metric { border-left: 1px solid var(--line); }
+    .metric h3 { font-size: 13px; font-weight: 550; color: var(--quiet); }
+    .change { margin: 2px 0 10px; font-size: clamp(24px, 4.1vw, 34px); font-weight: 640; line-height: 1.24; letter-spacing: -.04em; }
+    .change small { font-size: 0.54em; font-weight: 500; letter-spacing: -.01em; }
+    .plot { display: grid; grid-template-columns: 1fr auto; gap: 6px 9px; align-items: center; }
+    .track { height: 8px; border-radius: 2px; background: var(--soft); }
+    .bar { display: block; height: 100%; width: var(--width, 0); border-radius: inherit; background: var(--series); }
+    .value { font-size: 12px; line-height: 1.3; text-align: right; white-space: nowrap; }
+    .value.baseline, .scope, .details { color: var(--quiet); }
+    .value.candidate { font-weight: 600; }
+    .scope { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px 12px; font-size: 12px; }
+    details { font-size: 13px; margin-top: 8px; }
+    summary { width: fit-content; font-weight: 550; }
+    summary::marker { color: var(--quiet); }
+    .details { margin: 8px 0 6px; }
+    .details p + p { margin-top: 6px; }
+    .details { color: var(--copy); }
+    .table-frame { overflow-x: auto; }
+    caption { text-align: left; font-weight: 600; font-size: 13px; padding: 4px 0; color: var(--ink); }
+    .lesson .bench { font-size: 12px; margin-top: 6px; color: var(--copy); font-variant-numeric: tabular-nums; }
+    .lesson .bench b { color: var(--ink); font-weight: 620; }
+    .metric .pending { font-size: 18px; color: var(--quiet); }
+    [hidden] { display: none; }
+    table { border-collapse: collapse; font-size: 12px; margin-top: 10px; text-align: right; width: min(100%, 470px); }
+    th, td { padding: 4px 0 4px 7px; border-bottom: 1px solid var(--line); }
+    th { font-weight: 550; }
+    th:first-child { text-align: left; padding-left: 0; }
+    td { white-space: nowrap; }
+    .flow { border-top: 1px solid var(--line); margin: 19px 0 0; padding-top: 16px; }
+    .heading { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+    h2 { font-size: 17px; letter-spacing: -.022em; font-weight: 630; }
+    .hint { color: var(--quiet); font-size: 12px; }
+    ol { padding: 0; list-style: none; display: grid; grid-template-columns: repeat(4, 1fr); gap: clamp(14px, 4.3vw, 36px); margin-top: 12px; }
+    li { position: relative; min-width: 0; }
+    li + li::before {
+      content: "";
+      position: absolute;
+      right: calc(100% + clamp(3px, .75vw, 6px));
+      top: 32px;
+      width: clamp(8px, 2.8vw, 24px);
+      height: 10px;
+      background: var(--old);
+      clip-path: polygon(0 42%, 68% 42%, 68% 0, 100% 50%, 68% 100%, 68% 58%, 0 58%);
+    }
+    .step { width: 100%; padding: 0; font-size: 13px; font-weight: 550; line-height: 1.28; border: 0; background: transparent; text-wrap: balance; }
+    .step svg {
+      display: block;
+      width: 100%;
+      height: 74px;
+      margin-bottom: 7px;
+      color: var(--quiet);
+      border: 1px solid var(--line);
+      border-radius: var(--round);
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.7;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .hot { color: var(--new); }
+    .step:hover svg { background: var(--soft); }
+    .step[aria-pressed="true"] svg { color: var(--ink); background: var(--tint); border-color: var(--new); }
+    .step[aria-pressed="true"] { font-weight: 700; }
+    .lesson { margin: 15px 0 16px; padding-left: 13px; border-left: 3px solid var(--new); }
+    .lesson strong { display: block; font-size: 14px; font-weight: 620; margin-bottom: 2px; }
+    .lesson p { font-size: 13px; color: var(--copy); }
+    .checks { display: flex; gap: 9px; align-items: flex-start; padding-top: 12px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--copy); }
+    .checks svg { flex: none; margin-top: 1px; }
+    .checks strong { color: var(--ink); font-weight: 600; }
+    @media (max-width: 565px) {
+      .legend { gap: 4px 14px; font-size: 11px; }
+      .comparison { gap: 9px; }
+      .workloads { width: 100%; }
+      .workloads button { flex: 1; padding-inline: 3px; }
+      .change small { font-size: .58em; }
+      .plot { gap: 5px 7px; }
+      .value { font-size: 11px; }
+      .details table { font-size: 11px; }
+      .metrics { grid-template-columns: minmax(0, 1fr); gap: 0; margin: 8px 0; }
+      .metric, .metric + .metric { padding: 10px 0; border: 0; display: grid; grid-template-columns: minmax(110px, 38%) 1fr; column-gap: 12px; align-items: center; }
+      .metric + .metric { border-top: 1px solid var(--line); }
+      .metric h3 { font-size: 12px; }
+      .change { grid-column: 1; font-size: clamp(20px, 6.6vw, 26px); margin: 0; }
+      .plot { grid-column: 2; grid-row: 1 / 3; }
+      .scope { display: grid; }
+      h2 { font-size: 16px; }
+      .step { font-size: 12px; }
+      .step svg { height: 54px; }
+      li + li::before { top: 22px; }
+    }
+    @media (max-width: 310px) {
+      .metric, .metric + .metric { display: block; }
+      .plot { margin-top: 6px; }
+      ol { grid-template-columns: 1fr 1fr; }
+      li:nth-child(3)::before { display: none; }
+    }
+    @media print {
+      .lesson[hidden], details > .details { display: block; }
+      .workloads button[aria-pressed="false"] { display: none; }
+      summary, .hint { display: none; }
+      * { print-color-adjust: exact; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <figure aria-label="Search performance since the previous run">
+    <figcaption class="comparison">
+      <div class="legend">
+        <span class="baseline" id="old"></span>
+        <span class="candidate" id="new"></span>
+      </div>
+      <div class="workloads" role="group" aria-label="Choose a workload">
+        <button type="button" aria-controls="measurements" aria-pressed="true" data-set="xl">Mixed XL</button>
+        <button type="button" aria-controls="measurements" aria-pressed="false" data-set="huge">Mixed huge</button>
+        <button type="button" aria-controls="measurements" aria-pressed="false" data-set="original">Original</button>
+      </div>
+    </figcaption>
+    <div id="measurements">
+      <div class="metrics" id="metrics" aria-live="polite"></div>
+      <div class="scope">
+        <span id="workload"></span>
+        <span id="sample"></span>
+      </div>
+      <details>
+        <summary>Measurement details</summary>
+        <div class="details">
+          <p id="method"></p>
+          <p id="recall"></p>
+          <div class="table-frame" id="scores"></div>
+          <div class="table-frame" id="fixes"></div>
+          <p id="fixes-note"></p>
+          <div class="table-frame" id="timings"></div>
+          <p>Criterion measured 4,096 seeded files with one worker. Each time averages two estimates per build, run in A–B–B–A order. Each comparison includes all changes between builds.</p>
+        </div>
+      </details>
+    </div>
+  </figure>
+
+  <section class="flow" aria-label="Changes to ranked search">
+    <div class="heading">
+      <h2>How search changed</h2>
+      <span class="hint">Select a step to explore</span>
+    </div>
+    <ol>
+      <li>
+        <button class="step" type="button" aria-pressed="false" aria-controls="read">
+          <svg viewBox="0 0 104 66" aria-hidden="true">
+            <rect x="21" y="8" width="62" height="50" rx="4"/>
+            <path d="M30 16h15m-15 23h44m-44 7h32m-32 6h21" opacity=".54"/>
+            <rect class="hot" x="16" y="21" width="72" height="12" rx="2" fill="var(--tint)"/>
+            <path class="hot" d="M30 27h13m6 0h16m6 0h5" stroke-width="3"/>
+          </svg>
+          Read the query
+        </button>
+      </li>
+      <li>
+        <button class="step" type="button" aria-pressed="true" aria-controls="match">
+          <svg viewBox="0 0 104 66" aria-hidden="true">
+            <g opacity=".65">
+              <rect x="14" y="10" width="30" height="14" rx="3"/>
+              <rect x="60" y="10" width="30" height="14" rx="3"/>
+              <path d="M21 17h16m30 0h16M29 29l7 7m39-7-7 7"/>
+            </g>
+            <rect class="hot" x="18" y="40" width="68" height="16" rx="3" fill="var(--tint)"/>
+            <path class="hot" d="M27 48h20m6 0h11" stroke-width="3"/>
+            <path class="hot" d="M70 48l3 3 6-7" stroke-width="2.3"/>
+          </svg>
+          Match whole names
+        </button>
+      </li>
+      <li>
+        <button class="step" type="button" aria-pressed="false" aria-controls="pair">
+          <svg viewBox="0 0 104 66" aria-hidden="true">
+            <path d="M11 20h81M11 46h81" opacity=".35"/>
+            <g stroke-width="2" fill="var(--ink)" fill-opacity=".10">
+              <circle cx="15" cy="20" r="4"/><circle cx="53" cy="20" r="4"/>
+              <circle cx="90" cy="20" r="4"/><circle cx="24" cy="46" r="4"/>
+              <circle cx="61" cy="46" r="4"/>
+            </g>
+            <g class="hot" stroke-width="2">
+              <rect x="31" y="10" width="14" height="46" rx="7" fill="var(--tint)"/>
+              <rect x="68" y="10" width="14" height="46" rx="7" fill="var(--tint)"/>
+              <path d="M38 24v18m37-18v18" stroke-dasharray="1 5"/>
+              <g fill="currentColor">
+                <circle cx="38" cy="20" r="3"/><circle cx="38" cy="46" r="3"/>
+                <circle cx="75" cy="20" r="3"/><circle cx="75" cy="46" r="3"/>
+              </g>
+            </g>
+          </svg>
+          Check phrases
+        </button>
+      </li>
+      <li>
+        <button class="step" type="button" aria-pressed="false" aria-controls="cut">
+          <svg viewBox="0 0 104 66" aria-hidden="true">
+            <g stroke-width="6">
+              <path class="hot" d="M18 14h64M18 26h48M18 38h38"/>
+              <path d="M18 52h18" opacity=".38"/>
+            </g>
+            <path d="M48 8v50" stroke-dasharray="2 4"/>
+            <path class="hot" d="M77 32l4 4 7-9" stroke-width="2.4"/>
+          </svg>
+          Skip weak matches
+        </button>
+      </li>
+    </ol>
+    <div aria-live="polite">
+      <div class="lesson" id="read" hidden>
+        <strong>Find the title inside a pasted issue.</strong>
+        <p>The ranker looks past labels like <code>Details:</code> to give the heading more weight. A compact Unicode table tells the scanner which characters form words and when to convert them to lowercase.</p>
+      </div>
+      <div class="lesson" id="match">
+        <strong>Give a complete match extra weight.</strong>
+        <p>A search for <code>retryBatch</code> favors files containing that name. A search for <code>"retry batch"</code> rewards adjacent words in that order. Files matching only some words can still appear.</p>
+      </div>
+      <div class="lesson" id="pair" hidden>
+        <strong>Check positions only where both words occur.</strong>
+        <p>For a two-word phrase, the ranker can walk both sorted file lists together. It stops counting after the second match in a file because further matches cannot raise the phrase bonus.</p>
+      </div>
+      <div class="lesson" id="cut" hidden>
+        <strong>Skip work once a file cannot reach the top ten.</strong>
+        <p>Once ten files qualify, the ranker can skip metadata for a candidate whose best possible score falls below tenth place. It still checks ties so the file path can decide the order.</p>
+      </div>
+    </div>
+  </section>
+  <div class="checks">
+    <svg class="hot" width="17" height="18" viewBox="0 0 18 19" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true">
+      <path d="M9 1 16 4v5c0 4-4 7-7 9-3-2-7-5-7-9V4Z M5 9l3 3 5-6" stroke-linejoin="round"/>
+    </svg>
+    <p><strong>Correctness checks.</strong> Verus checks how the search finds the next shared file. Lean checks the score bound. Rust tests compare paths and scores with a full sort.</p>
+  </div>
+</main>
+<script>
+  const study = {
+    "refs": ["d8b2047","614fb53"],
+    "xl": {"runs":5,"ms":[7627.384208,5657.499625],"mib":[405.484375,401.03125],"recall":[0.713712904188366,0.9805599878704726],"map":[0.5769087625312764,0.949357318315921],"f1":[0.22250281494734953,0.3049825919587446],"identifiers":9483,"fragments":6901,"targets":34762},
+    "huge": {"runs":3,"ms":[93984.130583,68097.446334],"mib":[1715.921875,1728.34375],"recall":[0.5537436591254327,0.9679666186135899],"map":[0.446881656257474,0.930109410217472],"f1":[0.20178698913325474,0.3463811267483406],"identifiers":8192,"fragments":8192,"targets":41606},
+    "original": {"runs":17,"ms":[177.16775,175.010166],"mib":[18.78125,18.609375],"recall":[0.8753872633390706,0.8753872633390706],"map":[0.7003944348823867,0.7003944348823867],"f1":[0.19347592365608704,0.19347592365608704]},
+    "issues": {"count":135,"repos":53,"recall":[0.6984642925208963,0.7217347327724686],"map":[0.4788049135463219,0.4957793070773192],"f1":[0.20940835023185042,0.2165420969882387]},
+    "criterion": {"path":[227.85500000000002,66.458],"phrase":[449.28,137.85],"identifier":[66.2485,49.449],"issue":[440.485,393.52]}
+  };
+
+  const byId = id => document.getElementById(id);
+  const names = ["Previous", "Current"];
+  const number = (value, digits = 1) => value.toLocaleString("en-US", {
+    minimumFractionDigits: digits, maximumFractionDigits: digits
+  });
+  const valid = (pair, score = false) => pair.length === 2 && pair.every(n =>
+    Number.isFinite(n) && (score ? n >= 0 && n <= 1 : n > 0));
+  const points = (a, b) => {
+    if (a === b) return "0";
+    const diff = Math.abs(b - a) * 100;
+    return (b > a ? "+" : "−") + (diff < .01 ? "<0.01" : number(diff, diff < 1 ? 2 : 1));
+  };
+  const relative = (a, b) => {
+    const diff = 100 * Math.abs(b / a - 1);
+    return (diff > 0 && diff < .1 ? "<0.1" : number(diff)) + "%";
+  };
+  const percent = n => number(n * 100, 2) + "%";
+  const join = parts => parts.filter(Boolean).join(" · ");
+  const steps = [...document.querySelectorAll(".step")];
+  const buttons = [...document.querySelectorAll(".workloads button")];
+
+  function element(tag, css, value) {
+    const node = document.createElement(tag);
+    node.className = css;
+    if (value !== undefined) node.textContent = value;
+    return node;
+  }
+
+  function metric(title, pair, format, score = false) {
+    const ready = valid(pair, score);
+    const [a, b] = pair;
+    const [delta, suffix] = !ready ? ["Pending", ""] : a === b ? ["Unchanged", ""]
+      : score ? [points(a, b), "pts"] : [relative(a, b), b < a ? "less" : "more"];
+    const card = element("section", "metric");
+    const headline = element("p", ready ? "change" : "change pending", delta);
+    if (suffix) headline.append(" ", element("small", "", suffix));
+    const plot = element("div", "plot");
+    const max = score ? 1 : Math.max(a, b);
+    pair.forEach((n, i) => {
+      const series = i === 0 ? "baseline" : "candidate";
+      const track = element("span", "track " + series);
+      const bar = element("i", "bar");
+      if (ready) bar.style.setProperty("--width", 100 * n / max + "%");
+      track.append(bar);
+      const label = element("span", "value " + series, Number.isFinite(n) ? format(n) : "—");
+      label.setAttribute("aria-label", names[i] + " " + label.textContent);
+      plot.append(track, label);
+    });
+    card.append(element("h3", "", title), headline, plot);
+    return card;
+  }
+
+  function table(target, caption, rows, isScore) {
+    const output = element("table", "");
+    output.createCaption().textContent = caption;
+    const head = output.createTHead().insertRow();
+    for (const column of ["Metric", ...names, "Change"]) {
+      const th = element("th", "", column);
+      th.scope = "col";
+      head.append(th);
+    }
+    const body = output.createTBody();
+    for (const [name, pair] of rows) {
+      const row = body.insertRow();
+      const heading = element("th", "", name);
+      heading.scope = "row";
+      row.append(heading);
+      for (const n of pair) {
+        row.insertCell().textContent = !Number.isFinite(n) ? "—" : isScore ? percent(n) : number(n) + " µs";
+      }
+      const [a, b] = pair;
+      row.insertCell().textContent = !valid(pair, isScore) ? "Pending" : isScore
+        ? points(a, b) + " pts" : (b === a ? "" : b > a ? "+" : "−") + relative(a, b);
+    }
+    byId(target).replaceChildren(output);
+  }
+
+  const scores = run => [["Recall@10", run.recall], ["MAP@10", run.map], ["F1@10", run.f1]];
+  const examples = [
+    ["read", "Issue", study.criterion.issue],
+    ["match", "Identifier", study.criterion.identifier],
+    ["pair", "Common phrase", study.criterion.phrase],
+    ["cut", "Path", study.criterion.path]
+  ];
+
+  function showWorkload(button) {
+    const key = button.dataset.set;
+    const run = study[key];
+    const original = key === "original";
+    const files = key === "huge" ? "131,072" : "16,384";
+    for (const item of buttons) item.setAttribute("aria-pressed", item === button);
+    byId("metrics").replaceChildren(
+      metric(original ? "Time per search" : "Time per batch", run.ms,
+        n => original ? number(n) + " ms" : number(n / 1000, 2) + " s"),
+      metric("Peak RSS", run.mib, n => number(n) + " MiB"),
+      metric(original ? "Issue recall@10" : "Lookup recall@10", run.recall, percent, true)
+    );
+    byId("workload").textContent = original ? "16,384 seeded files · 83 issues from 19 projects"
+      : "16,384 queries · " + files + " files · 56 projects";
+    byId("sample").textContent = join([original ? "3 workers" : "1 worker",
+      run.runs ? run.runs + (run.runs === 1 ? " paired run" : " paired runs") : "Timing pending"]);
+    byId("method").textContent = "Median wall time and peak resident memory from alternating release builds. "
+      + (original
+        ? "Each fresh process indexed the seeded tree and searched for “order status job”."
+        : "Each fresh process indexed the source tree, ranked all 16,384 queries and wrote the evaluation report.");
+    byId("recall").textContent = original
+      ? "The original retrieval panel averages 83 development issues from SWE-bench Verified and Multilingual. Recall counts the fraction of changed files in the first ten results on each pre-fix tree."
+      : "This development set has " + number(run.identifiers, 0) + " identifiers and "
+        + number(run.fragments, 0) + " quoted fragments. An independent scan labeled "
+        + number(run.targets, 0) + " query–file pairs. It keeps queries matching one to ten files and at most 64 lines. Recall averages the share of matching files found in the top ten. Each size has its own query bank.";
+    table("scores", original ? "Original issue panel · average by issue" : "Mixed lookups · average by query", scores(run), true);
+  }
+
+  function showLesson(button) {
+    for (const step of steps) {
+      step.setAttribute("aria-pressed", step === button);
+      byId(step.getAttribute("aria-controls")).hidden = step !== button;
+    }
+  }
+
+  function connect(group, show) {
+    group.forEach((button, index) => {
+      button.addEventListener("click", () => show(button));
+      button.addEventListener("keydown", event => {
+        const next = {ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: group.length - 1}[event.key];
+        if (!Number.isInteger(next)) return;
+        event.preventDefault();
+        const chosen = group[(next + group.length) % group.length];
+        chosen.focus();
+        show(chosen);
+      });
+    });
+  }
+
+  byId("old").textContent = names[0] + " " + study.refs[0];
+  byId("new").textContent = names[1] + " " + study.refs[1];
+  table("fixes", "Broader issue panel · average by project", scores(study.issues), true);
+  byId("fixes-note").textContent = "This development panel includes the original issues. Each of the "
+    + study.issues.repos + " projects has equal weight across " + study.issues.count + " pre-fix issues.";
+  table("timings", "Large fixture · time per query", examples.map(([, label, pair]) => [label, pair]), false);
+  for (const [id, label, pair] of examples) {
+    if (!valid(pair)) continue;
+    const line = element("p", "bench", label + " · ");
+    line.append(element("b", "", number(pair[0]) + " → " + number(pair[1]) + " µs"));
+    line.append(" · both builds on the large fixture");
+    byId(id).append(line);
+  }
+  connect(buttons, showWorkload);
+  connect(steps, showLesson);
+  showWorkload(buttons[0]);
+</script>
+</body>
+</html>

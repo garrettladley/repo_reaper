@@ -4,6 +4,12 @@ This is a **localization** benchmark. The outcome is whether a search finds code
 changed by the fix. The benchmark measures file and excerpt retrieval. It does
 not grade patches or tests, or use observed clicks.
 
+The [comparison with main](optimizations.html) and the
+[follow-up comparison](optimizations-since.html) are self-contained
+interactive snapshots. The follow-up reruns both builds on each
+workload, including the original seeded tree. Compare timings within
+a snapshot because host load and filesystem caches change between runs.
+
 ## Reproduce
 
 Build the binary and keep a copy per experiment. Python 3.9+, Git, curl, ripgrep
