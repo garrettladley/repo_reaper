@@ -11,6 +11,7 @@ macro_rules! proof {
 
 mod batch;
 pub use batch::batch_width;
+pub mod bit_matrix;
 mod context;
 pub use context::LineBudget;
 mod coverage;

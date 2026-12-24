@@ -40,7 +40,7 @@ mutant() {
         return
     fi
 
-    output=$("$here/run.sh" "$work/$name/lib.rs" 2>&1) || status=$?
+    output=$("$here/run.sh" "$work/$name/lib.rs" --num-threads "${VERUS_THREADS:-3}" 2>&1) || status=$?
     if [[ $status -eq 0 ]]; then
         fail "$name" "mutant verifies"
     elif ! grep -Eq '^verification results:: [0-9]+ verified, [1-9][0-9]* errors' <<<"$output" ||
@@ -115,6 +115,8 @@ mutant first-branch-is-required required_literal \
         Shape::Alternate(arms) => if arms.is_empty() { empty } else { required_literal(&arms[0]) },' literal
 
 kernel=$here/../../crates/search-kernel/src
+mutant omit-transpose-stage transpose64 'exchange_8(rows);' 'exchange_4(rows);' bit_matrix
+mutant miss-exchange-row exchange 'rows[j] ^= changed;' 'rows[j] ^= 0;' bit_matrix
 mutant equal-key-skipped lower_bound 'rows[mid].0 < key' 'rows[mid].0 <= key' ordered
 mutant skip-common-key next_common 'a[i].0 < b[j].0' 'a[i].0 <= b[j].0' ordered
 mutant cross-smaller-key next_common 'b[j].0 < a[i].0' 'b[j].0 > a[i].0' ordered
