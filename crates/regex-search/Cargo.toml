@@ -8,6 +8,7 @@ license = "MIT"
 workspace = true
 
 [dependencies]
+tempfile.workspace = true
 repo-reaper-documents.workspace = true
 repo-reaper-fs-walk.workspace = true
 repo-reaper-postings-kernel.workspace = true
@@ -20,4 +21,3 @@ thiserror.workspace = true
 
 [dev-dependencies]
 quickcheck = { version = "^1.1", default-features = false }
-tempfile.workspace = true

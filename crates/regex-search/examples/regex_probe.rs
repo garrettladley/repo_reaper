@@ -26,14 +26,18 @@ fn main() {
         let scan_us = start.elapsed().as_micros();
         assert_eq!(found.matches, reference);
 
+        let start = Instant::now();
         let masked = index.experimental_masked_candidates_for_literal(&query);
+        let masked_us = start.elapsed().as_micros();
+        let start = Instant::now();
         let sparse = index.experimental_sparse_ngram_candidates_for_literal(&query);
+        let sparse_us = start.elapsed().as_micros();
         for row in &reference {
             let id = index.doc_id(&row.path).unwrap();
             assert!(masked.contains(&id) && sparse.contains(&id));
         }
         println!(
-            "literal={query:?} candidates={} masked={} sparse={} matches={} indexed_us={indexed_us} scan_us={scan_us}",
+            "literal={query:?} candidates={} masked={} sparse={} matches={} indexed_us={indexed_us} scan_us={scan_us} masked_us={masked_us} sparse_us={sparse_us}",
             found.candidate_count,
             masked.len(),
             sparse.len(),

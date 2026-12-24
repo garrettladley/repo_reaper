@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     fs::{self, File},
     hash::{Hash, Hasher},
-    io::{self, Write},
+    io::{self, BufWriter, Write},
     ops::Range,
     path::{Path, PathBuf},
 };
@@ -34,47 +34,68 @@ impl MmapRegexPostings {
         directory: impl AsRef<Path>,
         postings: &HashMap<Trigram, BTreeSet<DocId>>,
     ) -> Result<(), RegexPostingsError> {
-        fs::create_dir_all(directory.as_ref())?;
-        let lookup_path = directory.as_ref().join(LOOKUP_FILE_NAME);
-        let postings_path = directory.as_ref().join(POSTINGS_FILE_NAME);
+        Self::write_lists(
+            directory.as_ref(),
+            postings
+                .iter()
+                .map(|(gram, rows)| (gram, rows.iter().map(|id| id.as_u32()))),
+        )
+    }
 
-        let mut lookup_entries = postings
-            .iter()
-            .map(|(trigram, doc_ids)| LookupEntry {
-                hash: trigram_hash(trigram),
-                offset: 0,
-                doc_count: doc_ids.len() as u64,
-                doc_ids,
+    pub(crate) fn write_masked(
+        directory: impl AsRef<Path>,
+        postings: &super::candidate_mask::Postings,
+    ) -> Result<(), RegexPostingsError> {
+        Self::write_lists(
+            directory.as_ref(),
+            postings
+                .iter()
+                .map(|(gram, rows)| (gram, rows.iter().map(|&(id, _)| id))),
+        )
+    }
+
+    fn write_lists<'a, L: ExactSizeIterator<Item = u32>>(
+        directory: &Path,
+        postings: impl Iterator<Item = (&'a Trigram, L)>,
+    ) -> Result<(), RegexPostingsError> {
+        fs::create_dir_all(directory)?;
+        let mut entries = postings
+            .map(|(gram, ids)| LookupEntry {
+                hash: trigram_hash(gram),
+                gram: *gram,
+                ids,
             })
             .collect::<Vec<_>>();
-        lookup_entries.sort_by(|left, right| {
-            left.hash
-                .cmp(&right.hash)
-                .then_with(|| left.doc_ids.cmp(right.doc_ids))
-        });
-
-        let mut postings_file = File::create(postings_path)?;
-        postings_file.write_all(POSTINGS_MAGIC)?;
-        write_u64(&mut postings_file, lookup_entries.len() as u64)?;
-
-        let mut offset = HEADER_LEN as u64;
-        for entry in &mut lookup_entries {
-            entry.offset = offset;
-            for doc_id in entry.doc_ids {
-                write_u32(&mut postings_file, doc_id.as_u32())?;
+        entries.sort_unstable_by_key(|item| (item.hash, item.gram));
+        // Never truncate the backing file of a live mapping.
+        let mut lists = tempfile::NamedTempFile::new_in(directory)?;
+        let mut keys = tempfile::NamedTempFile::new_in(directory)?;
+        {
+            let mut data = BufWriter::new(lists.as_file_mut());
+            let mut lookup = BufWriter::new(keys.as_file_mut());
+            data.write_all(POSTINGS_MAGIC)?;
+            write_u64(&mut data, entries.len() as u64)?;
+            lookup.write_all(LOOKUP_MAGIC)?;
+            write_u64(&mut lookup, entries.len() as u64)?;
+            let mut offset = HEADER_LEN as u64;
+            for entry in entries {
+                let count = entry.ids.len() as u64;
+                write_u64(&mut lookup, entry.hash)?;
+                write_u64(&mut lookup, offset)?;
+                write_u64(&mut lookup, count)?;
+                for id in entry.ids {
+                    write_u32(&mut data, id)?;
+                }
+                offset += count * DOC_ID_LEN as u64;
             }
-            offset += entry.doc_count * DOC_ID_LEN as u64;
+            data.flush()?;
+            lookup.flush()?;
         }
-
-        let mut lookup_file = File::create(lookup_path)?;
-        lookup_file.write_all(LOOKUP_MAGIC)?;
-        write_u64(&mut lookup_file, lookup_entries.len() as u64)?;
-        for entry in lookup_entries {
-            write_u64(&mut lookup_file, entry.hash)?;
-            write_u64(&mut lookup_file, entry.offset)?;
-            write_u64(&mut lookup_file, entry.doc_count)?;
-        }
-
+        lists
+            .persist(directory.join(POSTINGS_FILE_NAME))
+            .map_err(|e| e.error)?;
+        keys.persist(directory.join(LOOKUP_FILE_NAME))
+            .map_err(|e| e.error)?;
         Ok(())
     }
 
@@ -225,11 +246,10 @@ impl RegexPostingSource for MmapRegexPostings {
 }
 
 #[derive(Debug)]
-struct LookupEntry<'a> {
+struct LookupEntry<L> {
     hash: u64,
-    offset: u64,
-    doc_count: u64,
-    doc_ids: &'a BTreeSet<DocId>,
+    gram: Trigram,
+    ids: L,
 }
 
 #[derive(Debug)]

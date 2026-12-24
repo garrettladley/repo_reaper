@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     ops::Range,
     path::Path,
+    sync::OnceLock,
 };
 
 use repo_reaper_documents::{DocumentCatalog, DocumentMetadata, DocumentRegistry};
@@ -12,7 +13,7 @@ use super::{
     ExperimentalSparseNgramComparison, FileSystemCorpus, LiteralSearchResult, MmapRegexPostings,
     RegexCandidatePlan, RegexCandidateSelection, RegexCorpus, RegexPostingsError, RegexSearchMatch,
     Trigram,
-    candidate_mask::RegexCandidateMask,
+    candidate_mask::{self, Postings},
     line_range_for_match, plan_pattern, planner,
     sparse_ngram::{SparseNgram, sparse_covering_ngrams, sparse_ngrams},
 };
@@ -20,9 +21,8 @@ use super::{
 #[derive(Debug)]
 pub struct TrigramIndex<C = FileSystemCorpus> {
     corpus: C,
-    postings: HashMap<Trigram, BTreeSet<DocId>>,
-    sparse_postings: HashMap<SparseNgram, BTreeSet<DocId>>,
-    masks: RegexCandidateMask,
+    postings: Postings,
+    sparse: OnceLock<SparseIndex>,
     documents: DocumentRegistry,
     doc_ids_by_path: Vec<DocId>,
 }
@@ -39,37 +39,44 @@ where
 {
     pub fn with_corpus(corpus: C) -> Self {
         let mut documents = DocumentRegistry::new();
-        let mut postings: HashMap<Trigram, BTreeSet<DocId>> = HashMap::new();
-        let mut sparse_postings: HashMap<SparseNgram, BTreeSet<DocId>> = HashMap::new();
-        let mut masks = RegexCandidateMask::default();
-        let mut corpus_documents = corpus.documents();
-        corpus_documents.sort_by(|left, right| left.path.cmp(&right.path));
-
-        for document in &corpus_documents {
-            insert_document(
-                &mut documents,
-                &mut postings,
-                &mut sparse_postings,
-                &mut masks,
-                document.path.clone(),
-                &document.content,
-            );
-        }
-
-        let doc_ids_by_path = sorted_doc_ids(&corpus_documents, &documents);
+        let mut postings = Postings::new();
+        let mut doc_ids_by_path = Vec::new();
+        corpus.visit_documents(|doc| {
+            let id = insert_document(&mut documents, &mut postings, doc.path, &doc.content);
+            doc_ids_by_path.push(id);
+        });
 
         Self {
             corpus,
             postings,
-            sparse_postings,
-            masks,
+            sparse: OnceLock::new(),
             documents,
             doc_ids_by_path,
         }
     }
 
-    pub fn postings(&self, trigram: &Trigram) -> Option<&BTreeSet<DocId>> {
-        self.postings.get(trigram)
+    pub fn postings(&self, trigram: &Trigram) -> Option<BTreeSet<DocId>> {
+        self.postings
+            .get(trigram)
+            .map(|rows| rows.iter().map(|&(id, _)| DocId::from_u32(id)).collect())
+    }
+
+    fn sparse(&self) -> &SparseIndex {
+        self.sparse.get_or_init(|| {
+            let mut sparse = SparseIndex::default();
+            for &id in &self.doc_ids_by_path {
+                match self
+                    .document(id)
+                    .and_then(|doc| self.corpus.read_document(&doc.path))
+                {
+                    Some(text) => sparse.add(id, &text),
+                    None => {
+                        sparse.unavailable.insert(id);
+                    }
+                }
+            }
+            sparse
+        })
     }
 
     pub fn document(&self, doc_id: DocId) -> Option<&DocumentMetadata> {
@@ -95,13 +102,13 @@ where
             let doc_id = insert_document(
                 &mut self.documents,
                 &mut self.postings,
-                &mut self.sparse_postings,
-                &mut self.masks,
                 path.to_path_buf(),
                 &content,
             );
             self.doc_ids_by_path.push(doc_id);
-            self.doc_ids_by_path.sort();
+            if let Some(sparse) = self.sparse.get_mut() {
+                sparse.add(doc_id, &content);
+            }
         }
     }
 
@@ -118,16 +125,10 @@ where
     fn remove_document_from_postings(&mut self, path: &Path) -> Option<DocId> {
         let metadata = self.documents.remove(path)?;
 
-        for postings in self.postings.values_mut() {
-            postings.remove(&metadata.id);
+        candidate_mask::discard(&mut self.postings, metadata.id);
+        if let Some(sparse) = self.sparse.get_mut() {
+            sparse.remove(metadata.id);
         }
-        self.postings.retain(|_, postings| !postings.is_empty());
-        for postings in self.sparse_postings.values_mut() {
-            postings.remove(&metadata.id);
-        }
-        self.sparse_postings
-            .retain(|_, postings| !postings.is_empty());
-        self.masks.remove_document(metadata.id);
         Some(metadata.id)
     }
 
@@ -148,14 +149,14 @@ where
     pub fn experimental_masked_candidates_for_regex(&self, pattern: &str) -> BTreeSet<DocId> {
         let plain_candidates = self.candidates_for_regex(pattern);
         match literal_pattern(pattern) {
-            Some(literal) => self.masks.filter_literal(&literal, &plain_candidates),
+            Some(literal) => candidate_mask::filter(&self.postings, &literal, plain_candidates),
             None => plain_candidates,
         }
     }
 
     pub fn experimental_masked_candidates_for_literal(&self, literal: &str) -> BTreeSet<DocId> {
         let plain_candidates = self.candidates_for_literal(literal);
-        self.masks.filter_literal(literal, &plain_candidates)
+        candidate_mask::filter(&self.postings, literal, plain_candidates)
     }
 
     pub fn experimental_sparse_ngram_candidates_for_literal(
@@ -163,7 +164,11 @@ where
         literal: &str,
     ) -> BTreeSet<DocId> {
         let query_ngrams = sparse_covering_ngrams(literal);
-        candidates_for_sparse_ngrams(&query_ngrams, &self.sparse_postings, &self.doc_ids_by_path)
+        let sparse = self.sparse();
+        let mut candidates =
+            candidates_for_sparse_ngrams(&query_ngrams, &sparse.postings, &self.doc_ids_by_path);
+        candidates.extend(&sparse.unavailable);
+        candidates
     }
 
     pub fn experimental_sparse_ngram_comparison_for_literal(
@@ -178,7 +183,7 @@ where
             classic_posting_lookups: trigrams(literal).len(),
             sparse_posting_lookups: sparse_covering_ngrams(literal).len(),
             classic_index_key_count: self.postings.len(),
-            sparse_index_key_count: self.sparse_postings.len(),
+            sparse_index_key_count: self.sparse().postings.len(),
             classic_update_token_count: trigrams(literal).len(),
             sparse_update_token_count: sparse_ngrams(literal).len(),
         }
@@ -199,7 +204,7 @@ where
         &self,
         directory: impl AsRef<Path>,
     ) -> Result<(), RegexPostingsError> {
-        MmapRegexPostings::write(directory, &self.postings)
+        MmapRegexPostings::write_masked(directory, &self.postings)
     }
 
     pub fn search_literal(&self, literal: &str) -> LiteralSearchResult {
@@ -234,49 +239,47 @@ where
     }
 }
 
+#[derive(Default, Debug)]
+struct SparseIndex {
+    postings: HashMap<SparseNgram, BTreeSet<DocId>>,
+    unavailable: BTreeSet<DocId>,
+}
+
+impl SparseIndex {
+    fn add(&mut self, id: DocId, content: &str) {
+        for gram in sparse_ngrams(content) {
+            self.postings.entry(gram).or_default().insert(id);
+        }
+    }
+
+    fn remove(&mut self, id: DocId) {
+        self.unavailable.remove(&id);
+        self.postings.retain(|_, rows| {
+            rows.remove(&id);
+            !rows.is_empty()
+        });
+    }
+}
+
 fn insert_document(
     documents: &mut DocumentRegistry,
-    postings: &mut HashMap<Trigram, BTreeSet<DocId>>,
-    sparse_postings: &mut HashMap<SparseNgram, BTreeSet<DocId>>,
-    masks: &mut RegexCandidateMask,
+    postings: &mut Postings,
     path: std::path::PathBuf,
     content: &str,
 ) -> DocId {
-    let doc_id = documents.insert_or_update(path, trigram_count(content), content.len() as u64);
-
-    for trigram in trigrams(content) {
-        postings.entry(trigram).or_default().insert(doc_id);
-    }
-    for ngram in sparse_ngrams(content) {
-        sparse_postings.entry(ngram).or_default().insert(doc_id);
-    }
-    masks.add_document(doc_id, content);
-
-    doc_id
-}
-
-fn sorted_doc_ids(
-    corpus_documents: &[super::CorpusDocument],
-    documents: &DocumentRegistry,
-) -> Vec<DocId> {
-    let mut doc_ids_by_path = corpus_documents
-        .iter()
-        .filter_map(|document| documents.doc_id(&document.path))
-        .collect::<Vec<_>>();
-    doc_ids_by_path.sort();
-    doc_ids_by_path
+    let id = documents.insert_or_update(
+        path,
+        content.chars().count().saturating_sub(2),
+        content.len() as u64,
+    );
+    candidate_mask::add(postings, id, content);
+    id
 }
 
 pub fn trigrams(content: &str) -> Vec<Trigram> {
-    let chars = content.chars().collect::<Vec<_>>();
-    chars
-        .windows(3)
-        .map(|window| Trigram([window[0], window[1], window[2]]))
-        .collect()
-}
-
-fn trigram_count(content: &str) -> usize {
-    content.chars().count().saturating_sub(2)
+    let mut grams = Vec::new();
+    candidate_mask::visit(content, |gram, _, _| grams.push(gram));
+    grams
 }
 
 fn candidates_for_sparse_ngrams(

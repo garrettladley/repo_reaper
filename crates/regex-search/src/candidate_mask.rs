@@ -1,156 +1,114 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+//! Compact postings with one bit per residue class of positions and successors.
 
+use std::collections::{BTreeSet, HashMap};
+
+use repo_reaper_search_kernel::{align_starts, lower_bound, record_bit, remove, upsert};
 use repo_reaper_types::DocId;
 
-use super::{Trigram, trigrams};
+use super::Trigram;
 
-const POSITION_BUCKETS: u8 = 8;
-const NEXT_CHAR_BUCKETS: u32 = 128;
-
-#[derive(Debug, Default)]
-pub(crate) struct RegexCandidateMask {
-    masks: HashMap<Trigram, BTreeMap<DocId, TrigramDocumentMask>>,
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Mask {
+    positions: u16,
+    successors: u16,
 }
 
-impl RegexCandidateMask {
-    pub(crate) fn add_document(&mut self, doc_id: DocId, content: &str) {
-        let chars = content.chars().collect::<Vec<_>>();
-        for (offset, window) in chars.windows(3).enumerate() {
-            let trigram = Trigram([window[0], window[1], window[2]]);
-            let mask = self
-                .masks
-                .entry(trigram)
-                .or_default()
-                .entry(doc_id)
-                .or_default();
-            mask.add_position(offset);
-            if let Some(&next_char) = chars.get(offset + 3) {
-                mask.add_next_char(next_char);
+pub(crate) type Postings = HashMap<Trigram, Vec<(u32, Mask)>>;
+
+#[inline]
+fn bucket(c: char) -> u16 {
+    c as u16 & 15
+}
+
+/// Iterate Unicode scalar trigrams without allocating a character vector.
+pub(crate) fn visit(text: &str, mut emit: impl FnMut(Trigram, usize, Option<char>)) -> usize {
+    let mut chars = text.chars().peekable();
+    let (Some(mut a), Some(mut b)) = (chars.next(), chars.next()) else {
+        return 0;
+    };
+    let mut count = 0;
+    while let Some(c) = chars.next() {
+        emit(Trigram([a, b, c]), count, chars.peek().copied());
+        count += 1;
+        a = b;
+        b = c;
+    }
+    count
+}
+
+pub(crate) fn add(postings: &mut Postings, id: DocId, content: &str) {
+    let key = id.as_u32();
+    visit(content, |trigram, offset, next| {
+        let rows = postings.entry(trigram).or_default();
+        let mask = match rows.last_mut() {
+            Some((last, mask)) if *last == key => mask,
+            Some((last, _)) if *last > key => {
+                let pos = lower_bound(rows, key);
+                if rows[pos].0 != key {
+                    upsert(rows, key, Mask::default());
+                }
+                &mut rows[pos].1
+            }
+            _ => {
+                rows.push((key, Mask::default()));
+                &mut rows.last_mut().unwrap().1
+            }
+        };
+        mask.positions = record_bit(mask.positions, offset as u16 & 15);
+        if let Some(c) = next {
+            mask.successors = record_bit(mask.successors, bucket(c));
+        }
+    });
+}
+
+pub(crate) fn discard(postings: &mut Postings, id: DocId) {
+    postings.retain(|_, rows| {
+        remove(rows, id.as_u32());
+        !rows.is_empty()
+    });
+}
+
+pub(crate) fn filter(
+    postings: &Postings,
+    literal: &str,
+    mut candidates: BTreeSet<DocId>,
+) -> BTreeSet<DocId> {
+    if candidates.is_empty() {
+        return candidates;
+    }
+    let mut requirements = Vec::new();
+    let mut missing = false;
+    let len = visit(literal, |gram, pos, next| {
+        if let Some(rows) = postings.get(&gram) {
+            let successor = next.map_or(0, |c| record_bit(0, bucket(c)));
+            requirements.push((rows, pos as u16 & 15, successor));
+        } else {
+            missing = true;
+        }
+    });
+    if len < 2 {
+        return candidates;
+    }
+    if missing {
+        return BTreeSet::new();
+    }
+    requirements.sort_unstable_by_key(|(rows, _, _)| rows.len());
+    candidates.retain(|id| {
+        let key = id.as_u32();
+        let mut starts = u16::MAX;
+        for &(rows, offset, successor) in &requirements {
+            let Some(&(doc, mask)) = rows.get(lower_bound(rows, key)) else {
+                return false;
+            };
+            if doc != key || mask.successors & successor != successor {
+                return false;
+            }
+            starts = align_starts(starts, mask.positions, offset);
+            if starts == 0 {
+                return false;
             }
         }
-    }
-
-    pub(crate) fn remove_document(&mut self, doc_id: DocId) {
-        for document_masks in self.masks.values_mut() {
-            document_masks.remove(&doc_id);
-        }
-        self.masks
-            .retain(|_, document_masks| !document_masks.is_empty());
-    }
-
-    pub(crate) fn filter_literal(
-        &self,
-        literal: &str,
-        candidates: &BTreeSet<DocId>,
-    ) -> BTreeSet<DocId> {
-        let requirements = LiteralMaskRequirements::new(literal);
-        if !requirements.is_selective() {
-            return candidates.clone();
-        }
-
-        candidates
-            .iter()
-            .copied()
-            .filter(|&doc_id| self.doc_may_match_literal(doc_id, &requirements))
-            .collect()
-    }
-
-    fn doc_may_match_literal(&self, doc_id: DocId, requirements: &LiteralMaskRequirements) -> bool {
-        (0..POSITION_BUCKETS).any(|start_bucket| {
-            self.doc_matches_at_start_bucket(doc_id, requirements, start_bucket)
-        })
-    }
-
-    fn doc_matches_at_start_bucket(
-        &self,
-        doc_id: DocId,
-        requirements: &LiteralMaskRequirements,
-        start_bucket: u8,
-    ) -> bool {
-        requirements.iter().all(|requirement| {
-            let Some(mask) = self
-                .masks
-                .get(&requirement.trigram)
-                .and_then(|document_masks| document_masks.get(&doc_id))
-            else {
-                return true;
-            };
-
-            let position_bucket = (start_bucket + requirement.offset_bucket) % POSITION_BUCKETS;
-            mask.has_position(position_bucket)
-                && requirement
-                    .next_char
-                    .is_none_or(|next_char| mask.has_next_char(next_char))
-        })
-    }
-}
-
-#[derive(Debug, Default)]
-struct TrigramDocumentMask {
-    position_buckets: u8,
-    next_char_buckets: u128,
-}
-
-impl TrigramDocumentMask {
-    fn add_position(&mut self, offset: usize) {
-        let bucket = (offset as u8) % POSITION_BUCKETS;
-        self.position_buckets |= 1_u8 << bucket;
-    }
-
-    fn add_next_char(&mut self, char_: char) {
-        self.next_char_buckets |= next_char_bit(char_);
-    }
-
-    fn has_position(&self, bucket: u8) -> bool {
-        self.position_buckets & (1_u8 << bucket) != 0
-    }
-
-    fn has_next_char(&self, char_: char) -> bool {
-        self.next_char_buckets & next_char_bit(char_) != 0
-    }
-}
-
-#[derive(Debug)]
-struct LiteralMaskRequirements {
-    requirements: Vec<LiteralMaskRequirement>,
-}
-
-impl LiteralMaskRequirements {
-    fn new(literal: &str) -> Self {
-        let chars = literal.chars().collect::<Vec<_>>();
-        let literal_trigrams = trigrams(literal);
-        let requirements = literal_trigrams
-            .into_iter()
-            .enumerate()
-            .map(|(offset, trigram)| LiteralMaskRequirement {
-                trigram,
-                offset_bucket: (offset as u8) % POSITION_BUCKETS,
-                next_char: chars.get(offset + 3).copied(),
-            })
-            .collect();
-
-        Self { requirements }
-    }
-
-    fn is_selective(&self) -> bool {
-        self.requirements
-            .iter()
-            .any(|requirement| requirement.next_char.is_some())
-    }
-
-    fn iter(&self) -> impl Iterator<Item = &LiteralMaskRequirement> {
-        self.requirements.iter()
-    }
-}
-
-#[derive(Debug)]
-struct LiteralMaskRequirement {
-    trigram: Trigram,
-    offset_bucket: u8,
-    next_char: Option<char>,
-}
-
-fn next_char_bit(char_: char) -> u128 {
-    let bucket = (char_ as u32) % NEXT_CHAR_BUCKETS;
-    1_u128 << bucket
+        true
+    });
+    candidates
 }

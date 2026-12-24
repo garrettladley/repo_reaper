@@ -13,6 +13,15 @@ pub struct CorpusDocument {
 
 pub trait RegexCorpus {
     fn documents(&self) -> Vec<CorpusDocument>;
+
+    fn visit_documents(&self, mut visit: impl FnMut(CorpusDocument))
+    where
+        Self: Sized,
+    {
+        let mut docs = self.documents();
+        docs.sort_by(|a, b| a.path.cmp(&b.path));
+        docs.into_iter().for_each(&mut visit);
+    }
     fn read_document(&self, path: &Path) -> Option<String>;
 }
 
@@ -38,19 +47,22 @@ impl FileSystemCorpus {
 
 impl RegexCorpus for FileSystemCorpus {
     fn documents(&self) -> Vec<CorpusDocument> {
+        let mut docs = Vec::new();
+        self.visit_documents(|doc| docs.push(doc));
+        docs
+    }
+
+    fn visit_documents(&self, mut visit: impl FnMut(CorpusDocument)) {
         let mut paths = filesystem_files(&self.root, self.respect_gitignore)
             .into_iter()
             .filter_map(Result::ok)
             .collect::<Vec<_>>();
-
-        paths.sort();
-        paths
-            .into_iter()
-            .filter_map(|path| {
-                let content = fs::read_to_string(&path).ok()?;
-                Some(CorpusDocument { path, content })
-            })
-            .collect()
+        paths.sort_unstable();
+        for path in paths {
+            if let Some(content) = self.read_document(&path) {
+                visit(CorpusDocument { path, content });
+            }
+        }
     }
 
     fn read_document(&self, path: &Path) -> Option<String> {

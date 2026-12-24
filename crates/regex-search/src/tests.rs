@@ -731,7 +731,7 @@ fn mmap_postings_round_trip_lookup_matches_in_memory_postings() {
 
     assert_eq!(
         mmap_doc_ids,
-        index.postings(&Trigram(['a', 'b', 'c'])).unwrap().clone()
+        index.postings(&Trigram(['a', 'b', 'c'])).unwrap()
     );
     assert_eq!(postings.lookup_entry_count().unwrap(), 11);
     assert!(postings.mapped_bytes() > 0);
@@ -830,4 +830,66 @@ fn plan_trigrams(plan: &RegexCandidatePlan) -> Vec<String> {
     };
 
     trigrams.iter().map(trigram_text).collect()
+}
+
+#[test]
+fn compact_masks_preserve_wrapping_positions_and_unicode() {
+    for padding in 0..40 {
+        let needle = "ԀԁԂԃԄАé🙂abcabcdef".repeat(3);
+        let text = format!("{}{}", ".".repeat(padding), needle);
+        let index = TrigramIndex::with_corpus(TestCorpus::new(&[("yes", &text), ("no", "abc")]));
+        let id = index.doc_id(Path::new("yes")).unwrap();
+        assert!(
+            index
+                .experimental_masked_candidates_for_literal(&needle)
+                .contains(&id)
+        );
+    }
+}
+
+#[test]
+fn lazy_sparse_index_tracks_edits_and_removals() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("doc");
+    std::fs::write(&file, "alphabet").unwrap();
+    let mut index = TrigramIndex::new(temp.path());
+    assert_eq!(
+        index
+            .experimental_sparse_ngram_candidates_for_literal("alphabet")
+            .len(),
+        1
+    );
+    std::fs::write(&file, "second").unwrap();
+    index.refresh_document(&file);
+    assert!(
+        index
+            .experimental_sparse_ngram_candidates_for_literal("alphabet")
+            .is_empty()
+    );
+    assert_eq!(
+        index
+            .experimental_sparse_ngram_candidates_for_literal("second")
+            .len(),
+        1
+    );
+    assert!(index.remove_document(&file));
+    assert!(
+        index
+            .experimental_sparse_ngram_candidates_for_literal("second")
+            .is_empty()
+    );
+}
+
+#[test]
+fn old_mapping_survives_replacement() {
+    let temp = tempfile::tempdir().unwrap();
+    let original = TrigramIndex::with_corpus(TestCorpus::new(&[("a.rs", "alphabet")]));
+    original.write_mmap_postings(temp.path()).unwrap();
+    let old = MmapRegexPostings::open(temp.path()).unwrap();
+    let replacement = TrigramIndex::with_corpus(TestCorpus::new(&[("b.rs", "foo")]));
+    replacement.write_mmap_postings(temp.path()).unwrap();
+    let new = MmapRegexPostings::open(temp.path()).unwrap();
+    let key = Trigram(['a', 'l', 'p']);
+    assert_eq!(old.postings(&key).unwrap(), original.postings(&key));
+    assert!(new.postings(&key).unwrap().is_none());
 }

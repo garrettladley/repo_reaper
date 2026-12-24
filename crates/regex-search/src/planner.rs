@@ -1,12 +1,12 @@
-use std::{
-    collections::{BTreeSet, HashMap},
-    convert::Infallible,
-};
+use std::{collections::BTreeSet, convert::Infallible};
 
 use repo_reaper_postings_kernel::{intersect, union};
 use repo_reaper_types::DocId;
 
-use super::{RegexCandidateDiagnostics, RegexCandidatePlan, RegexCandidateSelection, Trigram};
+use super::{
+    RegexCandidateDiagnostics, RegexCandidatePlan, RegexCandidateSelection, Trigram,
+    candidate_mask::Postings,
+};
 
 const MAX_SELECTED_TRIGRAMS: usize = 8;
 
@@ -18,23 +18,23 @@ pub(crate) trait RegexPostingSource {
     fn postings(&self, trigram: &Trigram) -> Result<Option<Vec<u32>>, Self::Error>;
 }
 
-impl RegexPostingSource for HashMap<Trigram, BTreeSet<DocId>> {
+impl RegexPostingSource for Postings {
     type Error = Infallible;
 
     fn posting_len(&self, trigram: &Trigram) -> Result<Option<usize>, Self::Error> {
-        Ok(self.get(trigram).map(BTreeSet::len))
+        Ok(self.get(trigram).map(Vec::len))
     }
 
     fn postings(&self, trigram: &Trigram) -> Result<Option<Vec<u32>>, Self::Error> {
         Ok(self
             .get(trigram)
-            .map(|doc_ids| doc_ids.iter().map(|doc_id| doc_id.as_u32()).collect()))
+            .map(|doc_ids| doc_ids.iter().map(|&(id, _)| id).collect()))
     }
 }
 
 pub(crate) fn plan_candidates(
     plan: &RegexCandidatePlan,
-    postings: &HashMap<Trigram, BTreeSet<DocId>>,
+    postings: &Postings,
     all_doc_ids: &[DocId],
 ) -> RegexCandidateSelection {
     try_plan_candidates(plan, postings, all_doc_ids).unwrap_or_else(|never| match never {})
@@ -132,11 +132,12 @@ where
         posting_sizes.push((posting_len, *trigram));
     }
     posting_sizes.sort_unstable();
+    posting_sizes.dedup();
 
     let mut estimated_work = 0;
     let mut candidates: Option<Vec<u32>> = None;
     for (posting_len, trigram) in posting_sizes.into_iter().take(MAX_SELECTED_TRIGRAMS) {
-        if estimated_work + posting_len >= corpus_len {
+        if posting_len >= corpus_len.saturating_sub(estimated_work) {
             break;
         }
         estimated_work += posting_len;
@@ -147,6 +148,9 @@ where
             Some(candidates) => intersect(&candidates, &found),
             None => found,
         });
+        if candidates.as_ref().is_some_and(Vec::is_empty) {
+            break;
+        }
     }
     Ok(candidates)
 }
