@@ -433,6 +433,73 @@ quickcheck::quickcheck! {
 }
 
 #[test]
+fn seeded_overlap_checks_match_whole_file_ranges() {
+    use quickcheck::{Arbitrary, Gen};
+
+    let long = format!("{}\r\n", "α".repeat(256));
+    let samples = ["\n", "q\n", "\r\n", "λ\r\n", "音楽🎶\n", &long];
+    for case in 0..128_u64 {
+        let seed = 0x5eed_cafe ^ case;
+        let mut rng = Gen::from_size_and_seed(1024, seed);
+        let mut source = String::new();
+        let mut bounds = vec![0];
+        // Dense runs and long lines place the requested LF on either
+        // side of the initial estimate and across read boundaries.
+        let choices = &samples[..[2, 5, 6][case as usize % 3]];
+        for _ in 0..1024 {
+            source.push_str(rng.choose(choices).unwrap());
+            bounds.push(source.len());
+        }
+        source.push_str("tail🦀");
+        bounds.push(source.len());
+
+        let mut rows = Pending::default();
+        if case.is_multiple_of(2) {
+            rows.push(1, Some(0), &source, false).unwrap();
+        }
+        let mut lo = 0;
+        while lo < bounds.len() - 1 {
+            let hi = (lo + 1 + usize::from(u8::arbitrary(&mut rng) % 8)).min(bounds.len() - 1);
+            let text = &source[bounds[lo]..bounds[hi]];
+            rows.push(lo + 1, None, text, true).unwrap();
+            if bool::arbitrary(&mut rng) {
+                rows.push(lo + 1, Some(bounds[lo]), text, false).unwrap();
+            }
+            lo += rng
+                .choose(&[8, 9, 31, 32, 33, 63, 64, 65, 127, 128, 129])
+                .unwrap();
+        }
+        let check = |rows: &Pending, valid| {
+            let expected = reference(&source, rows).ok();
+            assert_eq!(expected.is_some(), valid, "seed {seed}");
+            let bytes = source.as_bytes();
+            assert_eq!(verified::<63>(bytes, 0, rows).ok(), expected, "seed {seed}");
+            assert_eq!(
+                verified::<65536>(bytes, 0, rows).ok(),
+                expected,
+                "seed {seed}"
+            );
+        };
+        check(&rows, true);
+
+        // A previously verified overlap must never excuse a bad event.
+        let at = bounds[1024];
+        let (first, offset, text) = match (case / 2) % 8 {
+            0 => (1025, Some(at - 1), "tail🦀"),
+            1 => (1025, Some(at + 1), "tail🦀"),
+            2 => (1025, Some(bounds[1023]), "tail🦀"),
+            3 => (1025, Some(usize::MAX), "tail🦀"),
+            4 => (1025, None, "tail"),
+            5 => (1024, None, "tail🦀"),
+            6 => (1026, None, "tail🦀"),
+            _ => (usize::MAX, None, "tail🦀"),
+        };
+        rows.push(first, offset, text, false).unwrap();
+        check(&rows, false);
+    }
+}
+
+#[test]
 fn only_whole_valid_text_is_accepted_even_after_the_last_match() {
     let mut pending = Pending::default();
     pending.push(1, Some(0), "ok\n", true).unwrap();

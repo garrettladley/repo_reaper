@@ -3,7 +3,7 @@
 use std::{io::Read, path::Path};
 
 use anyhow::{Context, Result, ensure};
-use memchr::{memchr, memchr_iter};
+use memchr::{memchr, memchr_iter, memrchr};
 use repo_reaper_search_kernel::covered_bytes;
 
 use super::{Block, Pending, Scope};
@@ -112,27 +112,17 @@ impl<R: Read, const N: usize> Window<R, N> {
                     );
                     return self.consume(n);
                 }
-            }
-            // For adjacent implicit rows, stop as soon as the target line
-            // begins instead of recounting the whole unread window.
-            if at.is_none() && lines <= 32 {
-                for n in memchr_iter(b'\n', data) {
-                    lines -= 1;
-                    if lines == 0 {
-                        return self.consume(n + 1);
-                    }
-                }
+                // The supplied offset lies beyond this window, so the
+                // requested line start must lie beyond it too.
+                let count = memchr_iter(b'\n', data).count();
+                ensure!(count < lines, "{BAD_LINE}");
+                lines -= count;
                 self.consume(data.len())?;
-                continue;
+            } else {
+                let (n, remaining) = implicit_advance(data, lines);
+                self.consume(n)?;
+                lines = remaining;
             }
-            let count = memchr_iter(b'\n', data).count();
-            if count >= lines {
-                ensure!(at.is_none(), "{BAD_LINE}");
-                let n = memchr_iter(b'\n', data).nth(lines - 1).context(BAD_LINE)?;
-                return self.consume(n + 1);
-            }
-            lines -= count;
-            self.consume(data.len())?;
         }
         ensure!(at.is_none_or(|n| n == self.position), "{BAD_LINE}");
         Ok(())
@@ -161,6 +151,54 @@ impl<R: Read, const N: usize> Window<R, N> {
         }
         Ok(())
     }
+}
+
+/// Return the bytes through the requested LF, or the whole window and
+/// the number of LFs still missing. A large overlapping event can leave
+/// megabytes buffered. Grow the search with the gap between row starts.
+fn implicit_advance(data: &[u8], mut lines: usize) -> (usize, usize) {
+    debug_assert!(lines > 0);
+    let mut lo = 0;
+    // Each LF costs at least one byte. After the first probe each new
+    // slice is at most twice as long as the prefix already skipped.
+    let mut step = lines.saturating_mul(4).max(128);
+    while lines > 8 && lo < data.len() {
+        let mut hi = lo.saturating_add(step).min(data.len());
+        let mut count = memchr_iter(b'\n', &data[lo..hi]).count();
+        if count < lines {
+            lines -= count;
+            lo = hi;
+            step = step.saturating_mul(2);
+            continue;
+        }
+        // The target is in [lo, hi). Count only the left half on each
+        // split and keep the ordinal relative to the surviving slice.
+        while hi - lo > 64 && count != lines && lines > 4 {
+            let mid = lo + (hi - lo) / 2;
+            let left = memchr_iter(b'\n', &data[lo..mid]).count();
+            if left < lines {
+                lo = mid;
+                lines -= left;
+                count -= left;
+            } else {
+                hi = mid;
+                count = left;
+            }
+        }
+        let index = if count == lines {
+            memrchr(b'\n', &data[lo..hi])
+        } else {
+            memchr_iter(b'\n', &data[lo..hi]).nth(lines - 1)
+        };
+        return (lo + index.expect("newline counted in slice") + 1, 0);
+    }
+    for n in memchr_iter(b'\n', &data[lo..]) {
+        lines -= 1;
+        if lines == 0 {
+            return (lo + n + 1, 0);
+        }
+    }
+    (data.len(), lines)
 }
 
 /// Overlapping verified pieces agree byte for byte. Append just the
