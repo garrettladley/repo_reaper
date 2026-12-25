@@ -14,9 +14,10 @@ setup:
     test -x .tools/benchmarks/bin/python || python3 -m venv .tools/benchmarks
     {{ python }} -m pip install --quiet --disable-pip-version-check --only-binary=:all: -r benchmarks/requirements.txt
 
-# test and type check the harness
+# test and type check the benchmark and verification Python
 check: setup
     {{ python }} -m unittest discover -s benchmarks -t .
+    {{ python }} -m unittest discover -s verification -t .
     {{ python }} -m mypy --config-file benchmarks/mypy.ini
 
 # replay seeded search and edit cases in a debug build

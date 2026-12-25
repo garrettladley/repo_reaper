@@ -48,7 +48,7 @@ jobs:
           path: |
             .tools
             verification/aeneas/.lake
-          key: ${{ matrix.check }}-${{ runner.os }}-${{ hashFiles('verification/verus/run.sh', 'verification/aeneas/tools.sh', 'verification/aeneas/lake-manifest.json') }}
+          key: ${{ matrix.check }}-${{ runner.os }}-${{ hashFiles('verification/**/*.py', 'verification/*/justfile', 'verification/*/lake-manifest.json', 'verification/*/lean-toolchain') }}
       - run: just ${{ matrix.check }}
 
   fuzz:

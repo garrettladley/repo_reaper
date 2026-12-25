@@ -1,14 +1,16 @@
+set working-directory := '../..'
+
 [private]
 default:
-    @just --list
+    @just --list verus
 
-# run the proofs, then check that they reject known bugs
-check: proofs mutants
+# run every check
+check: mutants
 
 # check the proofs
 proofs:
-    ./run.sh
+    python3 -B -m verification.verus.proofs
 
-# check that the proofs reject known bugs
+# check the proofs, then that they reject known bugs
 mutants:
-    ./mutants.sh
+    python3 -B -m verification.verus.mutants
