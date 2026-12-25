@@ -212,8 +212,8 @@ pub mod evaluation {
 ///   Implement [`IndexCorpus`](index::IndexCorpus) to index anything else.
 /// - [`InvertedIndex`](index::InvertedIndex) maps terms to documents. Borrow it
 ///   for [ranking](ranking::RankingAlgo::rank) and borrow it mutably for updates.
-/// - [`SearchEngine`](index::SearchEngine) lets independent handles search and
-///   update the same index.
+/// - [`SearchEngine`](index::SearchEngine) owns an index for concurrent searches
+///   and exclusive updates between batches.
 /// - [`snapshot`](index::snapshot) saves a complete index, and
 ///   [`event_log`](index::event_log) records the file changes made since.
 /// - [`inverted_file`](index::inverted_file) exports compressed term frequencies.
@@ -258,7 +258,7 @@ pub mod index {
         DocumentCatalog, DocumentMetadata, DocumentMetadataUpdate, DocumentRegistry, FieldLengths,
         FieldSpan, StaticQualitySignals, quality,
     };
-    pub use repo_reaper_engine::{SearchEngine, SearchEngineError};
+    pub use repo_reaper_engine::SearchEngine;
     pub use repo_reaper_event_log::{self as event_log, IndexEvent};
     pub use repo_reaper_index::{
         CorpusStats, IndexBuildResult, InvertedIndex, TermFrequencySummary,
@@ -298,12 +298,10 @@ pub mod index {
         pub use repo_reaper_types::DocId;
     }
 
-    /// One index shared between searching and updating threads.
+    /// Ranked search over an owned index.
     ///
-    /// Clones can search concurrently. An update has exclusive access, and
-    /// every clone sees the changes when it finishes. If updates happen between
-    /// batches of searches, [scoped threads](std::thread::scope) can borrow
-    /// an [`InvertedIndex`] directly without a lock.
+    /// [Scoped threads](std::thread::scope) can borrow the engine for concurrent
+    /// searches. Each update requires an exclusive borrow.
     ///
     /// # Examples
     ///
@@ -324,21 +322,22 @@ pub mod index {
     /// fs::write(&file, "cache")?;
     ///
     /// let transform = |text: &str| n_gram_transform(text, &config);
-    /// let engine = SearchEngine::new(InvertedIndex::new(repo.path(), transform, None));
-    /// let reader = engine.clone();
+    /// let mut engine = SearchEngine::new(InvertedIndex::new(repo.path(), transform, None));
     ///
     /// fs::write(&file, "queue")?;
-    /// engine.update(&file, &transform, &config, false)?;
+    /// engine.update(&file, &transform, &config, false);
     ///
-    /// // Clones share the index, so the reader sees the new contents.
     /// let algo = RankingAlgo::BM25(Default::default());
-    /// let search = |text| reader.search(&algo, &AnalyzedQuery::new(text, &config), 10);
-    /// assert_eq!(search("cache")?, None);
-    /// assert_eq!(search("queue")?.map(|hits| hits.0.len()), Some(1));
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// let search = |text| engine.search(&algo, &AnalyzedQuery::new(text, &config), 10);
+    /// std::thread::scope(|scope| {
+    ///     let previous = scope.spawn(|| search("cache"));
+    ///     assert_eq!(search("queue").unwrap().0.len(), 1);
+    ///     assert_eq!(previous.join().unwrap(), None);
+    /// });
+    /// # Ok::<(), std::io::Error>(())
     /// ```
     pub mod engine {
-        pub use repo_reaper_engine::{SearchEngine, SearchEngineError};
+        pub use repo_reaper_engine::SearchEngine;
     }
 
     /// The parts of a document that are indexed and weighted separately.
