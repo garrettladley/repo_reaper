@@ -455,9 +455,11 @@ mod tests {
     fn concurrent_readers_and_expansions_share_the_original_analysis() {
         let query =
             AnalyzedQuery::from_weights("read `packFile`\nsee lib/parse.rs:80", HashMap::new());
-        assert!(query.hints.get().is_none());
+        let copy = query.clone();
+        assert!(query.analysis.hints.get().is_none());
+        assert!(copy.analysis.hints.get().is_none());
         thread::scope(|scope| {
-            let first = scope.spawn(|| query.code_hints());
+            let first = scope.spawn(|| copy.code_hints());
             let other = query.code_hints();
             assert!(ptr::eq(first.join().unwrap(), other));
         });

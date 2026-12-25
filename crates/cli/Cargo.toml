@@ -15,7 +15,6 @@ tracing = [
     "dep:tracing-subscriber",
     "repo-reaper-cache/tracing",
     "repo-reaper-corpus/tracing",
-    "repo-reaper-engine/tracing",
     "repo-reaper-evaluation/tracing",
     "repo-reaper-highlight?/tracing",
     "repo-reaper-index/tracing",
@@ -31,7 +30,6 @@ tree-sitter = ["repo-reaper-index/tree-sitter"]
 [dependencies]
 repo-reaper-cache.workspace = true
 repo-reaper-corpus.workspace = true
-repo-reaper-engine.workspace = true
 repo-reaper-evaluation.workspace = true
 repo-reaper-highlight = { workspace = true, optional = true }
 repo-reaper-index.workspace = true

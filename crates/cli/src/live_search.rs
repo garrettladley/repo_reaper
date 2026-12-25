@@ -3,75 +3,34 @@ use std::{
     fs::OpenOptions,
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
 };
 
 use anyhow::{Context, Result};
 use jiff::Timestamp;
-use notify::{EventKind, RecursiveMode, Watcher};
-use repo_reaper_cache::{Layout, Tracker, prepare};
-use repo_reaper_engine::SearchEngine;
+use notify::{Event, EventKind, RecursiveMode, Watcher};
+use repo_reaper_cache::{CacheError, Layout, Tracker, prepare};
+use repo_reaper_index::InvertedIndex;
 use repo_reaper_query::{AnalyzedQuery, QueryExpansionConfig};
 use repo_reaper_ranking::{RankingAlgo, Score, Scored};
 use repo_reaper_tokenizer::Config as ReaperConfig;
 
-pub(crate) struct LiveSearchOptions {
-    pub(crate) top_n: usize,
-    pub(crate) query_expansion: bool,
-    pub(crate) feedback_expansion: bool,
-    pub(crate) index_dir: Option<PathBuf>,
-    pub(crate) reindex: bool,
-    pub(crate) respect_gitignore: bool,
-    pub(crate) query_log: Option<PathBuf>,
-    pub(crate) color: crate::ColorChoice,
-}
+use crate::Args;
 
-impl LiveSearchOptions {
-    pub(crate) fn layout(&self, algo: &RankingAlgo) -> Layout {
-        Layout {
-            mode: algo.index_mode(),
-            respect_gitignore: self.respect_gitignore,
-        }
-    }
-}
-
-pub(crate) fn run(
-    directory: PathBuf,
-    config: Arc<ReaperConfig>,
-    algo: RankingAlgo,
-    options: LiveSearchOptions,
-) -> Result<()> {
-    let directory = directory
+pub(crate) fn run(args: &Args, config: &ReaperConfig) -> Result<()> {
+    let root = args.root();
+    let directory = root
         .canonicalize()
-        .with_context(|| format!("invalid search root '{}'", directory.display()))?;
+        .with_context(|| format!("invalid search root '{}'", root.display()))?;
     crate::root::check(&directory)?;
-    let ui = TerminalUi::new(options.color);
+    let ui = TerminalUi::new(args.color);
     ui.status("index", &format!("{} preparing", directory.display()));
 
-    // The watcher only marks the corpus dirty. A burst of events needs one
-    // reconciliation on the next search, including renames and ignore changes.
-    let dirty = Arc::new(AtomicBool::new(false));
-    let flagged = dirty.clone();
-    let cache = options
-        .index_dir
-        .as_ref()
-        .and_then(|p| p.canonicalize().ok());
-    let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-        if let Ok(event) = &result
-            && !event.need_rescan()
-            && (matches!(event.kind, EventKind::Access(_))
-                || (!event.paths.is_empty()
-                    && event
-                        .paths
-                        .iter()
-                        .all(|p| cache.as_ref().is_some_and(|c| p.starts_with(c)))))
-        {
-            return;
-        }
-        flagged.store(true, Ordering::Release);
+    // Watch before building so edits during the initial scan trigger a refresh.
+    let (sender, changes) = sync_channel(1);
+    let cache = nested_cache_dir(&directory, args.index_dir.as_deref())?;
+    let mut watcher = notify::recommended_watcher(move |result| {
+        signal_change(&sender, cache.as_deref(), result);
     })
     .ok();
     let watching = watcher
@@ -83,13 +42,16 @@ pub(crate) fn run(
 
     let loaded = prepare(
         &directory,
-        options.index_dir.as_deref(),
-        &config,
-        options.layout(&algo),
-        options.reindex,
+        args.index_dir.as_deref(),
+        config,
+        Layout {
+            mode: args.ranking_algorithm.index_mode(),
+            respect_gitignore: args.respect_gitignore,
+        },
+        args.reindex,
         None,
     )?;
-    if let Some(dir) = &options.index_dir {
+    if let Some(dir) = &args.index_dir {
         ui.status(
             "cache",
             &format!(
@@ -99,16 +61,44 @@ pub(crate) fn run(
             ),
         );
     }
-    let engine = SearchEngine::new(loaded.index);
-    ui.status("ready", &format!("{} files indexed", engine.num_docs()?));
+    ui.status(
+        "ready",
+        &format!("{} files indexed", loaded.index.num_docs()),
+    );
     run_repl(
+        args,
         config,
-        algo,
-        options,
-        engine,
+        loaded.index,
         loaded.tracker.context("missing refresh state")?,
-        || !watching || dirty.swap(false, Ordering::AcqRel),
+        || needs_refresh(watching, &changes),
     )
+}
+
+// The watcher starts before prepare, which would otherwise create the cache
+// too late to resolve its path. Never filter a parent of the search root.
+fn nested_cache_dir(root: &Path, dir: Option<&Path>) -> Result<Option<PathBuf>, CacheError> {
+    let Some(dir) = dir else { return Ok(None) };
+    std::fs::create_dir_all(dir)?;
+    let cache = dir.canonicalize()?;
+    Ok((cache != root && cache.starts_with(root)).then_some(cache))
+}
+
+fn signal_change(sender: &SyncSender<()>, cache: Option<&Path>, result: notify::Result<Event>) {
+    if let Ok(event) = result
+        && !event.need_rescan()
+        && (matches!(event.kind, EventKind::Access(_))
+            || (!event.paths.is_empty()
+                && cache.is_some_and(|dir| event.paths.iter().all(|p| p.starts_with(dir)))))
+    {
+        return;
+    }
+    // A full channel already signals a refresh. A disconnected REPL has exited.
+    let _ = sender.try_send(());
+}
+
+fn needs_refresh(watching: bool, changes: &Receiver<()>) -> bool {
+    // Only a connected, idle watcher lets us skip checking the filesystem.
+    !watching || changes.try_recv() != Err(TryRecvError::Empty)
 }
 
 fn file_size_label(path: &Path) -> String {
@@ -131,22 +121,15 @@ fn human_bytes(bytes: u64) -> String {
 }
 
 fn run_repl(
-    config: Arc<ReaperConfig>,
-    algo: RankingAlgo,
-    options: LiveSearchOptions,
-    engine: SearchEngine,
+    args: &Args,
+    config: &ReaperConfig,
+    mut index: InvertedIndex,
     mut tracker: Tracker,
     changed: impl Fn() -> bool,
 ) -> Result<()> {
-    let LiveSearchOptions {
-        top_n,
-        query_expansion,
-        feedback_expansion,
-        query_log,
-        color,
-        ..
-    } = options;
-    let ui = TerminalUi::new(color);
+    let ui = TerminalUi::new(args.color);
+    let algo = &args.ranking_algorithm;
+    let top_n = args.top_n;
 
     loop {
         ui.prompt()?;
@@ -171,19 +154,25 @@ fn run_repl(
         }
 
         if changed() {
-            engine.with_write(|index| tracker.refresh(index, &config))??;
+            tracker.refresh(&mut index, config)?;
         }
         let query = analyze_query(
-            &config,
-            &algo,
+            config,
+            algo,
             trimmed_query,
-            query_expansion,
-            feedback_expansion,
+            args.query_expansion,
+            args.feedback_expansion,
         );
-        let ranking = search_ranked(&engine, &algo, &query, top_n, feedback_expansion)?;
+        let ranking = if args.feedback_expansion {
+            algo.rank_with_feedback(&index, &query, top_n, top_n.min(3), 6)
+        } else {
+            #[cfg(feature = "tracing")]
+            let _span = tracing::info_span!("rr.search", top_n).entered();
+            algo.rank(&index, &query, top_n)
+        };
 
-        if let Some(path) = &query_log {
-            log_query(path, &query, &ranking, &algo, top_n)?;
+        if let Some(path) = &args.query_log {
+            log_query(path, &query, &ranking, algo, top_n)?;
         }
 
         match ranking {
@@ -220,21 +209,6 @@ pub(crate) fn analyze_query(
         )
     } else {
         AnalyzedQuery::new(query, config)
-    }
-}
-
-fn search_ranked(
-    engine: &SearchEngine,
-    algo: &RankingAlgo,
-    query: &AnalyzedQuery,
-    top_n: usize,
-    feedback_expansion: bool,
-) -> Result<Option<Scored>> {
-    if feedback_expansion {
-        Ok(engine
-            .with_read(|index| algo.rank_with_feedback(index, query, top_n, top_n.min(3), 6))?)
-    } else {
-        Ok(engine.search(algo, query, top_n)?)
     }
 }
 
@@ -383,7 +357,72 @@ fn log_query(
 
 #[cfg(test)]
 mod tests {
-    use super::human_bytes;
+    use std::{path::Path, sync::mpsc::sync_channel};
+
+    use notify::{
+        Event, EventKind,
+        event::{AccessKind, Flag},
+    };
+
+    use super::{human_bytes, needs_refresh, nested_cache_dir, signal_change};
+
+    #[test]
+    fn only_a_cache_inside_the_watch_root_filters_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let root = parent.join("src");
+        std::fs::create_dir(&root).unwrap();
+        assert_eq!(nested_cache_dir(&root, Some(&parent)).unwrap(), None);
+
+        let nested = root.join(".rr");
+        assert_eq!(
+            nested_cache_dir(&root, Some(&nested)).unwrap(),
+            Some(nested)
+        );
+    }
+
+    #[test]
+    fn a_burst_needs_one_refresh_and_later_edits_queue_another() {
+        let (sender, changes) = sync_channel(1);
+        let edit = || signal_change(&sender, None, Ok(Event::new(EventKind::Any)));
+        assert!(!needs_refresh(true, &changes));
+        edit();
+        edit();
+        assert!(needs_refresh(true, &changes));
+        assert!(!needs_refresh(true, &changes));
+
+        edit();
+        assert!(needs_refresh(true, &changes));
+    }
+
+    #[test]
+    fn watcher_skips_reads_and_cache_writes_unless_a_rescan_is_required() {
+        let (sender, changes) = sync_channel(1);
+        let send = |result| signal_change(&sender, Some(Path::new("cache")), result);
+        let access = Event::new(EventKind::Access(AccessKind::Read));
+        let cached = Event::new(EventKind::Any).add_path("cache/ranked.rr".into());
+        send(Ok(access));
+        send(Ok(cached.clone()));
+        assert!(!needs_refresh(true, &changes));
+
+        send(Ok(cached.clone().add_path("src/file".into())));
+        assert!(needs_refresh(true, &changes));
+        send(Ok(cached.set_flag(Flag::Rescan)));
+        assert!(needs_refresh(true, &changes));
+        send(Ok(Event::new(EventKind::Any)));
+        assert!(needs_refresh(true, &changes));
+        send(Err(notify::Error::generic("watch failed")));
+        assert!(needs_refresh(true, &changes));
+    }
+
+    #[test]
+    fn unavailable_or_disconnected_watchers_require_a_check_on_every_query() {
+        let (sender, changes) = sync_channel(1);
+        assert!(needs_refresh(false, &changes));
+        drop(sender);
+        assert!(needs_refresh(true, &changes));
+        assert!(needs_refresh(true, &changes));
+    }
 
     #[test]
     fn human_bytes_formats_cache_sizes_for_status_lines() {

@@ -72,6 +72,30 @@ fn interactive_sessions_keep_prompts_off_stdout() {
 }
 
 #[test]
+fn interactive_feedback_uses_terms_from_the_first_result() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("auth_session.txt"), "unrelated").unwrap();
+    fs::write(dir.path().join("session.txt"), "renew").unwrap();
+    let out = run(dir.path(), &["--feedback-expansion"], "auth\n");
+    assert!(out.status.success(), "{out:?}");
+    let mut hits = text(&out.stdout).lines();
+    assert!(hits.next().unwrap().starts_with("auth_session.txt score="));
+    assert!(hits.next().unwrap().starts_with("session.txt score="));
+}
+
+#[cfg(feature = "tracing")]
+#[test]
+fn interactive_search_traces_the_limit_without_the_query() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("file"), "private_query").unwrap();
+    let out = run(dir.path(), &["--trace", "-n2"], "private_query\n");
+    assert!(out.status.success(), "{out:?}");
+    let log = text(&out.stderr);
+    assert!(log.contains("rr.search{top_n=2}"), "{log}");
+    assert!(!log.contains("private_query"), "{log}");
+}
+
+#[test]
 fn completions_are_served_from_the_environment() {
     let dir = tempfile::tempdir().unwrap();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_rr"))

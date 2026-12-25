@@ -12,7 +12,6 @@ tracing = [
     "repo-reaper-code-intelligence/tracing",
     "repo-reaper-corpus/tracing",
     "repo-reaper-documents/tracing",
-    "repo-reaper-engine/tracing",
     "repo-reaper-evaluation/tracing",
     "repo-reaper-event-log/tracing",
     "repo-reaper-index/tracing",
@@ -34,7 +33,6 @@ tree-sitter = [
 repo-reaper-code-intelligence.workspace = true
 repo-reaper-corpus.workspace = true
 repo-reaper-documents.workspace = true
-repo-reaper-engine.workspace = true
 repo-reaper-evaluation.workspace = true
 repo-reaper-event-log.workspace = true
 repo-reaper-index.workspace = true

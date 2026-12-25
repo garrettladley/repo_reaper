@@ -31,7 +31,7 @@ pub(crate) enum DocumentTerms {
 impl ProcessedDocument {
     pub fn plain<F>(document: IndexCorpusDocument, transform_fn: &F) -> Self
     where
-        F: Fn(&str) -> HashMap<Term, u32> + Sync,
+        F: Fn(&str) -> HashMap<Term, u32> + Sync + ?Sized,
     {
         let frequencies = transform_fn(&document.content);
         let quality = StaticQualitySignals::analyze(

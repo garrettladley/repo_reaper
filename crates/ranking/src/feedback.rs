@@ -31,7 +31,7 @@
 //! assert!(expanded.terms().any(|(term, _)| term.0 == "session"));
 //! ```
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use repo_reaper_postings::{PostingList, TermDocument};
 use repo_reaper_query::AnalyzedQuery;
@@ -128,15 +128,7 @@ pub fn expand_query_with_feedback<I>(
 where
     I: FeedbackTermSource + Sync,
 {
-    let mut feedback_terms = collect_feedback_terms(index, query, seed_results, max_terms);
-    feedback_terms.sort_by(|left, right| {
-        right
-            .weight
-            .total_cmp(&left.weight)
-            .then_with(|| left.term.0.cmp(&right.term.0))
-    });
-    feedback_terms.truncate(max_terms);
-
+    let feedback_terms = collect_feedback_terms(index, query, seed_results, max_terms);
     let mut expanded = query.clone();
     expanded.add_feedback_terms(
         feedback_terms
@@ -193,24 +185,30 @@ pub fn collect_feedback_terms<I>(
 where
     I: FeedbackTermSource + Sync,
 {
-    let original_terms = query
-        .terms()
-        .map(|(term, _)| term.0.clone())
-        .collect::<HashSet<_>>();
+    if max_terms == 0 {
+        return Vec::new();
+    }
     let seed_doc_ids = seed_results
         .iter()
         .filter_map(|score| index.doc_id(&score.doc_path))
         .collect::<Vec<_>>();
-    let mut candidates: HashMap<Term, FeedbackAccumulator> = HashMap::new();
+    if seed_doc_ids.is_empty() {
+        return Vec::new();
+    }
+    let mut original_terms = HashSet::with_capacity(query.len());
+    original_terms.extend(query.terms().map(|(term, _)| term));
+    let mut candidates = Vec::new();
 
+    // The reader visits each term once. Keep the index key borrowed until selection.
     for term in index.feedback_terms() {
-        if original_terms.contains(&term.0) {
+        if original_terms.contains(term) {
             continue;
         }
         let Some(documents) = index.postings(term) else {
             continue;
         };
 
+        let mut candidate = None;
         for doc_id in &seed_doc_ids {
             let Some(term_doc) = documents.get(*doc_id) else {
                 continue;
@@ -220,7 +218,7 @@ where
                 continue;
             }
 
-            let accumulator = candidates.entry(term.clone()).or_default();
+            let accumulator = candidate.get_or_insert_with(FeedbackAccumulator::default);
             accumulator.weight += field_weight * term_doc.term_freq() as f64;
             accumulator.source_documents.insert(*doc_id);
             for field in DocumentField::ALL {
@@ -229,10 +227,18 @@ where
                 }
             }
         }
+        if let Some(mut accumulator) = candidate {
+            accumulator.weight = (accumulator.weight / seed_doc_ids.len() as f64).min(0.45);
+            candidates.push((term, accumulator));
+        }
     }
 
-    let mut terms = candidates
+    candidates.sort_unstable_by(|(a, left), (b, right)| {
+        right.weight.total_cmp(&left.weight).then_with(|| a.cmp(b))
+    });
+    candidates
         .into_iter()
+        .take(max_terms)
         .map(|(term, accumulator)| {
             let mut source_documents = accumulator.source_documents.into_iter().collect::<Vec<_>>();
             source_documents.sort_by_key(|doc_id| doc_id.as_u32());
@@ -240,22 +246,13 @@ where
             source_fields.sort_unstable();
 
             FeedbackTerm {
-                term,
-                weight: (accumulator.weight / seed_doc_ids.len().max(1) as f64).min(0.45),
+                term: term.clone(),
+                weight: accumulator.weight,
                 source_documents,
                 source_fields,
             }
         })
-        .collect::<Vec<_>>();
-
-    terms.sort_by(|left, right| {
-        right
-            .weight
-            .total_cmp(&left.weight)
-            .then_with(|| left.term.0.cmp(&right.term.0))
-    });
-    terms.truncate(max_terms);
-    terms
+        .collect()
 }
 
 #[derive(Default)]
@@ -324,6 +321,30 @@ mod tests {
     }
 
     #[test]
+    fn feedback_combines_seeds_before_capping_and_breaking_ties() {
+        let dir = tempfile::tempdir().unwrap();
+        let seeds = ["auth_cache_alpha.rs", "auth_cache_beta.rs"].map(|name| {
+            write_temp_file(dir.path(), name, "fn unrelated() {}");
+            Score {
+                doc_path: name.into(),
+                score: 1.0,
+            }
+        });
+        let config = Config::with_english_stop_words();
+        let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
+        let query = AnalyzedQuery::new_code_search("auth", &config);
+        let all = collect_feedback_terms(&index, &query, &seeds, usize::MAX);
+        let cache = all.iter().find(|entry| entry.term.0 == "cache").unwrap();
+        assert_eq!(cache.source_documents.len(), 2);
+        assert!(!all.iter().any(|entry| entry.term.0 == "auth"));
+        assert!(all.windows(2).all(|pair| pair[0].weight > pair[1].weight
+            || pair[0].weight == pair[1].weight && pair[0].term < pair[1].term));
+        assert_eq!(collect_feedback_terms(&index, &query, &seeds, 2), all[..2]);
+        assert!(collect_feedback_terms(&index, &query, &seeds, 0).is_empty());
+        assert!(collect_feedback_terms(&index, &query, &[], 5).is_empty());
+    }
+
+    #[test]
     fn expanded_query_marks_feedback_provenance() {
         let dir = tempfile::tempdir().unwrap();
         write_temp_file(dir.path(), "src/auth_repository.rs", "fn unrelated() {}");
@@ -337,6 +358,7 @@ mod tests {
 
         let expanded = expand_query_with_feedback(&index, &query, &seed_results, 4);
 
+        assert!(std::ptr::eq(query.code_hints(), expanded.code_hints()));
         assert!(
             expanded
                 .terms()

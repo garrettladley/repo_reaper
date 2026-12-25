@@ -37,7 +37,8 @@ use std::{
     collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::mpsc::sync_channel,
+    thread,
 };
 
 use repo_reaper_corpus::{
@@ -51,9 +52,11 @@ use repo_reaper_types::{DocId, Term};
 use serde::{Deserialize, Serialize};
 
 const MAX_CHANGED_FILES: usize = 256;
+const MAX_CHANGED_BYTES: usize = 8 * 1024 * 1024;
 
 type Fingerprints = HashMap<PathBuf, [u8; 32]>;
 type FrozenHashes = Vec<(DocId, [u8; 32])>;
+type Edit = (IndexCorpusDocument, [u8; 32]);
 
 /// Why a snapshot could not be loaded, refreshed or written.
 ///
@@ -520,17 +523,24 @@ impl Delta {
 
 #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.cache.validate", skip_all, fields(files = previous.len())))]
 fn changes(source: &FileSystemIndexCorpus, mut previous: Fingerprints) -> Option<Delta> {
-    let max_files = (previous.len() / 8).clamp(8, MAX_CHANGED_FILES);
-    let pending = Mutex::new(Pending::default());
-    // On the common unchanged path only borrow a key from the previous map.
-    // The mutex is touched solely by workers that discovered a change.
-    let keys = source.try_map_files(|doc| {
-        let hash = fingerprint(&doc);
-        let old = previous.get_key_value(&doc.path);
-        if old.is_none_or(|(_, h)| h != &hash) {
-            pending.lock().ok()?.push(doc, hash, max_files)?;
-        }
-        Some(old.map(|(key, _)| key))
+    let limit = (previous.len() / 8).clamp(8, MAX_CHANGED_FILES);
+    let (keys, edits) = thread::scope(|scope| {
+        // Only changed files cross the channel. Rendezvous with a separate
+        // thread so no source buffers queue up, even with a single Rayon worker.
+        let (send, receive) = sync_channel(0);
+        let collector = thread::Builder::new()
+            .spawn_scoped(scope, move || collect_edits(receive, limit))
+            .ok()?;
+        let snapshot = &previous;
+        let keys = source.try_map_files(move |doc| {
+            let hash = fingerprint(&doc);
+            let old = snapshot.get_key_value(&doc.path);
+            if old.is_none_or(|(_, h)| h != &hash) {
+                send.send((doc, hash)).ok()?;
+            }
+            Some(old.map(|(key, _)| key))
+        })?;
+        Some((keys, collector.join().expect("cache collector panicked")?))
     })?;
     let removed: Vec<_> = if keys.iter().flatten().count() == previous.len() {
         Vec::new()
@@ -545,10 +555,7 @@ fn changes(source: &FileSystemIndexCorpus, mut previous: Fingerprints) -> Option
     for path in &removed {
         previous.remove(path);
     }
-    let changed = pending
-        .into_inner()
-        .ok()?
-        .docs
+    let changed = edits
         .into_iter()
         .map(|(doc, hash)| {
             previous.insert(doc.path.clone(), hash);
@@ -562,23 +569,18 @@ fn changes(source: &FileSystemIndexCorpus, mut previous: Fingerprints) -> Option
     })
 }
 
-#[derive(Default)]
-struct Pending {
-    bytes: usize,
-    docs: Vec<(IndexCorpusDocument, [u8; 32])>,
-}
-
-impl Pending {
-    /// Enforce the overlay limit before retaining a worker's source buffer.
-    fn push(&mut self, doc: IndexCorpusDocument, hash: [u8; 32], limit: usize) -> Option<()> {
-        let bytes = self.bytes.checked_add(doc.content.len())?;
-        if bytes > 8 * 1024 * 1024 || self.docs.len() >= limit {
+// Dropping the receiver on overflow cancels pending sends and forces a rebuild.
+fn collect_edits(input: impl IntoIterator<Item = Edit>, limit: usize) -> Option<Vec<Edit>> {
+    let mut edits = Vec::new();
+    let mut remaining = MAX_CHANGED_BYTES;
+    for (doc, hash) in input {
+        if edits.len() == limit {
             return None;
         }
-        self.bytes = bytes;
-        self.docs.push((doc, hash));
-        Some(())
+        remaining = remaining.checked_sub(doc.content.len())?;
+        edits.push((doc, hash));
     }
+    Some(edits)
 }
 
 fn build(
@@ -804,25 +806,69 @@ mod tests {
     use super::*;
 
     #[test]
-    fn overlay_rejects_a_file_before_exceeding_either_limit() {
-        let file = || IndexCorpusDocument {
-            path: "file".into(),
-            content: "x".into(),
-            file_size_bytes: 1,
-        };
-        let limit = 8 * 1024 * 1024;
-        let mut pending = Pending {
-            bytes: limit - 1,
-            ..Default::default()
-        };
-        pending.push(file(), [0; 32], 8).unwrap();
-        assert!(pending.push(file(), [0; 32], 8).is_none());
-        assert_eq!(pending.docs.len(), 1);
-        assert_eq!(pending.bytes, limit);
-        let mut pending = Pending::default();
-        pending.push(file(), [0; 32], 1).unwrap();
-        assert!(pending.push(file(), [0; 32], 1).is_none());
-        assert_eq!(pending.docs.len(), 1);
-        assert_eq!(pending.bytes, 1);
+    fn overflowing_a_scan_releases_workers_for_the_next_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let corpus = FileSystemIndexCorpus::new(root, Some(root));
+        // Enough files to exercise cancellation of the directory walk as well.
+        let mut previous = Fingerprints::new();
+        for n in 0..512 {
+            let path = PathBuf::from(n.to_string());
+            fs::write(root.join(&path), "current").unwrap();
+            previous.insert(path, *blake3::hash(b"current").as_bytes());
+        }
+        for workers in [1, 4] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap();
+            pool.install(|| {
+                assert!(changes(&corpus, Fingerprints::new()).is_none());
+                let delta = changes(&corpus, previous.clone()).unwrap();
+                assert!(delta.changed.is_empty());
+                assert!(delta.removed.is_empty());
+                assert_eq!(delta.current, previous);
+            });
+        }
+    }
+
+    #[test]
+    fn parallel_changes_share_file_and_byte_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let corpus = FileSystemIndexCorpus::new(root, Some(root));
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let previous = Fingerprints::from([
+            ("stable".into(), *blake3::hash(b"unchanged").as_bytes()),
+            ("0".into(), *blake3::hash(b"before").as_bytes()),
+            ("gone".into(), [0; 32]),
+        ]);
+        let scan = || pool.install(|| changes(&corpus, previous.clone()));
+        fs::write(root.join("stable"), "unchanged").unwrap();
+        let mut content = vec![b'x'; MAX_CHANGED_BYTES / 8];
+        for i in 0..8 {
+            fs::write(root.join(i.to_string()), &content).unwrap();
+        }
+
+        // One edit and seven additions fit exactly. The unchanged file
+        // consumes neither budget, and the edited path is still present.
+        let delta = scan().unwrap();
+        assert_eq!(delta.changed.len(), 8);
+        assert_eq!(delta.removed, [Path::new("gone")]);
+        assert_eq!(delta.current.len(), 9);
+        for doc in &delta.changed {
+            assert_eq!(delta.current[&doc.path], fingerprint(doc));
+        }
+
+        content.push(b'x');
+        fs::write(root.join("0"), &content).unwrap();
+        assert!(scan().is_none());
+
+        fs::write(root.join("0"), "").unwrap();
+        fs::write(root.join("8"), "").unwrap();
+        assert!(scan().is_none());
     }
 }
