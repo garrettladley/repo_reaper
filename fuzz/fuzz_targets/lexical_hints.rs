@@ -8,6 +8,20 @@ use repo_reaper_documents::StaticQualitySignals;
 use repo_reaper_text_kernel::{closing_quote, next_delimiter};
 use repo_reaper_types::{DocumentField, FileType};
 
+const FILE_TYPES: [FileType; 11] = [
+    FileType::Rust,
+    FileType::Python,
+    FileType::JavaScript,
+    FileType::TypeScript,
+    FileType::Go,
+    FileType::Markdown,
+    FileType::Toml,
+    FileType::Yaml,
+    FileType::Json,
+    FileType::Shell,
+    FileType::UnknownText,
+];
+
 fuzz_target!(|input: &[u8]| {
     if input.len() > 8192 {
         return;
@@ -29,13 +43,16 @@ fuzz_target!(|input: &[u8]| {
         shared.push_line(line);
     });
     assert_eq!(lines.next(), None);
-    let mut rust = Hints::for_file_type(FileType::Rust);
-    for line in source.lines() {
-        rust.push_line(line.trim_ascii_start());
-    }
+    let typed = FILE_TYPES.map(|file_type| {
+        let mut hints = Hints::for_file_type(file_type);
+        for line in source.lines() {
+            hints.push_line(line.trim_ascii_start());
+        }
+        hints
+    });
     for field in DocumentField::ALL {
         assert_eq!(hints.fragments(field), shared.fragments(field));
-        for hints in [&hints, &rust] {
+        for hints in &typed {
             let mut previous = 0;
             for &fragment in hints.fragments(field) {
                 let start = fragment.as_ptr().addr() - source.as_ptr().addr();

@@ -37,7 +37,7 @@ pub struct Hints<'a> {
     file_type: FileType,
 }
 
-/// Scans as [`FileType::UnknownText`], so `--` can open a comment.
+/// Scans as [`FileType::UnknownText`], so `//`, `/*` and `--` can open a comment.
 impl Default for Hints<'_> {
     fn default() -> Self {
         Self::for_file_type(FileType::UnknownText)
@@ -64,8 +64,12 @@ impl<'a> Hints<'a> {
     /// identifier such as `r#type` is declared as `type`.
     ///
     /// `--` opens a comment only in [`FileType::UnknownText`], the type of SQL, Lua and
-    /// Haskell files. In every other type it is an operator, a flag or plain text. The
-    /// remaining rules are the same for every type but Rust.
+    /// Haskell files. In every other type it is an operator, a flag or plain text.
+    ///
+    /// `//` and `/*` open comments in every type but Python, Shell, YAML, TOML and
+    /// Markdown. There they are an operator or part of a path, glob or URL, so a comment
+    /// in a Markdown code block is not found either. The remaining rules are the same for
+    /// every type but Rust.
     ///
     /// ```
     /// use repo_reaper_code_intelligence::Hints;
@@ -101,6 +105,11 @@ impl<'a> Hints<'a> {
     ///
     /// assert_eq!(shell.fragments(DocumentField::StringLiteral), ["*.rs"]);
     /// assert_eq!(shell.fragments(DocumentField::Comment), [" search"]);
+    ///
+    /// shell.push_line("cp dist/* \"$out\" # copy");
+    ///
+    /// assert_eq!(shell.fragments(DocumentField::StringLiteral), ["*.rs", "$out"]);
+    /// assert_eq!(shell.fragments(DocumentField::Comment), [" search", " copy"]);
     /// ```
     pub fn for_file_type(file_type: FileType) -> Self {
         Self {
@@ -116,9 +125,9 @@ impl<'a> Hints<'a> {
     /// Scans all of `text` in one pass, trimming leading ASCII whitespace per line.
     ///
     /// The language is unknown here, so the text scans as [`FileType::UnknownText`]. A
-    /// shell flag such as `--name` can pass for a comment, a Rust lifetime for an open
-    /// quote, a raw string for a comment and the end of a nested comment for code. Use
-    /// [`Hints::for_file_type`] when the file type is known.
+    /// shell flag such as `--name` or a glob such as `dist/*` can pass for a comment, a
+    /// Rust lifetime for an open quote, a raw string for a comment and the end of a nested
+    /// comment for code. Use [`Hints::for_file_type`] when the file type is known.
     ///
     /// Malformed input is accepted. An unclosed comment, triple-quoted string or
     /// backtick string runs to the end of the text. Any other unclosed quote
@@ -241,6 +250,7 @@ impl<'a> Hints<'a> {
 
     fn scan_line(&mut self, line: &'a str, mut cursor: usize) {
         let rust = self.file_type == FileType::Rust;
+        let slashes = has_slash_comments(self.file_type);
         let continued = &mut self.continued;
         let bytes = line.as_bytes();
         while cursor < bytes.len() {
@@ -280,6 +290,7 @@ impl<'a> Hints<'a> {
                     let b = bytes[cursor];
                     let next = bytes.get(cursor + 1).copied();
                     match (b, next) {
+                        (b'/', _) if !slashes => cursor += 1,
                         (b'/', Some(b'*')) => {
                             cursor += 2;
                             *continued = Some(Continued::Comment(1));
@@ -345,6 +356,24 @@ impl<'a> Hints<'a> {
                 cursor = next_delimiter(bytes, cursor);
             }
         }
+    }
+}
+
+/// Whether `//` and `/*` open comments in files of this type.
+fn has_slash_comments(file_type: FileType) -> bool {
+    match file_type {
+        FileType::Rust | FileType::JavaScript | FileType::TypeScript | FileType::Go => true,
+        // JSONC and files such as `tsconfig.json` have them. In plain JSON, slashes
+        // appear only inside strings.
+        FileType::Json => true,
+        // C, Java, CSS, PHP and SQL files have no type of their own.
+        FileType::UnknownText => true,
+        // `//` divides integers.
+        FileType::Python => false,
+        // Unquoted slashes belong to paths, globs and URLs. In Markdown they far
+        // outnumber the comments in fenced code, and a glob would hide the rest of the
+        // file. HTML comments do not use slashes, and `.mdx` files are `UnknownText`.
+        FileType::Shell | FileType::Yaml | FileType::Toml | FileType::Markdown => false,
     }
 }
 
@@ -683,6 +712,34 @@ mod tests {
         for hints in [scan_as(FileType::UnknownText, text), Hints::scan(text)] {
             assert_eq!(hints.fragments(Comment), [" a", " \"b\""]);
             assert!(hints.fragments(StringLiteral).is_empty());
+        }
+    }
+
+    #[test]
+    fn slashes_open_comments_only_in_types_that_have_them() {
+        let text = "twine check dist/* // \"a\"\nhttp://host/*.whl \"b\"\n*/ \"c\"";
+        for file_type in [
+            FileType::Python,
+            FileType::Markdown,
+            FileType::Toml,
+            FileType::Yaml,
+            FileType::Shell,
+        ] {
+            let hints = scan_as(file_type, text);
+            assert!(hints.fragments(Comment).is_empty(), "{file_type:?}");
+            assert_eq!(hints.fragments(StringLiteral), ["a", "b", "c"]);
+        }
+        for file_type in [
+            FileType::Rust,
+            FileType::JavaScript,
+            FileType::TypeScript,
+            FileType::Go,
+            FileType::Json,
+            FileType::UnknownText,
+        ] {
+            let hints = scan_as(file_type, "/* a\n*/ \"b\" // c");
+            assert_eq!(hints.fragments(Comment), [" a", "", " c"], "{file_type:?}");
+            assert_eq!(hints.fragments(StringLiteral), ["b"], "{file_type:?}");
         }
     }
 

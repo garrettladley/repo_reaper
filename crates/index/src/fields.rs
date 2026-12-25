@@ -305,7 +305,7 @@ mod tests {
     fn unparsed_text_that_spans_lines_is_split_by_line() {
         assert_eq!(
             unparsed(
-                FileType::Toml,
+                FileType::UnknownText,
                 "a = \"\"\"one\n  # two\n\"\"\"\n/* three\r\n  four */"
             ),
             [vec![" three", "four "], vec!["one", "# two"]]
