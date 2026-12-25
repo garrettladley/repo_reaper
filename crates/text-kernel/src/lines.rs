@@ -156,7 +156,8 @@ pub fn newline_block(counts: &[usize], row: usize) -> (usize, usize) {
 ///
 /// # Panics
 ///
-/// Panics if `from < to` and `to > bytes.len()`.
+/// Panics if `from < to` and `to > bytes.len()`, or if advancing an
+/// inconsistent starting line would overflow.
 ///
 /// ```
 /// use repo_reaper_one_indexed::OneIndexed;
@@ -196,7 +197,7 @@ pub fn advance_line(bytes: &[u8], from: usize, to: usize, line: OneIndexed) -> O
         }
         i += 1;
     }
-    line.saturating_add(breaks)
+    line.checked_add(breaks).expect("line number overflow")
 }
 
 /// Map `count` lines starting at `first` to a zero-based, half-open row range.
@@ -250,7 +251,7 @@ pub fn checked_line_range(first: OneIndexed, count: usize, total: usize) -> Opti
 /// assert!(adjacent_lines(first, 2, Some(100), 30, next, Some(130)));
 /// assert!(adjacent_lines(first, 2, Some(100), 30, next, None));
 /// assert!(!adjacent_lines(first, 2, Some(100), 30, next, Some(131)));
-/// assert!(!adjacent_lines(first, 2, Some(100), 30, next.saturating_add(1), None));
+/// assert!(!adjacent_lines(first, 2, Some(100), 30, OneIndexed::new(7).unwrap(), None));
 /// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(ok =>

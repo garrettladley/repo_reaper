@@ -5,7 +5,7 @@ use repo_reaper_one_indexed::OneIndexed;
 use repo_reaper_query::{AnalyzedQuery, QueryExpansionConfig};
 use repo_reaper_tokenizer::Config;
 
-use crate::error::EvalError;
+use crate::{Rank, error::EvalError};
 
 /// An evaluation file as written in JSON, before validation.
 ///
@@ -266,8 +266,7 @@ impl EvaluationCorpus {
 /// One judged query as written in JSON.
 ///
 /// ```
-/// use repo_reaper_evaluation::dataset::{QueryShape, RawExample};
-/// use repo_reaper_one_indexed::OneIndexed;
+/// use repo_reaper_evaluation::{Rank, dataset::{QueryShape, RawExample}};
 ///
 /// let raw: RawExample = serde_json::from_str(
 ///     r#"{
@@ -278,7 +277,7 @@ impl EvaluationCorpus {
 ///     }"#,
 /// )?;
 /// assert_eq!(raw.query_shape, QueryShape::Path);
-/// assert_eq!(raw.results[0].rank, Some(OneIndexed::MIN));
+/// assert_eq!(raw.results[0].rank, Some(Rank::FIRST));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(serde::Deserialize, Debug)]
@@ -440,7 +439,7 @@ pub struct RawResultData {
     pub relevant: bool,
     /// Order of preference, 1 being best. Required when `relevant` is true and
     /// dropped when it is false.
-    pub rank: Option<OneIndexed>,
+    pub rank: Option<Rank>,
     /// Spans that support the judgment. Empty when absent.
     #[serde(default)]
     pub evidence: Vec<EvidenceSpan>,
@@ -475,14 +474,13 @@ pub struct EvidenceSpan {
 /// One judged file with its relevance resolved.
 ///
 /// ```
-/// use repo_reaper_evaluation::dataset::{RawResultData, Relevance, ResultData};
-/// use repo_reaper_one_indexed::OneIndexed;
+/// use repo_reaper_evaluation::{Rank, dataset::{RawResultData, Relevance, ResultData}};
 ///
 /// let judged = ResultData::try_from(RawResultData {
 ///     path: "vendor/parser.rs".into(),
 ///     content: String::new(),
 ///     relevant: false,
-///     rank: OneIndexed::new(2),
+///     rank: Rank::new(2),
 ///     evidence: vec![],
 /// })?;
 /// // The rank of a non-relevant file is dropped.
@@ -523,13 +521,12 @@ impl TryFrom<RawResultData> for ResultData {
 /// Judgment of one file for one query.
 ///
 /// ```
-/// use repo_reaper_evaluation::dataset::Relevance;
-/// use repo_reaper_one_indexed::OneIndexed;
+/// use repo_reaper_evaluation::{Rank, dataset::Relevance};
 ///
 /// let judgments = [
-///     Relevance::Relevant(OneIndexed::new(2).unwrap()),
+///     Relevance::Relevant(Rank::new(2).unwrap()),
 ///     Relevance::NonRelevant,
-///     Relevance::Relevant(OneIndexed::MIN),
+///     Relevance::Relevant(Rank::FIRST),
 /// ];
 /// let best = judgments
 ///     .iter()
@@ -538,12 +535,12 @@ impl TryFrom<RawResultData> for ResultData {
 ///         Relevance::NonRelevant => None,
 ///     })
 ///     .min();
-/// assert_eq!(best, Some(OneIndexed::MIN));
+/// assert_eq!(best, Some(Rank::FIRST));
 /// ```
 pub enum Relevance {
     /// Answers the query. Holds the order of preference, where 1 is best and
     /// equal numbers are ties. Feature export uses it; metrics do not.
-    Relevant(OneIndexed),
+    Relevant(Rank),
     /// Judged and found not to answer the query.
     NonRelevant,
 }

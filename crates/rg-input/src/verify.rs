@@ -131,6 +131,8 @@ impl<R: Read, const N: usize> Window<R, N> {
 
     /// Do not consume here. The next supplied row can overlap this one.
     fn check(&mut self, value: &str) -> Result<()> {
+        // The source cursor may never advance to this row's end.
+        self.position.checked_add(value.len()).context(BAD_LINE)?;
         let terminated = value.ends_with('\n');
         let needed = value.len() + usize::from(!terminated);
         while !self.eof && self.valid - self.start < needed {
@@ -152,6 +154,15 @@ impl<R: Read, const N: usize> Window<R, N> {
         }
         Ok(())
     }
+}
+
+#[test]
+fn a_verified_row_must_have_a_representable_end_offset() {
+    let mut window = Window::<_, 2>::new(&b"x\n"[..], 2);
+    window.position = usize::MAX - 2;
+    assert!(window.check("x\n").is_ok());
+    window.position = usize::MAX - 1;
+    assert!(window.check("x\n").is_err());
 }
 
 /// Return the bytes through the requested LF, or the whole window and

@@ -305,10 +305,13 @@ fn agent_discovers_varied_graphs_and_distinct_hunks() {
                 .any(|&i| word(&task.files[i].content, &task.steps[1].query)),
         );
         sizes.insert(task.targets.len());
-        several_hunks |= task
-            .fixes
-            .windows(2)
-            .any(|p| p[0].file == p[1].file && p[0].end.saturating_add(1) < p[1].start);
+        several_hunks |= task.fixes.windows(2).any(|p| {
+            p[0].file == p[1].file
+                && p[0]
+                    .end
+                    .checked_add(1)
+                    .is_some_and(|next| next < p[1].start)
+        });
     }
     assert!(shapes.len() >= 8);
     assert!(modes.len() >= 8);

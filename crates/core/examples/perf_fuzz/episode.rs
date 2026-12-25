@@ -8,6 +8,7 @@ use regex::Regex;
 use repo_reaper_core::{
     OneIndexed,
     config::Config,
+    evaluation::Rank,
     passages::{DEFAULT_LINES, PassageQuery},
     query::AnalyzedQuery,
     ranking::RankingAlgo,
@@ -23,7 +24,7 @@ pub struct Action<'a> {
     mode: &'a str,
     issued: bool,
     files: usize,
-    first_relevant: Option<OneIndexed>,
+    first_relevant: Option<Rank>,
     precision: f64,
     recall: f64,
     f1: f64,
@@ -98,6 +99,7 @@ fn scan<'a>(run: &Run<'a>, pattern: &str, k: usize) -> Result<Vec<Hit<'a>>> {
                     .count(),
             );
             let extra = found.as_str().bytes().filter(|&b| b == b'\n').count();
+            let end = start.checked_add(extra).expect("match fits in the source");
             // Simulate a command that prints the first matching source line
             // in each result, in addition to the relative path.
             let left = entry.content[..found.start()]
@@ -110,7 +112,7 @@ fn scan<'a>(run: &Run<'a>, pattern: &str, k: usize) -> Result<Vec<Hit<'a>>> {
                 file,
                 visible: &entry.content[left..right],
                 focus: Some(start),
-                lines: Some((start, start.saturating_add(extra))),
+                lines: Some((start, end)),
             });
         }
     }
@@ -164,7 +166,7 @@ pub fn replay<'a>(run: &Run<'a>, config: &Config, k: usize) -> Result<Vec<Action
                 !exposed(&input.files[row.file].path, name) && !exposed(row.visible, name)
             });
             if input.targets.contains(&row.file) {
-                first.get_or_insert(OneIndexed::from_zero_indexed(i));
+                first.get_or_insert(Rank::from_zero_indexed(i));
                 relevant += 1;
             }
             if let Some((start, end)) = row.lines {

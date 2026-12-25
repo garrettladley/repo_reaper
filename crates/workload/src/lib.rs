@@ -219,7 +219,9 @@ pub fn generate(root: &Path, count: usize, seed: u64) -> io::Result<Fixture> {
             let body = template.replace("NAME", &name).replace("TEXT", &message);
             writeln!(source, "{body}").unwrap();
             if let Some(start) = start {
-                let end = start.saturating_add(body.matches('\n').count());
+                let end = start
+                    .checked_add(body.matches('\n').count())
+                    .expect("declaration fits in the source");
                 let (query_shape, query) = match (id + id / TEMPLATES.len()) % 4 {
                     0 => ("identifier", format!("where is {symbol} defined")),
                     1 => ("path", relative.clone()),

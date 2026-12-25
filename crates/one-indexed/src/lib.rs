@@ -46,6 +46,23 @@ mod tests {
         }
     }
 
+    #[test]
+    #[should_panic(expected = "one-based position overflow")]
+    fn unrepresentable_index_does_not_alias_the_last_position() {
+        OneIndexed::from_zero_indexed(usize::MAX);
+    }
+
+    #[test]
+    fn offsets_are_exact_at_both_limits() {
+        let span = usize::MAX - 1;
+        assert_eq!(OneIndexed::MIN.checked_add(span), Some(OneIndexed::MAX));
+        assert_eq!(OneIndexed::MAX.checked_sub(span), Some(OneIndexed::MIN));
+        assert_eq!(OneIndexed::MIN.checked_add(usize::MAX), None);
+        assert_eq!(OneIndexed::MIN.checked_sub(usize::MAX), None);
+        assert_eq!(OneIndexed::MAX.checked_add(0), Some(OneIndexed::MAX));
+        assert_eq!(OneIndexed::MIN.checked_sub(0), Some(OneIndexed::MIN));
+    }
+
     #[cfg(feature = "serde")]
     #[test]
     fn json_is_a_positive_integer() {

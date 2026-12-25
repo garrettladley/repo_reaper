@@ -9,9 +9,9 @@ use vstd::prelude::*;
 /// ```
 /// use repo_reaper_one_indexed::OneIndexed;
 ///
-/// let rank = OneIndexed::from_zero_indexed(0);
-/// assert_eq!(rank, OneIndexed::MIN);
-/// assert_eq!(rank.get(), 1);
+/// let line = OneIndexed::from_zero_indexed(0);
+/// assert_eq!(line, OneIndexed::MIN);
+/// assert_eq!(line.get(), 1);
 /// ```
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -58,20 +58,30 @@ impl OneIndexed {
         }
     }
 
-    /// Convert a zero-based index, saturating at [`Self::MAX`].
+    /// Convert a zero-based index to a one-based position.
+    ///
+    /// For untrusted indices, use `OneIndexed::MIN.checked_add(index)` to
+    /// handle overflow explicitly.
+    ///
+    /// # Panics
+    ///
+    /// Panics for `usize::MAX`, the only index with no one-based representation.
     ///
     /// ```
     /// use repo_reaper_one_indexed::OneIndexed;
     ///
     /// assert_eq!(OneIndexed::from_zero_indexed(2).get(), 3);
-    /// assert_eq!(OneIndexed::from_zero_indexed(usize::MAX), OneIndexed::MAX);
+    /// assert_eq!(OneIndexed::from_zero_indexed(usize::MAX - 1), OneIndexed::MAX);
     /// ```
     #[inline]
+    #[track_caller]
     #[cfg_attr(verus_only, verus_spec(out =>
-        ensures out.value() == if index < usize::MAX { index + 1 } else { usize::MAX as int },
+        requires index < usize::MAX,
+        ensures out.value() == index + 1,
     ))]
     pub const fn from_zero_indexed(index: usize) -> Self {
-        Self::new(index.saturating_add(1)).unwrap()
+        assert!(index < usize::MAX, "one-based position overflow");
+        Self::new(index + 1).unwrap()
     }
 
     /// Return the one-based value.
@@ -100,42 +110,46 @@ impl OneIndexed {
         self.get() - 1
     }
 
-    /// Move forward by a count, stopping at [`Self::MAX`].
+    /// Advance by `count`, returning `None` on overflow.
     ///
     /// ```
     /// use repo_reaper_one_indexed::OneIndexed;
     ///
-    /// assert_eq!(OneIndexed::MIN.saturating_add(2).get(), 3);
-    /// assert_eq!(OneIndexed::MAX.saturating_add(1), OneIndexed::MAX);
+    /// assert_eq!(OneIndexed::MIN.checked_add(2), OneIndexed::new(3));
+    /// assert_eq!(OneIndexed::MAX.checked_add(1), None);
     /// ```
-    #[must_use]
     #[inline]
     #[cfg_attr(verus_only, verus_spec(out =>
-        ensures out.value() == if self.value() + count <= usize::MAX {
-            self.value() + count
-        } else {
-            usize::MAX as int
-        },
+        ensures
+            out.is_some() == (self.value() + count <= usize::MAX),
+            out matches Some(n) ==> n.value() == self.value() + count,
     ))]
-    pub const fn saturating_add(self, count: usize) -> Self {
-        Self::new(self.get().saturating_add(count)).unwrap()
+    pub const fn checked_add(self, count: usize) -> Option<Self> {
+        match self.get().checked_add(count) {
+            Some(value) => Self::new(value),
+            None => None,
+        }
     }
 
-    /// Move back by a count, stopping at [`Self::MIN`].
+    /// Move back by `count`, returning `None` before the first position.
     ///
     /// ```
     /// use repo_reaper_one_indexed::OneIndexed;
     ///
     /// let line = OneIndexed::new(5).unwrap();
-    /// assert_eq!(line.saturating_sub(2).get(), 3);
-    /// assert_eq!(line.saturating_sub(5), OneIndexed::MIN);
+    /// assert_eq!(line.checked_sub(4), Some(OneIndexed::MIN));
+    /// assert_eq!(line.checked_sub(5), None);
     /// ```
-    #[must_use]
     #[inline]
     #[cfg_attr(verus_only, verus_spec(out =>
-        ensures out.value() == if count < self.value() { self.value() - count } else { 1int },
+        ensures
+            out.is_some() == (count < self.value()),
+            out matches Some(n) ==> n.value() + count == self.value(),
     ))]
-    pub const fn saturating_sub(self, count: usize) -> Self {
-        Self::from_zero_indexed(self.to_zero_indexed().saturating_sub(count))
+    pub const fn checked_sub(self, count: usize) -> Option<Self> {
+        match self.get().checked_sub(count) {
+            Some(value) => Self::new(value),
+            None => None,
+        }
     }
 }

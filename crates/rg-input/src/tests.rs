@@ -321,7 +321,7 @@ quickcheck::quickcheck! {
                     0 => offset = Some(usize::MAX),
                     1 => offset = Some(source.len()),
                     2 => first = OneIndexed::MAX,
-                    3 => first = first.saturating_add(1),
+                    3 => first = first.checked_add(1).unwrap(),
                     4 => value = "broken",
                     _ => value = "x\n",
                 }
@@ -417,7 +417,7 @@ quickcheck::quickcheck! {
             if let Some((index,mode))=fault && usize::from(index%10)==i {
                 match mode%8 {
                     0=>first=OneIndexed::MIN,1=>first=OneIndexed::MAX,2=>at=Some(usize::MAX),
-                    3=>at=Some(bounds[lo]+1),4=>first=first.saturating_add(1),
+                    3=>at=Some(bounds[lo]+1),4=>first=first.checked_add(1).unwrap(),
                     5=>value="wrong\n",6=>value="last",
                     _=>value="αβγ",
                 }

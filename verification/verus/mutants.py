@@ -23,7 +23,7 @@ OTHER_ERROR = re.compile(r'^error(\[E\d+\]|: .*resource limit)', re.MULTILINE)
 def mutate(source: str, mutant: Mutant) -> str:
     """Apply a mutant to a module, or raise ValueError unless it changes exactly one place."""
     function = re.search(
-        rf'^([ \t]*)(?:pub(?:\(crate\))? )?fn {re.escape(mutant.function)}(?:<[^>]+>)?\(.*?^\1\}}\n',
+        rf'^([ \t]*)(?:pub(?:\(crate\))? )?(?:const )?fn {re.escape(mutant.function)}(?:<[^>]+>)?\(.*?^\1\}}\n',
         source,
         re.MULTILINE | re.DOTALL,
     )

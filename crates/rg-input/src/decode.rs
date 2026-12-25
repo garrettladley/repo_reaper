@@ -89,10 +89,8 @@ pub(super) fn decode(input: &mut impl BufRead) -> Result<(usize, BTreeMap<String
             if buffer.last() != Some(&b'\n') {
                 input.read_until(b'\n', &mut buffer)?;
             }
-            let range = start..buffer.len();
-            groups.push((number, range.clone()));
-            number += memchr::memchr_iter(b'\n', &buffer[range]).count()
-                + usize::from(buffer.last() != Some(&b'\n'));
+            groups.push((number, start..buffer.len()));
+            number = event_count_after(number, &buffer[start..])?;
             if read < GROUP {
                 break;
             }
@@ -119,6 +117,12 @@ pub(super) fn decode(input: &mut impl BufRead) -> Result<(usize, BTreeMap<String
         }
     }
     Ok((number, pending))
+}
+
+fn event_count_after(base: usize, chunk: &[u8]) -> Result<usize> {
+    let records = memchr::memchr_iter(b'\n', chunk).count()
+        + usize::from(!chunk.is_empty() && !chunk.ends_with(b"\n"));
+    base.checked_add(records).context("too many ripgrep events")
 }
 
 fn decode_chunk(input: &str, base: usize) -> Result<BTreeMap<String, Pending>> {
@@ -156,6 +160,14 @@ fn decode_chunk(input: &str, base: usize) -> Result<BTreeMap<String, Pending>> {
         pending.insert(name, rows);
     }
     Ok(pending)
+}
+
+#[test]
+fn event_numbers_include_an_unterminated_record_without_wrapping() {
+    let base = usize::MAX - 2;
+    assert_eq!(event_count_after(base, b"a\nb\n").unwrap(), usize::MAX);
+    assert_eq!(event_count_after(base, b"a\nb").unwrap(), usize::MAX);
+    assert!(event_count_after(base, b"a\nb\nc").is_err());
 }
 
 #[test]

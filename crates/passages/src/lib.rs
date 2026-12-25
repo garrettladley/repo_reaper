@@ -442,7 +442,10 @@ impl<'a> PassageQuery<'a> {
             region,
             analyzer,
             width,
-            locations().map(|line| line.saturating_sub(from)),
+            locations().map(|line| {
+                line.checked_sub(from)
+                    .expect("reference is inside the window")
+            }),
         );
         peak.byte += base;
         let best = from + relative;
@@ -472,7 +475,7 @@ impl<'a> PassageQuery<'a> {
             (rows.number(start), rows.number(end - 1))
         } else {
             let first_line = OneIndexed::from_zero_indexed(first);
-            (first_line, first_line.saturating_add(lines - 1))
+            (first_line, first_line.checked_add(lines - 1)?)
         };
         Some(Passage {
             start: first_line,

@@ -54,7 +54,7 @@
 //! # Ok::<(), std::io::Error>(())
 //! ```
 
-/// A one-based line number or rank.
+/// A one-based source position. For ranked results, see [`evaluation::Rank`].
 pub use repo_reaper_one_indexed::OneIndexed;
 /// Pick the lines of a ranked file that best answer a query.
 ///
@@ -226,7 +226,7 @@ pub mod error {
 /// ```
 pub mod evaluation {
     pub use repo_reaper_evaluation::{
-        Evaluation, EvaluationCorpus, EvaluationData, EvaluationReport, RawEvaluationData,
+        Evaluation, EvaluationCorpus, EvaluationData, EvaluationReport, Rank, RawEvaluationData,
         TestQuery, TestSet, dataset, metrics,
     };
 }

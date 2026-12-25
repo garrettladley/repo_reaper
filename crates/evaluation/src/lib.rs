@@ -46,14 +46,13 @@
 /// Judged queries: the JSON input types and their validated forms.
 ///
 /// ```
-/// use repo_reaper_evaluation::dataset::{RawResultData, Relevance, ResultData};
-/// use repo_reaper_one_indexed::OneIndexed;
+/// use repo_reaper_evaluation::{Rank, dataset::{RawResultData, Relevance, ResultData}};
 ///
 /// let raw: RawResultData = serde_json::from_str(
 ///     r#"{"path": "src/parser.rs", "content": "", "relevant": true, "rank": 1}"#,
 /// )?;
 /// let judged = ResultData::try_from(raw)?;
-/// assert!(matches!(judged.relevance, Relevance::Relevant(rank) if rank == OneIndexed::MIN));
+/// assert!(matches!(judged.relevance, Relevance::Relevant(rank) if rank == Rank::FIRST));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub mod dataset;
@@ -70,12 +69,11 @@ pub mod error;
 ///
 /// ```
 /// use std::collections::BTreeMap;
-/// use repo_reaper_evaluation::features::export_pairwise_preferences;
-/// use repo_reaper_one_indexed::OneIndexed;
+/// use repo_reaper_evaluation::{Rank, features::export_pairwise_preferences};
 ///
 /// let ranks = BTreeMap::from([
-///     ("best.rs".into(), OneIndexed::MIN),
-///     ("good.rs".into(), OneIndexed::new(2).unwrap()),
+///     ("best.rs".into(), Rank::FIRST),
+///     ("good.rs".into(), Rank::new(2).unwrap()),
 /// ]);
 /// let pairs = export_pairwise_preferences("q1", &ranks);
 /// assert_eq!(pairs.len(), 1);
@@ -97,7 +95,9 @@ pub mod features;
 /// assert_eq!(scores.recall_at_k, 0.5);
 /// ```
 pub mod metrics;
+mod rank;
 
 pub use dataset::{EvaluationCorpus, EvaluationData, RawEvaluationData};
 pub use error::EvalError;
 pub use metrics::{Evaluation, EvaluationReport, TestQuery, TestSet};
+pub use rank::Rank;

@@ -94,12 +94,12 @@ pub enum IndexEvent {
 ///
 /// let index_dir = tempfile::tempdir()?;
 /// let log = event_log_path(index_dir.path());
-/// std::fs::write(&log, "{\"kind\":\"file_deleted\",\"path\":\"a.rs\"}\nnot json\n")?;
+/// std::fs::write(&log, "{\"kind\":\"file_deleted\",\"path\":\"a.rs\"}\n\nnot json\n")?;
 ///
 /// let Err(EventLogError::Json { path, line: Some(line), .. }) = read_events(index_dir.path()) else {
-///     panic!("the second line is malformed");
+///     panic!("the third line is malformed");
 /// };
-/// assert_eq!((path, line.get()), (log, 2));
+/// assert_eq!((path, line.get()), (log, 3));
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, thiserror::Error)]
@@ -202,8 +202,9 @@ pub fn append_event(index_dir: &Path, event: &IndexEvent) -> Result<(), EventLog
 ///
 /// # Errors
 ///
-/// [`EventLogError::Io`] if the log cannot be read, or [`EventLogError::Json`]
-/// at the first malformed line. Events before that line are not returned.
+/// [`EventLogError::Io`] if the log cannot be read or has more than
+/// `usize::MAX` lines. [`EventLogError::Json`] at the first malformed line.
+/// Events before that line are not returned.
 ///
 /// ```
 /// use repo_reaper_event_log::{IndexEvent, append_event, read_events};
@@ -227,7 +228,13 @@ pub fn read_events(index_dir: &Path) -> Result<Vec<IndexEvent>, EventLogError> {
         source,
     })?;
     let mut events = Vec::new();
-    for (line_idx, line) in io::BufReader::new(file).lines().enumerate() {
+    let mut next_line = Some(OneIndexed::MIN);
+    for line in io::BufReader::new(file).lines() {
+        let number = next_line.ok_or_else(|| EventLogError::Io {
+            path: path.clone(),
+            source: io::Error::new(io::ErrorKind::InvalidData, "too many event log lines"),
+        })?;
+        next_line = number.checked_add(1);
         let line = line.map_err(|source| EventLogError::Io {
             path: path.clone(),
             source,
@@ -237,7 +244,7 @@ pub fn read_events(index_dir: &Path) -> Result<Vec<IndexEvent>, EventLogError> {
         }
         let event = serde_json::from_str(&line).map_err(|source| EventLogError::Json {
             path: path.clone(),
-            line: Some(OneIndexed::from_zero_indexed(line_idx)),
+            line: Some(number),
             source,
         })?;
         events.push(event);
