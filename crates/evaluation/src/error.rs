@@ -3,12 +3,7 @@
 /// ```
 /// use repo_reaper_evaluation::{EvalError, EvaluationData, RawEvaluationData};
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 ///
 /// // No local_root, and no repo with a commit.
 /// let raw: RawEvaluationData = serde_json::from_str(r#"{"examples": []}"#)?;

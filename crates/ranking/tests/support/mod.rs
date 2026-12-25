@@ -6,7 +6,6 @@ use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::{RankingAlgo, RankingAlgorithm};
 use repo_reaper_reader::IndexMode;
 use repo_reaper_tokenizer::Config;
-use rust_stemmers::{Algorithm, Stemmer};
 
 const QUERIES: &[&str] = &[
     "decode",
@@ -27,11 +26,7 @@ const QUERIES: &[&str] = &[
 
 pub fn check(kind: u8, limit: usize, files: &[u8]) {
     static CONFIG: OnceLock<Config> = OnceLock::new();
-    let config = CONFIG.get_or_init(|| Config {
-        n_grams: 1,
-        stemmer: Stemmer::create(Algorithm::English),
-        stop_words: Default::default(),
-    });
+    let config = CONFIG.get_or_init(Config::default);
     let sources = files
         .iter()
         .enumerate()
@@ -56,7 +51,7 @@ pub fn check(kind: u8, limit: usize, files: &[u8]) {
             (PathBuf::from(format!("{folder}/{i}/{name}")), spans)
         })
         .collect::<BTreeMap<_, _>>();
-    let mut index = InvertedIndex::from_documents(&[]);
+    let mut index = InvertedIndex::default();
     index.add_regions(&sources, config, IndexMode::Lexical, None);
     let query = AnalyzedQuery::new_code_search(QUERIES[usize::from(kind) % QUERIES.len()], config);
     compare(&index, &query, RankingAlgo::Code, limit);

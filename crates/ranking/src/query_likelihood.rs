@@ -9,12 +9,7 @@
 //! # use repo_reaper_query::AnalyzedQuery;
 //! # use repo_reaper_reader::IndexMode;
 //! # use repo_reaper_tokenizer::Config;
-//! # use rust_stemmers::{Algorithm, Stemmer};
-//! # let config = Config {
-//! #     n_grams: 1,
-//! #     stemmer: Stemmer::create(Algorithm::English),
-//! #     stop_words: Default::default(),
-//! # };
+//! # let config = Config::default();
 //! # let build_index = |files: &[(&str, &str)], mode| {
 //! #     let paths = files.iter().map(|(path, _)| path.into()).collect();
 //! #     let read = |path: &Path| {
@@ -100,12 +95,7 @@ impl QueryLikelihoodParams {
 /// # use repo_reaper_query::AnalyzedQuery;
 /// # use repo_reaper_reader::IndexMode;
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// # let build_index = |files: &[(&str, &str)], mode| {
 /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
 /// #     let read = |path: &Path| {
@@ -153,12 +143,7 @@ pub enum QueryLikelihoodSmoothing {
 /// # use repo_reaper_query::AnalyzedQuery;
 /// # use repo_reaper_reader::IndexMode;
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// # let build_index = |files: &[(&str, &str)], mode| {
 /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
 /// #     let read = |path: &Path| {
@@ -194,12 +179,7 @@ impl QueryLikelihood {
     /// # use repo_reaper_query::AnalyzedQuery;
     /// # use repo_reaper_reader::IndexMode;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: Default::default(),
-    /// # };
+    /// # let config = Config::default();
     /// # let build_index = |files: &[(&str, &str)], mode| {
     /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
     /// #     let read = |path: &Path| {
@@ -281,12 +261,7 @@ impl QueryLikelihood {
     /// # use repo_reaper_query::AnalyzedQuery;
     /// # use repo_reaper_reader::IndexMode;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: Default::default(),
-    /// # };
+    /// # let config = Config::default();
     /// # let build_index = |files: &[(&str, &str)], mode| {
     /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
     /// #     let read = |path: &Path| {

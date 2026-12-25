@@ -34,8 +34,6 @@ tracing = { workspace = true, optional = true }
 [dev-dependencies]
 repo-reaper-index = { workspace = true, features = ["test-support"] }
 
-rust-stemmers.workspace = true
-stop-words.workspace = true
 tempfile.workspace = true
 
 [lints]

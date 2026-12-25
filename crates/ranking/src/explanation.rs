@@ -9,12 +9,7 @@
 //! # use repo_reaper_query::AnalyzedQuery;
 //! # use repo_reaper_reader::IndexMode;
 //! # use repo_reaper_tokenizer::Config;
-//! # use rust_stemmers::{Algorithm, Stemmer};
-//! # let config = Config {
-//! #     n_grams: 1,
-//! #     stemmer: Stemmer::create(Algorithm::English),
-//! #     stop_words: Default::default(),
-//! # };
+//! # let config = Config::default();
 //! # let build_index = |files: &[(&str, &str)], mode| {
 //! #     let paths = files.iter().map(|(path, _)| path.into()).collect();
 //! #     let read = |path: &Path| {
@@ -56,12 +51,7 @@ use crate::{
 /// # use repo_reaper_query::AnalyzedQuery;
 /// # use repo_reaper_reader::IndexMode;
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// # let build_index = |files: &[(&str, &str)], mode| {
 /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
 /// #     let read = |path: &Path| {
@@ -95,12 +85,7 @@ pub struct ScoredWithExplanations {
 /// # use repo_reaper_query::AnalyzedQuery;
 /// # use repo_reaper_reader::IndexMode;
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// # let build_index = |files: &[(&str, &str)], mode| {
 /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
 /// #     let read = |path: &Path| {
@@ -140,12 +125,7 @@ pub struct ScoreWithExplanation {
 /// # use repo_reaper_query::AnalyzedQuery;
 /// # use repo_reaper_reader::IndexMode;
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// # let build_index = |files: &[(&str, &str)], mode| {
 /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
 /// #     let read = |path: &Path| {
@@ -192,12 +172,7 @@ pub struct ScoreExplanation {
 /// # use repo_reaper_query::AnalyzedQuery;
 /// # use repo_reaper_reader::IndexMode;
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// # let build_index = |files: &[(&str, &str)], mode| {
 /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
 /// #     let read = |path: &Path| {
@@ -252,12 +227,7 @@ pub struct TermExplanation {
 /// # use repo_reaper_query::AnalyzedQuery;
 /// # use repo_reaper_reader::IndexMode;
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// # let build_index = |files: &[(&str, &str)], mode| {
 /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
 /// #     let read = |path: &Path| {
@@ -299,12 +269,7 @@ pub struct StaticQualityContribution {
 /// # use repo_reaper_query::AnalyzedQuery;
 /// # use repo_reaper_reader::IndexMode;
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// # let build_index = |files: &[(&str, &str)], mode| {
 /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
 /// #     let read = |path: &Path| {
@@ -314,12 +279,12 @@ pub struct StaticQualityContribution {
 /// #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
 /// #     index
 /// # };
-/// use repo_reaper_ranking::{BM25FHyperParams, RankingAlgo};
+/// use repo_reaper_ranking::RankingAlgo;
 /// use repo_reaper_types::DocumentField;
 ///
 /// let index = build_index(&[("lock.txt", "acquire the lock")], IndexMode::Ranked);
 /// let query = AnalyzedQuery::new_code_search("lock", &config);
-/// let algo = RankingAlgo::BM25F(BM25FHyperParams::code_search_defaults());
+/// let algo = RankingAlgo::BM25F(Default::default());
 /// let ranked = algo.rank_with_explanations(&index, &query, 1).unwrap();
 ///
 /// let term = &ranked.results[0].explanation.terms[0];
@@ -362,12 +327,7 @@ impl RankingAlgo {
     /// # use repo_reaper_query::AnalyzedQuery;
     /// # use repo_reaper_reader::IndexMode;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: Default::default(),
-    /// # };
+    /// # let config = Config::default();
     /// # let build_index = |files: &[(&str, &str)], mode| {
     /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
     /// #     let read = |path: &Path| {
@@ -649,7 +609,6 @@ mod tests {
     use repo_reaper_index::InvertedIndex;
     use repo_reaper_query::AnalyzedQuery;
     use repo_reaper_tokenizer::{Config, n_gram_transform};
-    use rust_stemmers::{Algorithm, Stemmer};
 
     use crate::RankingAlgo;
 
@@ -664,11 +623,7 @@ mod tests {
         .unwrap();
         std::fs::write(root.join("test_alpha.js"), "alpha beta alpha\n").unwrap();
         std::fs::write(root.join("z.yaml"), "unused: value\n").unwrap();
-        let config = Config {
-            n_grams: 1,
-            stemmer: Stemmer::create(Algorithm::English),
-            stop_words: Default::default(),
-        };
+        let config = Config::default();
         let text = "\"alpha beta\" alpha absent";
         let close = |a: f64, b: f64| (a - b).abs() <= (1.0 + a.abs()) * 1e-12;
         let fielded = InvertedIndex::new_fielded(root, &config, Some(root));

@@ -1,14 +1,4 @@
-use rust_stemmers::{Algorithm, Stemmer};
-
 use super::*;
-
-fn config() -> Config {
-    Config {
-        n_grams: 1,
-        stop_words: Default::default(),
-        stemmer: Stemmer::create(Algorithm::English),
-    }
-}
 
 fn plan(config: &Config) -> PassageQuery<'_> {
     PassageQuery {
@@ -21,7 +11,7 @@ fn plan(config: &Config) -> PassageQuery<'_> {
 
 #[test]
 fn capping_the_scored_region_keeps_the_display_budget() {
-    let cfg = config();
+    let cfg = Config::default();
     let source = "alpha\nbeta\nquasar\n\n\n\n\n\n\n";
     for (limit, expected) in [(0, 4), (1, 4), (2, 7), (3, 8), (usize::MAX, 8)] {
         let excerpt = plan(&cfg)
@@ -35,7 +25,7 @@ fn capping_the_scored_region_keeps_the_display_budget() {
 
 #[test]
 fn respects_edges_line_endings_and_compounds() {
-    let cfg = config();
+    let cfg = Config::default();
     let q = plan(&cfg);
     let source = "alpha alpha\r\nπ\n\r\nfooBeta\r\nquasar";
     let best = q.select(source, FieldAnalyzer::Code, 3).unwrap();
@@ -54,7 +44,7 @@ fn respects_edges_line_endings_and_compounds() {
 
 #[test]
 fn centers_long_utf8_lines_on_evidence() {
-    let cfg = config();
+    let cfg = Config::default();
     let q = plan(&cfg);
     let padding = "🍕β".repeat(900);
     let source = format!("alpha\n{padding} quasar {padding}\n\n");
@@ -67,7 +57,7 @@ fn centers_long_utf8_lines_on_evidence() {
 
 #[test]
 fn last_newline_does_not_create_an_empty_line() {
-    let cfg = config();
+    let cfg = Config::default();
     let q = plan(&cfg);
     let best = q.select("other\n\n", FieldAnalyzer::Code, 5).unwrap();
     assert_eq!((best.start.get(), best.end.get(), best.coverage), (1, 2, 0));
@@ -143,7 +133,7 @@ quickcheck::quickcheck! {
     }
 
     fn exact_ranges_even_with_multibyte_and_empty_lines(input: String, w: usize) -> bool {
-        let cfg = config();
+        let cfg = Config::default();
         let source = input.replace(' ', "\n") + "\nalpha\r\n";
         let width = w.max(1);
         let best = plan(&cfg).select(&source, FieldAnalyzer::Code, width).unwrap();
@@ -156,7 +146,7 @@ quickcheck::quickcheck! {
 
 #[test]
 fn explicit_locations_stay_within_their_file_and_block() {
-    let cfg = config();
+    let cfg = Config::default();
     let source = "quasar\nalpha\nother\n";
     let mut q = plan(&cfg);
     for hint in [
@@ -224,7 +214,7 @@ fn malformed_and_unrelated_text_cannot_create_an_anchor() {
 
 #[test]
 fn repeated_references_count_once_and_coverage_breaks_ties() {
-    let cfg = config();
+    let cfg = Config::default();
     let mut q = plan(&cfg);
     q.locations = Location::parse("x.c:3 x.c:1 x.c:1");
     let p = q
@@ -241,7 +231,7 @@ fn repeated_references_count_once_and_coverage_breaks_ties() {
 
 #[test]
 fn byte_clip_keeps_the_referenced_line_in_view() {
-    let cfg = config();
+    let cfg = Config::default();
     let mut q = plan(&cfg);
     q.locations = Location::parse("x.c:2");
     let source = "quasar".repeat(3000) + "\nδ\n" + &"other".repeat(2000);
@@ -264,7 +254,7 @@ quickcheck::quickcheck! {
         let mut masks = masks;
         masks.push(8);
         masks.truncate(100);
-        let cfg=config();
+        let cfg=Config::default();
         let lines=(usize::from(limit)+1).min(masks.len());
         let width=lines.div_ceil(3);
         let mut source=String::new();

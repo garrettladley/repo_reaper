@@ -7,13 +7,8 @@
 //! ```
 //! use repo_reaper_query::{AnalyzedQuery, QueryIntent};
 //! use repo_reaper_tokenizer::Config;
-//! use rust_stemmers::{Algorithm, Stemmer};
 //!
-//! let config = Config {
-//!     n_grams: 1,
-//!     stemmer: Stemmer::create(Algorithm::English),
-//!     stop_words: ["the".to_owned()].into(),
-//! };
+//! let config = Config::default();
 //! let query = AnalyzedQuery::new_code_search("readPacket", &config);
 //!
 //! assert_eq!(query.intent(), QueryIntent::Identifier);
@@ -140,13 +135,9 @@ pub enum QueryTermProvenance {
 ///
 /// ```
 /// use repo_reaper_query::{AnalyzedQuery, QueryExpansionConfig};
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # use repo_reaper_tokenizer::Config;
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: ["the".to_owned()].into(),
-/// # };
+/// use repo_reaper_tokenizer::Config;
+///
+/// let config = Config::default();
 /// let expansion = QueryExpansionConfig { controlled: true, ..Default::default() };
 /// let query = AnalyzedQuery::new_code_search_with_expansion("open db", &config, expansion);
 /// assert_eq!(query.to_string(), "database db open");
@@ -166,13 +157,9 @@ pub struct QueryExpansionConfig {
 /// ```
 /// use repo_reaper_query::AnalyzedQuery;
 /// use repo_reaper_types::Term;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # use repo_reaper_tokenizer::Config;
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: ["the".to_owned()].into(),
-/// # };
+/// use repo_reaper_tokenizer::Config;
+///
+/// let config = Config::default();
 /// let query = AnalyzedQuery::new_code_search(r#""Ranked search" bm25"#, &config);
 /// let phrase = &query.phrases()[0];
 /// assert_eq!(phrase.raw, "Ranked search");
@@ -195,13 +182,9 @@ impl AnalyzedQuery {
     ///
     /// ```
     /// use repo_reaper_query::AnalyzedQuery;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # use repo_reaper_tokenizer::Config;
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: ["the".to_owned()].into(),
-    /// # };
+    /// use repo_reaper_tokenizer::Config;
+    ///
+    /// let config = Config { stop_words: ["the".to_owned()].into(), ..Default::default() };
     /// let query = AnalyzedQuery::new("the ranking functions", &config);
     /// assert_eq!(query.to_string(), "function rank");
     /// ```
@@ -226,13 +209,9 @@ impl AnalyzedQuery {
     ///
     /// ```
     /// use repo_reaper_query::AnalyzedQuery;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # use repo_reaper_tokenizer::Config;
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: ["the".to_owned()].into(),
-    /// # };
+    /// use repo_reaper_tokenizer::Config;
+    ///
+    /// let config = Config { stop_words: ["the".to_owned()].into(), ..Default::default() };
     /// let query = AnalyzedQuery::new_code_search("the read_packet", &config);
     /// assert_eq!(query.to_string(), "packet read read_packet readpacket the");
     /// ```
@@ -248,14 +227,10 @@ impl AnalyzedQuery {
     ///
     /// ```
     /// use repo_reaper_query::{AnalyzedQuery, QueryExpansionConfig, QueryTermProvenance};
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # use repo_reaper_tokenizer::Config;
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: ["the".to_owned()].into(),
-    /// # };
-    /// let expansion = QueryExpansionConfig { controlled: true, feedback: false };
+    /// use repo_reaper_tokenizer::Config;
+    ///
+    /// let config = Config::default();
+    /// let expansion = QueryExpansionConfig { controlled: true, ..Default::default() };
     /// let query = AnalyzedQuery::new_code_search_with_expansion("db", &config, expansion);
     /// let (term, added) = query.terms().next().unwrap();
     /// assert_eq!(term.0, "database");
@@ -492,13 +467,9 @@ impl AnalyzedQuery {
     ///
     /// ```
     /// use repo_reaper_query::AnalyzedQuery;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # use repo_reaper_tokenizer::Config;
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: ["the".to_owned()].into(),
-    /// # };
+    /// use repo_reaper_tokenizer::Config;
+    ///
+    /// let config = Config::default();
     /// let query = AnalyzedQuery::new_code_search(" Read  Packet ", &config);
     /// assert_eq!(query.original_text(), " Read  Packet ");
     /// ```
@@ -577,13 +548,9 @@ impl AnalyzedQuery {
     ///
     /// ```
     /// use repo_reaper_query::AnalyzedQuery;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # use repo_reaper_tokenizer::Config;
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: ["the".to_owned()].into(),
-    /// # };
+    /// use repo_reaper_tokenizer::Config;
+    ///
+    /// let config = Config::default();
     /// let query = AnalyzedQuery::new_code_search("scan packet scan", &config);
     /// let counts: Vec<_> = query.terms().map(|(term, info)| (term.0.as_str(), info.frequency)).collect();
     /// assert_eq!(counts, [("packet", 1), ("scan", 2)]);
@@ -598,13 +565,9 @@ impl AnalyzedQuery {
     ///
     /// ```
     /// use repo_reaper_query::AnalyzedQuery;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # use repo_reaper_tokenizer::Config;
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: ["the".to_owned()].into(),
-    /// # };
+    /// use repo_reaper_tokenizer::Config;
+    ///
+    /// let config = Config::default();
     /// let query = AnalyzedQuery::new_code_search(r#""open file" "single" "not closed"#, &config);
     /// assert_eq!(query.phrases().len(), 1);
     /// assert_eq!(query.phrases()[0].raw, "open file");
@@ -640,13 +603,9 @@ impl AnalyzedQuery {
     ///
     /// ```
     /// use repo_reaper_query::AnalyzedQuery;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # use repo_reaper_tokenizer::Config;
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: ["the".to_owned()].into(),
-    /// # };
+    /// use repo_reaper_tokenizer::Config;
+    ///
+    /// let config = Config { stop_words: ["the".to_owned()].into(), ..Default::default() };
     /// let query = AnalyzedQuery::new("the", &config);
     /// assert!(query.is_empty());
     /// assert_eq!(query.original_text(), "the");
@@ -659,13 +618,9 @@ impl AnalyzedQuery {
     ///
     /// ```
     /// use repo_reaper_query::AnalyzedQuery;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # use repo_reaper_tokenizer::Config;
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: ["the".to_owned()].into(),
-    /// # };
+    /// use repo_reaper_tokenizer::Config;
+    ///
+    /// let config = Config::default();
     /// let query = AnalyzedQuery::new_code_search("scan packet scan", &config);
     /// assert_eq!(query.len(), 2);
     /// ```
@@ -890,33 +845,16 @@ impl std::fmt::Display for AnalyzedQuery {
 mod tests {
     use std::collections::HashSet;
 
-    use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
     use repo_reaper_tokenizer::Config;
     use repo_reaper_types::Term;
-    use rust_stemmers::{Algorithm, Stemmer};
 
     use super::{AnalyzedQuery, QueryExpansionConfig, QueryIntent, classify_query_intent};
-
-    fn test_config() -> Config {
-        Config {
-            n_grams: 1,
-            stemmer: Stemmer::create(Algorithm::English),
-            stop_words: stop_words::get(stop_words::LANGUAGE::English)
-                .par_iter()
-                .map(|word| word.to_string())
-                .collect::<HashSet<String>>(),
-        }
-    }
 
     quickcheck::quickcheck! {
         fn component_flags_match_materialized_intersection(prefix: String, suffix: String) -> bool {
             use repo_reaper_tokenizer::{identifier_token_stream, lexemes};
             let text = format!("{prefix} packet port 端口\nreadPacket read_端口 {suffix}");
-            let config = Config {
-                stemmer: Stemmer::create(Algorithm::English),
-                stop_words: HashSet::new(),
-                n_grams: 1,
-            };
+            let config = Config::default();
             let components = lexemes(&text)
                 .filter(|word| word.contains('_') || word.as_bytes().windows(2).any(|pair|
                     pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase()))
@@ -929,11 +867,7 @@ mod tests {
 
         fn borrowed_terms_match_the_materialized_token_stream(chunk:String, extra:String, repeats:u8) -> bool {
             let text = format!("{chunk} ").repeat(usize::from(repeats%16)) + &extra;
-            let config = Config {
-                stemmer: Stemmer::create(Algorithm::English),
-                stop_words: HashSet::new(),
-                n_grams:1,
-            };
+            let config = Config::default();
             let tokens=repo_reaper_tokenizer::AnalyzerProfile::code_search()
                 .analyze(repo_reaper_types::AnalyzerField::Content,&text,&config);
             let mut expected=std::collections::BTreeMap::<Term,u32>::new();
@@ -950,7 +884,7 @@ mod tests {
 
     #[test]
     fn code_evidence_requires_both_spellings_in_an_issue() {
-        let config = test_config();
+        let config = Config::default();
         for text in ["Packet lost\nreadPacket", "read_packet\nPacket lost"] {
             let q = AnalyzedQuery::new_code_search(text, &config);
             let exact = &q.code_hints().exact;
@@ -995,15 +929,13 @@ mod tests {
 
     #[test]
     fn controlled_expansion_is_downweighted_and_gated_by_intent() {
-        let config = test_config();
-        let expanded = AnalyzedQuery::new_code_search_with_expansion(
-            "auth config",
-            &config,
-            QueryExpansionConfig {
-                controlled: true,
-                feedback: false,
-            },
-        );
+        let config = Config::default();
+        let expansion = QueryExpansionConfig {
+            controlled: true,
+            ..Default::default()
+        };
+        let expanded =
+            AnalyzedQuery::new_code_search_with_expansion("auth config", &config, expansion);
         let auth_weight = expanded
             .terms()
             .find(|(term, _)| **term == Term("auth".to_string()))
@@ -1019,14 +951,8 @@ mod tests {
 
         assert!(authentication_weight < auth_weight);
 
-        let path_query = AnalyzedQuery::new_code_search_with_expansion(
-            "src/auth.rs",
-            &config,
-            QueryExpansionConfig {
-                controlled: true,
-                feedback: false,
-            },
-        );
+        let path_query =
+            AnalyzedQuery::new_code_search_with_expansion("src/auth.rs", &config, expansion);
         assert!(
             path_query
                 .terms()
@@ -1036,7 +962,7 @@ mod tests {
 
     #[test]
     fn quoted_phrases_are_preserved_for_proximity_scoring() {
-        let query = AnalyzedQuery::new_code_search("\"ranked search\" bm25", &test_config());
+        let query = AnalyzedQuery::new_code_search("\"ranked search\" bm25", &Config::default());
 
         assert_eq!(query.phrases()[0].raw, "ranked search");
         assert_eq!(query.phrases()[0].terms.len(), 2);

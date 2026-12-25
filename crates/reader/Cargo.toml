@@ -18,7 +18,6 @@ serde.workspace = true
 [dev-dependencies]
 repo-reaper-index.workspace = true
 repo-reaper-tokenizer.workspace = true
-rust-stemmers.workspace = true
 tempfile.workspace = true
 
 [lints]

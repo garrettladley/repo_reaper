@@ -215,10 +215,7 @@ impl<'a> Session<'a> {
                 },
             )?)
         } else if args.stdin {
-            Loaded::uncached(InvertedIndex::from_parts(
-                Default::default(),
-                Default::default(),
-            ))
+            Loaded::uncached(InvertedIndex::default())
         } else {
             prepare_ranked_search(&scope, config, args, projection, args.reindex)?
         };

@@ -9,15 +9,10 @@
 //! use std::path::Path;
 //!
 //! use repo_reaper_snapshot::{load_snapshot, write_snapshot};
-//! # use std::{collections::HashSet, fs};
+//! # use std::fs;
 //! # use repo_reaper_index::InvertedIndex;
 //! # use repo_reaper_tokenizer::{Config, n_gram_transform};
-//! # use rust_stemmers::{Algorithm, Stemmer};
-//! # let config = Config {
-//! #     n_grams: 1,
-//! #     stemmer: Stemmer::create(Algorithm::English),
-//! #     stop_words: HashSet::new(),
-//! # };
+//! # let config = Config::default();
 //! # let source = tempfile::tempdir()?;
 //! # let cache = tempfile::tempdir()?;
 //!
@@ -63,15 +58,10 @@ const SNAPSHOT_FILE: &str = "snapshot.json";
 ///
 /// ```
 /// use repo_reaper_snapshot::{SNAPSHOT_SCHEMA_VERSION, config_hash, write_snapshot};
-/// # use std::{collections::HashSet, fs};
+/// # use std::fs;
 /// # use repo_reaper_index::InvertedIndex;
 /// # use repo_reaper_tokenizer::{Config, n_gram_transform};
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: HashSet::new(),
-/// # };
+/// # let config = Config::default();
 /// # let source = tempfile::tempdir()?;
 /// # let cache = tempfile::tempdir()?;
 ///
@@ -131,15 +121,10 @@ struct TermDocumentSnapshot {
 ///
 /// ```
 /// use repo_reaper_snapshot::{SnapshotError, load_snapshot, write_snapshot};
-/// # use std::{collections::HashSet, fs};
+/// # use std::fs;
 /// # use repo_reaper_index::InvertedIndex;
 /// # use repo_reaper_tokenizer::{Config, n_gram_transform};
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: HashSet::new(),
-/// # };
+/// # let config = Config::default();
 /// # let source = tempfile::tempdir()?;
 /// # let cache = tempfile::tempdir()?;
 ///
@@ -296,15 +281,10 @@ pub fn config_hash(config: &Config) -> u64 {
 ///
 /// ```
 /// use repo_reaper_snapshot::{snapshot_path, write_snapshot};
-/// # use std::{collections::HashSet, fs};
+/// # use std::fs;
 /// # use repo_reaper_index::InvertedIndex;
 /// # use repo_reaper_tokenizer::{Config, n_gram_transform};
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: HashSet::new(),
-/// # };
+/// # let config = Config::default();
 /// # let source = tempfile::tempdir()?;
 /// # let cache = tempfile::tempdir()?;
 ///
@@ -371,15 +351,10 @@ pub fn write_snapshot(
 ///
 /// ```
 /// use repo_reaper_snapshot::{SnapshotError, load_snapshot, write_snapshot};
-/// # use std::{collections::HashSet, fs};
+/// # use std::fs;
 /// # use repo_reaper_index::InvertedIndex;
 /// # use repo_reaper_tokenizer::{Config, n_gram_transform};
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: HashSet::new(),
-/// # };
+/// # let config = Config::default();
 /// # let source = tempfile::tempdir()?;
 /// # let cache = tempfile::tempdir()?;
 ///
@@ -502,7 +477,7 @@ impl IndexSnapshot {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashSet, fs, path::Path};
+    use std::{fs, path::Path};
 
     use repo_reaper_index::InvertedIndex;
     use repo_reaper_tokenizer::{Config, n_gram_transform};
@@ -510,14 +485,6 @@ mod tests {
     use rust_stemmers::{Algorithm, Stemmer};
 
     use super::{SnapshotError, config_hash, load_snapshot, snapshot_path, write_snapshot};
-
-    fn config() -> Config {
-        Config {
-            n_grams: 1,
-            stemmer: Stemmer::create(Algorithm::English),
-            stop_words: HashSet::new(),
-        }
-    }
 
     #[test]
     fn snapshot_round_trips_exportable_code_features() {
@@ -534,7 +501,7 @@ pub fn bm25_score() {
 "#,
         )
         .unwrap();
-        let config = config();
+        let config = Config::default();
         let index = InvertedIndex::new_fielded(source.path(), &config, Some(source.path()));
         let doc_id = index.doc_id(Path::new("a.rs")).unwrap();
         let original = index.document(doc_id).unwrap();
@@ -564,7 +531,7 @@ pub fn bm25_score() {
         use repo_reaper_types::Term;
         let source = tempfile::tempdir().unwrap();
         let cache = tempfile::tempdir().unwrap();
-        let config = config();
+        let config = Config::default();
         let mut index = InvertedIndex::from_documents(&[
             ("first", &[("a", 1)]),
             ("gone", &[("gone", 2)]),
@@ -603,7 +570,7 @@ pub fn bm25_score() {
         let source = tempfile::tempdir().unwrap();
         let index_dir = tempfile::tempdir().unwrap();
         fs::write(source.path().join("a.rs"), "rust").unwrap();
-        let config = config();
+        let config = Config::default();
         let index = InvertedIndex::new(
             source.path(),
             |content| n_gram_transform(content, &config),
@@ -672,7 +639,7 @@ pub fn bm25_score() {
         let hash = |algorithm| {
             config_hash(&Config {
                 stemmer: Stemmer::create(algorithm),
-                ..config()
+                ..Config::default()
             })
         };
 

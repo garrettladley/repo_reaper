@@ -10,12 +10,7 @@
 //! use repo_reaper_ranking::RankingAlgo;
 //! # use std::path::Path;
 //! # use repo_reaper_tokenizer::Config;
-//! # use rust_stemmers::{Algorithm, Stemmer};
-//! # let config = Config {
-//! #     n_grams: 1,
-//! #     stemmer: Stemmer::create(Algorithm::English),
-//! #     stop_words: Default::default(),
-//! # };
+//! # let config = Config::default();
 //!
 //! let source = tempfile::tempdir()?;
 //! let parser = source.path().join("parser.rs");
@@ -46,6 +41,7 @@ use repo_reaper_types::Term;
 
 /// A shared handle to one in-memory index.
 ///
+/// The default engine starts with an empty index.
 /// Cloning is cheap and does not copy the index: every clone sees the updates
 /// made through any other. A panic during a write poisons the lock, and every
 /// later call on any clone then returns a [`SearchEngineError`].
@@ -69,7 +65,7 @@ use repo_reaper_types::Term;
 /// assert_eq!(engine.num_docs()?, 0);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SearchEngine {
     index: Arc<RwLock<InvertedIndex>>,
 }
@@ -81,19 +77,14 @@ pub struct SearchEngine {
 ///
 /// ```
 /// use repo_reaper_engine::{SearchEngine, SearchEngineError};
-/// # use std::path::Path;
-/// # use repo_reaper_index::InvertedIndex;
-/// # let source = tempfile::tempdir()?;
-/// # let index = InvertedIndex::new(source.path(), |_| Default::default(), None::<&Path>);
 ///
-/// let engine = SearchEngine::new(index);
+/// let engine = SearchEngine::default();
 /// let writer = engine.clone();
 /// let crashed = std::thread::spawn(move || writer.with_write(|_| panic!("failed update"))).join();
 ///
 /// assert!(crashed.is_err());
 /// assert!(matches!(engine.num_docs(), Err(SearchEngineError::ReadLockPoisoned)));
 /// assert!(matches!(engine.with_write(|_| ()), Err(SearchEngineError::WriteLockPoisoned)));
-/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, thiserror::Error)]
 pub enum SearchEngineError {
@@ -162,25 +153,20 @@ impl SearchEngine {
     ///
     /// ```
     /// use repo_reaper_query::AnalyzedQuery;
-    /// use repo_reaper_ranking::{BM25HyperParams, RankingAlgo};
+    /// use repo_reaper_ranking::RankingAlgo;
     /// use repo_reaper_tokenizer::n_gram_transform;
     /// # use repo_reaper_engine::SearchEngine;
     /// # use std::path::Path;
     /// # use repo_reaper_index::InvertedIndex;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: Default::default(),
-    /// # };
+    /// # let config = Config::default();
     /// let source = tempfile::tempdir()?;
     /// std::fs::write(source.path().join("once.txt"), "cache disk")?;
     /// std::fs::write(source.path().join("twice.txt"), "cache cache")?;
     /// std::fs::write(source.path().join("other.txt"), "network")?;
     /// let analyze = |text: &str| n_gram_transform(text, &config);
     /// let engine = SearchEngine::new(InvertedIndex::new(source.path(), analyze, None::<&Path>));
-    /// let algo = RankingAlgo::BM25(BM25HyperParams::default());
+    /// let algo = RankingAlgo::BM25(Default::default());
     ///
     /// let hits = engine.search(&algo, &AnalyzedQuery::new("cache", &config), 10)?.unwrap();
     /// let paths: Vec<_> = hits.0.iter().map(|hit| hit.doc_path.as_path()).collect();
@@ -227,12 +213,7 @@ impl SearchEngine {
     /// # use std::path::Path;
     /// # use repo_reaper_index::InvertedIndex;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: Default::default(),
-    /// # };
+    /// # let config = Config::default();
     /// let source = tempfile::tempdir()?;
     /// let path = source.path().join("a.txt");
     /// std::fs::write(&path, "disk")?;
@@ -281,18 +262,11 @@ impl SearchEngine {
     /// use repo_reaper_event_log::IndexEvent;
     /// use repo_reaper_tokenizer::n_gram_transform;
     /// # use repo_reaper_engine::SearchEngine;
-    /// # use std::path::Path;
-    /// # use repo_reaper_index::InvertedIndex;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: Default::default(),
-    /// # };
+    /// # let config = Config::default();
     /// let source = tempfile::tempdir()?;
     /// let analyze = |text: &str| n_gram_transform(text, &config);
-    /// let engine = SearchEngine::new(InvertedIndex::new(source.path(), analyze, None::<&Path>));
+    /// let engine = SearchEngine::default();
     ///
     /// let path = source.path().join("a.txt");
     /// std::fs::write(&path, "cache")?;
@@ -402,7 +376,7 @@ mod tests {
 
     use repo_reaper_index::InvertedIndex;
     use repo_reaper_query::AnalyzedQuery;
-    use repo_reaper_ranking::{BM25HyperParams, RankingAlgo};
+    use repo_reaper_ranking::RankingAlgo;
     use repo_reaper_tokenizer::Config;
     use repo_reaper_types::Term;
 
@@ -417,22 +391,14 @@ mod tests {
             })
     }
 
-    fn config() -> Config {
-        Config {
-            n_grams: 1,
-            stemmer: rust_stemmers::Stemmer::create(rust_stemmers::Algorithm::English),
-            stop_words: Default::default(),
-        }
-    }
-
     #[test]
     fn searches_can_hold_shared_access_concurrently() {
         let engine = Arc::new(SearchEngine::new(InvertedIndex::from_documents(&[
             ("a.rs", &[("rust", 2)]),
             ("b.rs", &[("rust", 1)]),
         ])));
-        let algo = RankingAlgo::BM25(BM25HyperParams { k1: 1.2, b: 0.75 });
-        let query = AnalyzedQuery::new("rust", &config());
+        let algo = RankingAlgo::BM25(Default::default());
+        let query = AnalyzedQuery::new("rust", &Config::default());
 
         let handles = (0..4)
             .map(|_| {
@@ -460,7 +426,9 @@ mod tests {
         ));
         std::fs::write(&path, "new").unwrap();
 
-        engine.update(&path, &transform, &config(), false).unwrap();
+        engine
+            .update(&path, &transform, &Config::default(), false)
+            .unwrap();
 
         assert!(
             engine

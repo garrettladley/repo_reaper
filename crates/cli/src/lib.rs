@@ -52,7 +52,6 @@
 //! ```
 
 use std::{
-    collections::HashSet,
     io::{self, BufWriter, IsTerminal, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -65,7 +64,6 @@ use eval::{EvalOutputFormat, evaluate};
 use repo_reaper_index::{CorpusStats, InvertedIndex};
 use repo_reaper_ranking::RankingAlgo;
 use repo_reaper_tokenizer::{Config as ReaperConfig, n_gram_transform};
-use rust_stemmers::{Algorithm, Stemmer};
 
 mod batch;
 mod color;
@@ -338,7 +336,7 @@ struct Args {
     feedback_expansion: bool,
 
     /// Token n-gram width for the rankers other than code, bm25f and bm25-proximity
-    #[arg(long, value_name = "N", default_value_t = 1, value_parser = positive, hide_short_help = true, help_heading = TUNING)]
+    #[arg(long, value_name = "N", default_value_t = repo_reaper_tokenizer::DEFAULT_N_GRAMS, value_parser = positive, hide_short_help = true, help_heading = TUNING)]
     n_grams: usize,
 
     /// Append each interactive query and its ranking to FILE as JSON Lines
@@ -684,12 +682,7 @@ pub fn run_cli() -> Result<ExitCode> {
     let config = || {
         Arc::new(ReaperConfig {
             n_grams: args.n_grams,
-            stemmer: Stemmer::create(Algorithm::English),
-            stop_words: stop_words::get(stop_words::LANGUAGE::English)
-                .iter()
-                .copied()
-                .map(str::to_owned)
-                .collect::<HashSet<String>>(),
+            ..ReaperConfig::with_english_stop_words()
         })
     };
 
@@ -958,6 +951,12 @@ mod tests {
     fn the_command_definition_is_consistent() {
         // Catches conflicting names, missing ids in groups and similar mistakes.
         <Args as clap::CommandFactory>::command().debug_assert();
+    }
+
+    #[test]
+    fn n_gram_width_defaults_to_the_tokenizer_setting() {
+        let args = Args::try_parse_from(["rr", "q"]).unwrap();
+        assert_eq!(args.n_grams, super::ReaperConfig::default().n_grams);
     }
 
     #[test]

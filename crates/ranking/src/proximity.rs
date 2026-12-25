@@ -9,12 +9,7 @@
 //! # use repo_reaper_query::AnalyzedQuery;
 //! # use repo_reaper_reader::IndexMode;
 //! # use repo_reaper_tokenizer::Config;
-//! # use rust_stemmers::{Algorithm, Stemmer};
-//! # let config = Config {
-//! #     n_grams: 1,
-//! #     stemmer: Stemmer::create(Algorithm::English),
-//! #     stop_words: Default::default(),
-//! # };
+//! # let config = Config::default();
 //! # let build_index = |files: &[(&str, &str)], mode| {
 //! #     let paths = files.iter().map(|(path, _)| path.into()).collect();
 //! #     let read = |path: &Path| {
@@ -427,12 +422,7 @@ fn count_aligned<const LIMIT: usize>(cursors: &mut [Cursor<'_>]) -> usize {
 /// # use repo_reaper_query::AnalyzedQuery;
 /// # use repo_reaper_reader::IndexMode;
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// # let build_index = |files: &[(&str, &str)], mode| {
 /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
 /// #     let read = |path: &Path| {
@@ -477,12 +467,7 @@ pub fn positional_bonus(
 /// # use repo_reaper_query::AnalyzedQuery;
 /// # use repo_reaper_reader::IndexMode;
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// # let build_index = |files: &[(&str, &str)], mode| {
 /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
 /// #     let read = |path: &Path| {
@@ -527,21 +512,12 @@ mod tests {
     use repo_reaper_query::AnalyzedQuery;
     use repo_reaper_reader::IndexMode;
     use repo_reaper_tokenizer::Config;
-    use rust_stemmers::{Algorithm, Stemmer};
 
     use super::{ProximityConfig, Scratch, count_aligned, prepare};
 
-    fn config() -> Config {
-        Config {
-            n_grams: 1,
-            stemmer: Stemmer::create(Algorithm::English),
-            stop_words: Default::default(),
-        }
-    }
-
     #[test]
     fn table_groups_equivalent_terms_and_preserves_order() {
-        let config = config();
+        let config = Config::default();
         let index = InvertedIndex::from_documents(&[("a.z", &[("red", 4), ("blue", 3)])]);
         let params = ProximityConfig::default();
         let single = AnalyzedQuery::new_code_search(&r#""red blue" "#.repeat(1024), &config);
@@ -563,7 +539,7 @@ mod tests {
 
     #[test]
     fn proximity_skips_only_positions_outside_every_scoring_window() {
-        let config = config();
+        let config = Config::default();
         let cases = [
             ("near.z", "red blue gold", 2, 1.0),
             ("edge.z", "red gray gray blue gold", 4, 0.0),
@@ -579,7 +555,7 @@ mod tests {
             .iter()
             .map(|(path, text, ..)| ((*path).into(), vec![*text]))
             .collect::<BTreeMap<_, _>>();
-        let mut index = InvertedIndex::from_documents(&[]);
+        let mut index = InvertedIndex::default();
         index.add_regions(&sources, &config, IndexMode::Ranked, None);
         let query = AnalyzedQuery::new_code_search(r#""red blue gold""#, &config);
         for window in [0, 1, 2, 3, 4, 8, u32::MAX] {
@@ -653,7 +629,7 @@ mod tests {
         }
 
         fn copies_preserve_overlaps_and_score_bits(seq: Vec<u8>, variant: u8) -> bool {
-            let config = config();
+            let config = Config::default();
             let cases = ["red red", "blue red", "red red red", "red blue red", "red pink", "RED RED"];
             let phrases: Vec<_> = seq.iter().map(|&b| cases[usize::from(b) % cases.len()]).collect();
             let text = phrases.iter().map(|p| format!("\"{p}\"")).collect::<Vec<_>>().join(" ");
@@ -663,7 +639,7 @@ mod tests {
                 ("b.z", ["blue red blue", "red red red"]),
             ];
             let sources = files.iter().map(|(p, parts)| ((*p).into(), parts.to_vec())).collect::<BTreeMap<_,_>>();
-            let mut index = InvertedIndex::from_documents(&[]);
+            let mut index = InvertedIndex::default();
             index.add_regions(&sources, &config, IndexMode::Lexical, None);
             let params = ProximityConfig {
                 phrase_boost: [2.0, 0.13, -0.3, f64::from_bits(1)][usize::from(variant % 4)],

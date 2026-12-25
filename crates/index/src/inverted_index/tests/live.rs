@@ -6,9 +6,10 @@ use std::{
 use repo_reaper_corpus::IndexCorpusDocument;
 use repo_reaper_postings::{OwnedPostingList, TermDocument};
 use repo_reaper_reader::IndexMode;
+use repo_reaper_tokenizer::Config;
 use repo_reaper_types::{DocId, DocumentField, Term};
 
-use super::{TestIndex, identity_transform, test_config};
+use super::{TestIndex, identity_transform};
 
 fn source(path: &str, text: &str) -> IndexCorpusDocument {
     IndexCorpusDocument {
@@ -40,7 +41,7 @@ fn same(expected: &TestIndex, actual: &TestIndex) {
 
 #[test]
 fn preparation_is_derived_and_independent_of_clones_and_snapshots() {
-    let cfg = test_config();
+    let cfg = Config::default();
     let mut index = TestIndex::from_documents(&[
         ("old", &[("retire", 1)]),
         ("stay", &[("keep", 4), ("common", 2)]),
@@ -71,7 +72,7 @@ fn preparation_is_derived_and_independent_of_clones_and_snapshots() {
 
 #[test]
 fn loading_terms_regions_and_path_updates_keep_reverse_memberships() {
-    let cfg = test_config();
+    let cfg = Config::default();
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("demo.rs");
     let mut expected = TestIndex::from_documents(&[("a", &[("shared", 1)])]);
@@ -130,7 +131,7 @@ fn sparse_ids_do_not_require_a_table_of_max_id_size() {
 
 quickcheck::quickcheck! {
     fn sparse_batches_match_full_vocabulary_scans(edits: Vec<u8>, lexical: bool) -> bool {
-        let cfg = test_config();
+        let cfg = Config::default();
         let mut expected = TestIndex::from_documents(&[
             ("a", &[("old", 1), ("shared", 1)]),
             ("b", &[("shared", 3)]),

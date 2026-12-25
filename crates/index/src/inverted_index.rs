@@ -136,6 +136,7 @@ pub struct IndexBuildResult {
 
 /// Maps each term to the documents containing it, alongside a document catalog.
 ///
+/// The default is an empty index backed by a [`DocumentRegistry`].
 /// Plain indexes hold term counts from a caller-supplied function or the n-gram
 /// analyzer. Fielded indexes also record positions in each [`DocumentField`].
 /// Use the same analysis for every edit, since the index does not remember it.
@@ -189,19 +190,14 @@ pub struct InvertedIndex<R = DocumentRegistry> {
 /// # Examples
 ///
 /// ```
-/// # use std::{collections::{HashMap, HashSet}, convert::Infallible};
+/// # use std::convert::Infallible;
 /// # use repo_reaper_corpus::IndexCorpusDocument;
 /// # use repo_reaper_documents::DocumentRegistry;
 /// # use repo_reaper_index::InvertedIndex;
 /// # use repo_reaper_reader::IndexMode;
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
 /// # use repo_reaper_types::Term;
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: HashSet::new(),
-/// # };
+/// # let config = Config::default();
 /// # fn file(path: &str, text: &str) -> IndexCorpusDocument {
 /// #     IndexCorpusDocument {
 /// #         path: path.into(),
@@ -245,19 +241,14 @@ impl PostingOverlay {
     /// # Examples
     ///
     /// ```
-    /// # use std::{collections::{HashMap, HashSet}, convert::Infallible};
+    /// # use std::convert::Infallible;
     /// # use repo_reaper_corpus::IndexCorpusDocument;
     /// # use repo_reaper_documents::DocumentRegistry;
     /// # use repo_reaper_index::InvertedIndex;
     /// # use repo_reaper_reader::IndexMode;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
     /// # use repo_reaper_types::Term;
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::new(),
-    /// # };
+    /// # let config = Config::default();
     /// # fn file(path: &str, text: &str) -> IndexCorpusDocument {
     /// #     IndexCorpusDocument {
     /// #         path: path.into(),
@@ -315,6 +306,12 @@ impl PostingOverlay {
 #[cfg(any(test, feature = "test-support"))]
 type TestDocumentSpec<'a> = (&'a str, &'a [(&'a str, u32)], u64);
 
+impl Default for InvertedIndex<DocumentRegistry> {
+    fn default() -> Self {
+        Self::from_parts(HashMap::new(), DocumentRegistry::new())
+    }
+}
+
 impl InvertedIndex<DocumentRegistry> {
     /// Assemble an index from existing postings and their catalog.
     ///
@@ -362,19 +359,14 @@ impl InvertedIndex<DocumentRegistry> {
     /// # Examples
     ///
     /// ```
-    /// # use std::{collections::{HashMap, HashSet}, convert::Infallible};
+    /// # use std::convert::Infallible;
     /// # use repo_reaper_corpus::IndexCorpusDocument;
     /// # use repo_reaper_documents::DocumentRegistry;
     /// # use repo_reaper_index::InvertedIndex;
     /// # use repo_reaper_reader::IndexMode;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
     /// # use repo_reaper_types::Term;
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::new(),
-    /// # };
+    /// # let config = Config::default();
     /// # fn file(path: &str, text: &str) -> IndexCorpusDocument {
     /// #     IndexCorpusDocument {
     /// #         path: path.into(),
@@ -511,12 +503,7 @@ impl InvertedIndex<DocumentRegistry> {
             }
         }
 
-        InvertedIndex {
-            postings,
-            documents,
-            document_norms: OnceLock::new(),
-            updates: None,
-        }
+        Self::from_parts(postings, documents)
     }
 
     /// Index the files under `root`, counting terms with `transform_fn`.
@@ -622,7 +609,7 @@ impl InvertedIndex<DocumentRegistry> {
     ///             content: self.0.into(),
     ///             file_size_bytes: self.0.len() as u64,
     ///         };
-    ///         IndexCorpusScan { documents: vec![document], skipped_documents: vec![] }
+    ///         IndexCorpusScan { documents: vec![document], ..Default::default() }
     ///     }
     /// }
     ///
@@ -646,16 +633,11 @@ impl InvertedIndex<DocumentRegistry> {
     /// # Examples
     ///
     /// ```
-    /// # use std::{collections::HashSet, path::Path};
+    /// # use std::path::Path;
     /// # use repo_reaper_index::InvertedIndex;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
     /// # use repo_reaper_types::DocumentField;
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::new(),
-    /// # };
+    /// # let config = Config::default();
     /// let dir = tempfile::tempdir()?;
     /// std::fs::write(dir.path().join("retry.rs"), "// wait longer\nfn main() {}")?;
     ///
@@ -681,16 +663,10 @@ impl InvertedIndex<DocumentRegistry> {
     /// # Examples
     ///
     /// ```
-    /// # use std::collections::HashSet;
     /// # use repo_reaper_index::InvertedIndex;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
     /// # use repo_reaper_types::{DocumentField, Term};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::new(),
-    /// # };
+    /// # let config = Config::default();
     /// let dir = tempfile::tempdir()?;
     /// std::fs::write(dir.path().join("retry.rs"), "fn main() {}")?;
     ///
@@ -719,16 +695,11 @@ impl InvertedIndex<DocumentRegistry> {
     /// # Examples
     ///
     /// ```
-    /// # use std::{collections::HashSet, path::Path};
+    /// # use std::path::Path;
     /// # use repo_reaper_corpus::FileSystemIndexCorpus;
     /// # use repo_reaper_index::InvertedIndex;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::new(),
-    /// # };
+    /// # let config = Config::default();
     /// let dir = tempfile::tempdir()?;
     /// std::fs::write(dir.path().join("a.rs"), "fn main() {}")?;
     /// std::fs::write(dir.path().join("cache.db"), "scratch")?;
@@ -756,18 +727,13 @@ impl InvertedIndex<DocumentRegistry> {
     /// # Examples
     ///
     /// ```
-    /// # use std::{collections::HashSet, path::Path};
+    /// # use std::path::Path;
     /// # use repo_reaper_corpus::FileSystemIndexCorpus;
     /// # use repo_reaper_index::InvertedIndex;
     /// # use repo_reaper_reader::IndexMode;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
     /// # use repo_reaper_types::Term;
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::new(),
-    /// # };
+    /// # let config = Config::default();
     /// let dir = tempfile::tempdir()?;
     /// std::fs::write(dir.path().join("a.txt"), "running")?;
     /// let corpus = FileSystemIndexCorpus::new(dir.path(), Some(dir.path()));
@@ -799,16 +765,11 @@ impl InvertedIndex<DocumentRegistry> {
     /// # Examples
     ///
     /// ```
-    /// # use std::{collections::{BTreeSet, HashSet}, io, path::{Path, PathBuf}};
+    /// # use std::{collections::BTreeSet, io, path::{Path, PathBuf}};
     /// # use repo_reaper_index::InvertedIndex;
     /// # use repo_reaper_reader::IndexMode;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::new(),
-    /// # };
+    /// # let config = Config::default();
     /// let dir = tempfile::tempdir()?;
     /// std::fs::write(dir.path().join("a.txt"), "rust")?;
     /// let build = |paths: BTreeSet<PathBuf>| {
@@ -868,13 +829,8 @@ impl InvertedIndex<DocumentRegistry> {
     /// # use repo_reaper_index::InvertedIndex;
     /// # use repo_reaper_reader::IndexMode;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
     /// # use repo_reaper_types::DocumentField;
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::new(),
-    /// # };
+    /// # let config = Config::default();
     /// let dir = tempfile::tempdir()?;
     /// std::fs::write(dir.path().join("a.txt"), "rust and go")?;
     /// let corpus = FileSystemIndexCorpus::new(dir.path(), Some(dir.path()));
@@ -1185,16 +1141,10 @@ where
     /// # Examples
     ///
     /// ```
-    /// # use std::collections::HashSet;
     /// # use repo_reaper_index::InvertedIndex;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
     /// # use repo_reaper_types::DocumentField;
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::new(),
-    /// # };
+    /// # let config = Config::default();
     /// let dir = tempfile::tempdir()?;
     /// std::fs::write(dir.path().join("a.txt"), "one two three")?;
     /// std::fs::write(dir.path().join("Makefile"), "four")?;
@@ -1630,16 +1580,11 @@ where
     /// # Examples
     ///
     /// ```
-    /// # use std::{collections::HashSet, path::Path};
+    /// # use std::path::Path;
     /// # use repo_reaper_index::InvertedIndex;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
     /// # use repo_reaper_types::DocumentField;
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::new(),
-    /// # };
+    /// # let config = Config::default();
     /// let dir = tempfile::tempdir()?;
     /// let path = dir.path().join("a.txt");
     /// std::fs::write(&path, "one")?;
@@ -1690,19 +1635,13 @@ where
     /// # Examples
     ///
     /// ```
-    /// # use std::{collections::{HashMap, HashSet}, path::Path};
+    /// # use std::path::Path;
     /// # use repo_reaper_corpus::IndexCorpusDocument;
-    /// # use repo_reaper_documents::DocumentRegistry;
     /// # use repo_reaper_index::InvertedIndex;
     /// # use repo_reaper_reader::IndexMode;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
     /// # use repo_reaper_types::Term;
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::new(),
-    /// # };
+    /// # let config = Config::default();
     /// # fn file(path: &str, text: &str) -> IndexCorpusDocument {
     /// #     IndexCorpusDocument {
     /// #         path: path.into(),
@@ -1710,7 +1649,7 @@ where
     /// #         file_size_bytes: text.len() as u64,
     /// #     }
     /// # }
-    /// let mut index = InvertedIndex::from_parts(HashMap::new(), DocumentRegistry::new());
+    /// let mut index = InvertedIndex::default();
     /// let added = vec![file("a.txt", "rust"), file("b.txt", "rust")];
     /// index.replace_batch(&[], added, &config, IndexMode::Plain);
     /// let id = index.doc_id(Path::new("a.txt"));
@@ -1798,19 +1737,13 @@ where
     /// # Examples
     ///
     /// ```
-    /// # use std::collections::{BTreeMap, HashMap, HashSet};
-    /// # use repo_reaper_documents::DocumentRegistry;
+    /// # use std::collections::BTreeMap;
     /// # use repo_reaper_index::InvertedIndex;
     /// # use repo_reaper_reader::IndexMode;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
     /// # use repo_reaper_types::{DocumentField, Term};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::new(),
-    /// # };
-    /// let mut index = InvertedIndex::from_parts(HashMap::new(), DocumentRegistry::new());
+    /// # let config = Config::default();
+    /// let mut index = InvertedIndex::default();
     /// let sources = BTreeMap::from([("app.log".into(), vec!["disk full", "disk failed"])]);
     /// index.add_regions(&sources, &config, IndexMode::Lexical, None);
     ///
@@ -1933,18 +1866,16 @@ where
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::{HashMap, HashSet},
+        collections::HashMap,
         path::{Path, PathBuf},
     };
 
-    use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
     use repo_reaper_corpus::IndexSkipReason;
     use repo_reaper_documents::DocumentRegistry;
     use repo_reaper_postings::{OwnedPostingList, TermDocument};
     use repo_reaper_reader::idf;
     use repo_reaper_tokenizer::Config;
     use repo_reaper_types::{DocId, DocumentField, FileType, Term};
-    use rust_stemmers::{Algorithm, Stemmer};
 
     use super::InvertedIndex;
 
@@ -2182,17 +2113,6 @@ mod tests {
             })
     }
 
-    fn test_config() -> Config {
-        Config {
-            n_grams: 1,
-            stemmer: Stemmer::create(Algorithm::English),
-            stop_words: stop_words::get(stop_words::LANGUAGE::English)
-                .par_iter()
-                .map(|word| word.to_string())
-                .collect::<HashSet<String>>(),
-        }
-    }
-
     #[test]
     fn new_with_drop_prefix_indexes_files_and_strips_paths() {
         let dir = tempfile::tempdir().unwrap();
@@ -2242,7 +2162,7 @@ mod tests {
             "fn parse2Json() { // running parser\nlet value = \"query-id\"; }",
         );
 
-        let index = InvertedIndex::new_fielded(dir.path(), &test_config(), Some(dir.path()));
+        let index = InvertedIndex::new_fielded(dir.path(), &Config::default(), Some(dir.path()));
         let doc_id = index.doc_id(Path::new("src/inverted_index.rs")).unwrap();
         let metadata = index.document(doc_id).unwrap();
 
@@ -2262,7 +2182,7 @@ mod tests {
             "fn unrelated() { let value = \"needle\"; }",
         );
 
-        let index = InvertedIndex::new_fielded(dir.path(), &test_config(), Some(dir.path()));
+        let index = InvertedIndex::new_fielded(dir.path(), &Config::default(), Some(dir.path()));
         let doc_id = index.doc_id(Path::new("src/inverted_index.rs")).unwrap();
         let term_doc = index
             .get_postings(&Term("inverted_index".to_string()))
@@ -2297,7 +2217,7 @@ impl Scorer for BM25 {
 "#,
         );
 
-        let index = InvertedIndex::new_fielded(dir.path(), &test_config(), Some(dir.path()));
+        let index = InvertedIndex::new_fielded(dir.path(), &Config::default(), Some(dir.path()));
         let doc_id = index.doc_id(Path::new("src/bm25.rs")).unwrap();
         let bm25_docs = index.get_postings(&Term("bm25".to_string())).unwrap();
         let bm25_doc = bm25_docs.get(&doc_id).unwrap();
@@ -2349,7 +2269,7 @@ impl Scorer for BM25 {
         );
         write_temp_file(dir.path(), "config.toml", "name = \"fallback\"");
 
-        let index = InvertedIndex::new_fielded(dir.path(), &test_config(), Some(dir.path()));
+        let index = InvertedIndex::new_fielded(dir.path(), &Config::default(), Some(dir.path()));
 
         for path in [
             "pkg/search.py",
@@ -2389,7 +2309,7 @@ impl Scorer for BM25 {
             "// alpha beta gamma\nfn alpha_beta_gamma() {}",
         );
 
-        let index = InvertedIndex::new_fielded(dir.path(), &test_config(), Some(dir.path()));
+        let index = InvertedIndex::new_fielded(dir.path(), &Config::default(), Some(dir.path()));
         let doc_id = index.doc_id(Path::new("src/metrics.rs")).unwrap();
         let alpha = index
             .get_postings(&Term("alpha".to_string()))
@@ -2429,7 +2349,7 @@ impl Scorer for BM25 {
         write_temp_file(dir.path(), "near.rs", "// alpha beta");
         write_temp_file(dir.path(), "far.rs", "// alpha gap beta");
 
-        let index = InvertedIndex::new_fielded(dir.path(), &test_config(), Some(dir.path()));
+        let index = InvertedIndex::new_fielded(dir.path(), &Config::default(), Some(dir.path()));
         let near_doc = index.doc_id(Path::new("near.rs")).unwrap();
         let far_doc = index.doc_id(Path::new("far.rs")).unwrap();
         let alpha_docs = index.get_postings(&Term("alpha".to_string())).unwrap();

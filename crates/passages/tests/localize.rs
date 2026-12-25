@@ -4,15 +4,10 @@ use repo_reaper_index::InvertedIndex;
 use repo_reaper_passages::PassageQuery;
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_tokenizer::{Config, FieldAnalyzer};
-use rust_stemmers::{Algorithm, Stemmer};
 
 #[test]
 fn generated_files() {
-    let config = Config {
-        n_grams: 1,
-        stemmer: Stemmer::create(Algorithm::English),
-        stop_words: Default::default(),
-    };
+    let config = Config::default();
     let index = InvertedIndex::from_documents(&[("x", &[("alpha", 1), ("beta", 1), ("gamma", 1)])]);
     let query = AnalyzedQuery::new_code_search("alpha beta gamma", &config);
     let mut settings = Settings::new()

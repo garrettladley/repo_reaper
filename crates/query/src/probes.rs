@@ -31,13 +31,9 @@ struct Mentions {
 ///
 /// ```
 /// use repo_reaper_query::suggest_literals;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # use repo_reaper_tokenizer::Config;
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: ["the".to_owned()].into(),
-/// # };
+/// use repo_reaper_tokenizer::Config;
+///
+/// let config = Config { stop_words: ["the".to_owned()].into(), ..Default::default() };
 /// let issue = "# Parsing the `readPacket` header_field\nnoisyException noisyException L214";
 /// assert_eq!(suggest_literals(issue, &config, 3), ["readPacket", "header_field", "parsing"]);
 /// ```
@@ -122,15 +118,12 @@ fn plausible(word: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use rust_stemmers::{Algorithm, Stemmer};
-
     use super::*;
 
     fn probes(issue: &str, limit: usize) -> Vec<String> {
         let config = Config {
-            n_grams: 1,
-            stemmer: Stemmer::create(Algorithm::English),
-            stop_words: HashSet::from([String::from("the")]),
+            stop_words: ["the".to_owned()].into(),
+            ..Default::default()
         };
         suggest_literals(issue, &config, limit)
     }

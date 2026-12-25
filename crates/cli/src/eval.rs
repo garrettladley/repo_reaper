@@ -723,7 +723,7 @@ mod tests {
             },
             examples: Vec::new(),
         };
-        let index = InvertedIndex::from_parts(Default::default(), Default::default());
+        let index = InvertedIndex::default();
         let error = super::write_feature_export(FlushFails, &index, &RankingAlgo::Code, &data, 10)
             .unwrap_err();
         assert_eq!(error.root_cause().to_string(), "delayed failure");

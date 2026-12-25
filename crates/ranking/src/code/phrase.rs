@@ -59,7 +59,6 @@ mod tests {
     use repo_reaper_query::AnalyzedQuery;
     use repo_reaper_reader::IndexMode;
     use repo_reaper_tokenizer::Config;
-    use rust_stemmers::{Algorithm, Stemmer};
 
     use super::*;
     use crate::{ScoreAccumulator, code::phrase_config, proximity::prepare};
@@ -67,11 +66,7 @@ mod tests {
     quickcheck::quickcheck! {
         fn gathered_hits_match_token_windows(data: Vec<(u8,u8)>, variant: u8) -> bool {
             const WORDS: [&str; 3] = ["red", "blue", "green"];
-            let config = Config {
-                n_grams: 1,
-                stemmer: Stemmer::create(Algorithm::English),
-                stop_words: Default::default(),
-            };
+            let config = Config::default();
             let regions: BTreeMap<_,_> = data.iter().take(12).enumerate().map(|(i,&(a,b))| {
                 let regions = [a,b].map(|mut code| {
                     (0..5).map(|_| {
@@ -82,7 +77,7 @@ mod tests {
                 });
                 (PathBuf::from(format!("f{i}.z")), regions.to_vec())
             }).collect();
-            let mut index = InvertedIndex::from_documents(&[]);
+            let mut index = InvertedIndex::default();
             index.add_regions(&regions, &config, IndexMode::Lexical, None);
             let phrases: &[&str] = match variant % 8 {
                 0 => &["red blue"],

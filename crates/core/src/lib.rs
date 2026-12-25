@@ -12,6 +12,8 @@
 //!
 //! - `tree-sitter` (default) parses source files for symbols, imports, comments
 //!   and string literals. See [`code_intelligence`].
+//! - `english-stop-words` adds `Config::with_english_stop_words()` for the CLI's
+//!   stop-word list. It leaves `Config::default()` unchanged.
 //! - `tracing` emits spans from indexing and search.
 //!
 //! # Examples
@@ -21,7 +23,7 @@
 //! fields it scores.
 //!
 //! ```
-//! use std::{collections::HashSet, fs, path::Path};
+//! use std::{fs, path::Path};
 //!
 //! use repo_reaper_core::{
 //!     config::Config,
@@ -29,17 +31,12 @@
 //!     query::AnalyzedQuery,
 //!     ranking::RankingAlgo,
 //! };
-//! use rust_stemmers::{Algorithm, Stemmer};
 //!
 //! let repo = tempfile::tempdir()?;
 //! fs::write(repo.path().join("auth.rs"), "fn verify_token(token: &str) {}")?;
 //! fs::write(repo.path().join("cache.rs"), "fn evict_page(page: usize) {}")?;
 //!
-//! let config = Config {
-//!     n_grams: 1,
-//!     stemmer: Stemmer::create(Algorithm::English),
-//!     stop_words: HashSet::new(),
-//! };
+//! let config = Config::default();
 //! let algo = RankingAlgo::Code;
 //!
 //! // The second argument is stripped from each path before it is stored.
@@ -69,12 +66,7 @@ pub use repo_reaper_one_indexed::OneIndexed;
 /// };
 ///
 /// # use repo_reaper_core::config::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// let source = "fn open() {}\n\n\n\nfn verify_token() {}\n";
 /// let index = InvertedIndex::try_from_paths(
 ///     ["auth.rs".into()].into(),
@@ -101,12 +93,7 @@ pub use repo_reaper_passages as passages;
 /// use repo_reaper_core::query::{AnalyzedQuery, QueryIntent};
 ///
 /// # use repo_reaper_core::config::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// let query = AnalyzedQuery::new_code_search("src/auth/token.rs", &config);
 /// assert_eq!(query.intent(), QueryIntent::Path);
 /// assert!(query.terms().any(|(term, _)| term.0 == "token"));
@@ -159,17 +146,12 @@ pub mod code_intelligence {
 ///
 /// ```
 /// use repo_reaper_core::{config::Config, tokenizer::content_tokens};
-/// use rust_stemmers::{Algorithm, Stemmer};
 ///
-/// let config = Config {
-///     n_grams: 1,
-///     stemmer: Stemmer::create(Algorithm::English),
-///     stop_words: ["the".to_owned()].into(),
-/// };
+/// let config = Config { stop_words: ["the".to_owned()].into(), ..Default::default() };
 /// assert_eq!(content_tokens("the tokens", &config), ["token"]);
 /// ```
 pub mod config {
-    pub use repo_reaper_tokenizer::Config;
+    pub use repo_reaper_tokenizer::{Config, DEFAULT_N_GRAMS};
 }
 
 /// Errors from reading an evaluation dataset.
@@ -186,12 +168,7 @@ pub mod config {
 /// };
 ///
 /// # use repo_reaper_core::config::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// // Nothing says which files the examples refer to.
 /// let raw: RawEvaluationData = serde_json::from_str(r#"{"examples": []}"#)?;
 /// let result = EvaluationData::parse(raw, &config);
@@ -252,12 +229,7 @@ pub mod evaluation {
 /// };
 ///
 /// # use repo_reaper_core::config::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// let repo = tempfile::tempdir()?;
 /// fs::write(repo.path().join("a.txt"), "token token miss")?;
 /// fs::write(repo.path().join("b.txt"), "token hit")?;
@@ -338,17 +310,12 @@ pub mod index {
     /// use repo_reaper_core::{
     ///     index::{InvertedIndex, engine::SearchEngine},
     ///     query::AnalyzedQuery,
-    ///     ranking::{BM25HyperParams, RankingAlgo},
+    ///     ranking::RankingAlgo,
     ///     tokenizer::n_gram_transform,
     /// };
     ///
     /// # use repo_reaper_core::config::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: Default::default(),
-    /// # };
+    /// # let config = Config::default();
     /// let repo = tempfile::tempdir()?;
     /// let file = repo.path().join("a.txt");
     /// fs::write(&file, "cache")?;
@@ -361,7 +328,7 @@ pub mod index {
     /// engine.update(&file, &transform, &config, false)?;
     ///
     /// // Clones share the index, so the reader sees the new contents.
-    /// let algo = RankingAlgo::BM25(BM25HyperParams::default());
+    /// let algo = RankingAlgo::BM25(Default::default());
     /// let search = |text| reader.search(&algo, &AnalyzedQuery::new(text, &config), 10);
     /// assert_eq!(search("cache")?, None);
     /// assert_eq!(search("queue")?.map(|hits| hits.0.len()), Some(1));
@@ -397,12 +364,7 @@ pub mod index {
     /// };
     ///
     /// # use repo_reaper_core::config::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: Default::default(),
-    /// # };
+    /// # let config = Config::default();
     /// let repo = tempfile::tempdir()?;
     /// fs::write(repo.path().join("a.txt"), "token token miss")?;
     /// fs::write(repo.path().join("b.txt"), "token hit")?;
@@ -452,12 +414,7 @@ pub mod index {
     /// }
     ///
     /// # use repo_reaper_core::config::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: Default::default(),
-    /// # };
+    /// # let config = Config::default();
     /// let index = InvertedIndex::try_from_paths(
     ///     ["token.txt".into(), "queue.txt".into()].into(),
     ///     |path| Ok::<_, std::io::Error>(path.display().to_string()),
@@ -510,12 +467,7 @@ pub mod index {
 /// };
 ///
 /// # use repo_reaper_core::config::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// let index = InvertedIndex::try_from_paths(
 ///     ["a.txt".into(), "b.txt".into()].into(),
 ///     |path| {
@@ -594,12 +546,7 @@ pub mod tokenizer {
     /// use repo_reaper_core::tokenizer::analyzer::{AnalyzerField, AnalyzerProfile};
     ///
     /// # use repo_reaper_core::config::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: Default::default(),
-    /// # };
+    /// # let config = Config::default();
     /// let analyze = |path: &str| {
     ///     AnalyzerProfile::for_path(Path::new(path)).analyze(
     ///         AnalyzerField::Content,

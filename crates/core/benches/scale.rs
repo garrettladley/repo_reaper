@@ -26,7 +26,6 @@ use repo_reaper_core::{
     tokenizer::{FieldAnalyzer, identifier::lexemes, n_gram_transform},
 };
 use repo_reaper_workload::{SCALES, SEED, generate, synthetic};
-use rust_stemmers::{Algorithm, Stemmer};
 
 /// Isolate analysis and index construction from traversal, opens and
 /// scheduling. The default corpus processor feeds owned documents serially.
@@ -110,10 +109,7 @@ fn candidates(c: &mut Criterion, root: &Path, size: &str, index: &InvertedIndex)
 }
 
 fn snapshots(c: &mut Criterion, root: &Path, size: &str, count: usize, config: &Config) {
-    let layout = Layout {
-        mode: IndexMode::Lexical,
-        respect_gitignore: true,
-    };
+    let layout = Layout::default();
     let cache = root.with_file_name("snapshot");
     let query = AnalyzedQuery::new_code_search("order status job", config);
     let terms = query.terms().map(|(t, _)| t).collect();
@@ -243,14 +239,7 @@ fn generation(c: &mut Criterion) {
 
 fn scale(c: &mut Criterion) {
     source(c);
-    let config = Config {
-        n_grams: 1,
-        stemmer: Stemmer::create(Algorithm::English),
-        stop_words: stop_words::get(stop_words::LANGUAGE::English)
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-    };
+    let config = Config::with_english_stop_words();
     let mut lexical = c.benchmark_group("tokens");
     for (label, line) in [
         (

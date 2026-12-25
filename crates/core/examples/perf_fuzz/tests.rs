@@ -21,7 +21,7 @@ fn options(dir: &Path) -> Options {
 fn saved_inputs_replay_both_suites_without_generator_state() -> Result<()> {
     let root = tempfile::tempdir()?;
     let opts = options(root.path());
-    let config = config();
+    let config = Config::with_english_stop_words();
     for agent in [false, true] {
         let mut output = Vec::new();
         let pair = Pair::generate(&opts, 27, agent);
@@ -56,7 +56,13 @@ fn invalid_labels_are_captured_even_when_save_all_is_disabled() -> Result<()> {
     opts.save_all = false;
     let mut corrupt = Pair::generate(&opts, 1, true);
     corrupt.inputs[1].fixes[0].end = repo_reaper_core::OneIndexed::MAX;
-    let error = check(&opts, &corrupt, &config(), &mut Vec::new()).unwrap_err();
+    let error = check(
+        &opts,
+        &corrupt,
+        &Config::with_english_stop_words(),
+        &mut Vec::new(),
+    )
+    .unwrap_err();
     let files = captures(root.path())?;
     assert_eq!(files.len(), 1);
     assert!(error.to_string().contains(files[0].to_str().unwrap()));
@@ -75,7 +81,7 @@ fn invalid_labels_are_captured_even_when_save_all_is_disabled() -> Result<()> {
 #[test]
 fn differential_checks_cover_every_family_at_multiple_limits() -> Result<()> {
     let opts = options(Path::new("."));
-    let config = config();
+    let config = Config::with_english_stop_words();
     for (agent, count) in [
         (false, repo_reaper_workload::synthetic::KINDS.len()),
         (true, repo_reaper_workload::synthetic::TASK_KINDS.len()),
@@ -107,7 +113,7 @@ fn unseen_dependencies_prevent_search_and_credit() -> Result<()> {
     for input in &mut pair.inputs {
         input.steps[1].requires = vec!["UndisclosedName000000".into()];
     }
-    let (report, _) = pair.exercise(&opts, &config())?;
+    let (report, _) = pair.exercise(&opts, &Config::with_english_stop_words())?;
     let first = &report["actions"][0];
     let skipped = &report["actions"][1];
     assert_eq!(skipped["issued"], false);

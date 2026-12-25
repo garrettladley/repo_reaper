@@ -12,7 +12,6 @@ use repo_reaper_reader::IndexMode;
 use repo_reaper_regex_search::{CorpusDocument, RegexCorpus, TrigramIndex, signature_admits};
 use repo_reaper_tokenizer::Config;
 use repo_reaper_workload::synthetic::{File, MIN_BYTES, agent_task, generate};
-use rust_stemmers::{Algorithm, Stemmer};
 
 struct Tree<'a>(&'a [File]);
 
@@ -82,16 +81,12 @@ fn indexed(files: &[File], query: &str, literal: bool) {
 
 fn ranked(files: &[File], text: &str, selector: u8) {
     static CONFIG: OnceLock<Config> = OnceLock::new();
-    let config = CONFIG.get_or_init(|| Config {
-        n_grams: 1,
-        stemmer: Stemmer::create(Algorithm::English),
-        stop_words: Default::default(),
-    });
+    let config = CONFIG.get_or_init(Config::default);
     let rows = files
         .iter()
         .map(|file| (file.path.as_str().into(), vec![file.content.as_str()]))
         .collect::<BTreeMap<_, _>>();
-    let mut index = InvertedIndex::from_documents(&[]);
+    let mut index = InvertedIndex::default();
     index.add_regions(&rows, config, IndexMode::Lexical, None);
     let query = AnalyzedQuery::new_code_search(text, config);
     let ranker = if selector & 8 == 0 {

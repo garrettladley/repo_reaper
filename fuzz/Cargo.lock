@@ -458,7 +458,6 @@ dependencies = [
  "repo-reaper-tokenizer",
  "repo-reaper-types",
  "repo-reaper-workload",
- "rust-stemmers",
 ]
 
 [[package]]

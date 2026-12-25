@@ -37,9 +37,7 @@ tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
 quickcheck.workspace = true
-rust-stemmers.workspace = true
 serde_json.workspace = true
-stop-words.workspace = true
 tempfile.workspace = true
 
 [lints]

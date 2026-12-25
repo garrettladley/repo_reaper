@@ -1,9 +1,9 @@
 //! Okapi BM25 over whole documents, without field weights.
 //!
 //! ```
-//! use repo_reaper_ranking::bm25::{BM25, BM25HyperParams};
+//! use repo_reaper_ranking::bm25::BM25;
 //!
-//! let bm25 = BM25 { hyper_params: BM25HyperParams::default() };
+//! let bm25 = BM25::default();
 //! let score = |tf| bm25.score_term(1.0, 1.0, tf, 10.0, 10.0);
 //!
 //! // Repeating a term helps less each time.
@@ -43,14 +43,15 @@ impl Default for BM25HyperParams {
 /// Scores each term by its frequency in a document, its rarity and the document's length.
 ///
 /// ```
-/// use repo_reaper_ranking::{BM25, BM25HyperParams};
+/// use repo_reaper_ranking::BM25;
 ///
-/// let bm25 = BM25 { hyper_params: BM25HyperParams::default() };
+/// let bm25 = BM25::default();
 /// let score = |doc_length| bm25.score_term(1.0, 1.0, 1.0, doc_length, 100.0);
 ///
 /// // The same single match is stronger evidence in a shorter document.
 /// assert!(score(50.0) > score(200.0));
 /// ```
+#[derive(Default)]
 pub struct BM25 {
     /// Constants used for every term.
     pub hyper_params: BM25HyperParams,
@@ -91,9 +92,9 @@ impl BM25 {
     /// Returns 0.0 if `tf` or `avgdl` is zero.
     ///
     /// ```
-    /// use repo_reaper_ranking::{BM25, BM25HyperParams};
+    /// use repo_reaper_ranking::BM25;
     ///
-    /// let bm25 = BM25 { hyper_params: BM25HyperParams::default() };
+    /// let bm25 = BM25::default();
     ///
     /// // One occurrence in a document of average length scores exactly weight * idf.
     /// assert_eq!(bm25.score_term(1.0, 2.0, 1.0, 40.0, 40.0), 2.0);
@@ -126,7 +127,7 @@ mod tests {
     use repo_reaper_query::AnalyzedQuery;
     use repo_reaper_types::Term;
 
-    use super::{BM25, BM25HyperParams};
+    use super::BM25;
     use crate::{ScoreAccumulator, scorer::Scorer};
 
     fn index_from(docs: &[(&str, &[(&str, u32)])]) -> InvertedIndex {
@@ -136,12 +137,6 @@ mod tests {
     fn score_for_path(index: &InvertedIndex, scores: &ScoreAccumulator, path: &str) -> f64 {
         let doc_id = index.doc_id(PathBuf::from(path).as_path()).unwrap();
         *scores.get(&doc_id).unwrap()
-    }
-
-    fn bm25() -> BM25 {
-        BM25 {
-            hyper_params: BM25HyperParams { k1: 1.2, b: 0.75 },
-        }
     }
 
     #[test]
@@ -155,7 +150,7 @@ mod tests {
         let mut scores = ScoreAccumulator::default();
 
         let docs = index.get_postings(&term).unwrap();
-        bm25().score(
+        BM25::default().score(
             &index,
             &query,
             &term,
@@ -187,7 +182,7 @@ mod tests {
         let mut scores = ScoreAccumulator::default();
         for (term, query_term) in query.terms() {
             if let Some(docs) = index.get_postings(term) {
-                bm25().score(&index, &query, term, *query_term, docs, &mut scores);
+                BM25::default().score(&index, &query, term, *query_term, docs, &mut scores);
             }
         }
 
@@ -207,7 +202,7 @@ mod tests {
         let mut scores = ScoreAccumulator::default();
 
         let docs = index.get_postings(&term).unwrap();
-        bm25().score(
+        BM25::default().score(
             &index,
             &query,
             &term,
@@ -230,7 +225,7 @@ mod tests {
         let docs = index.get_postings(&term).unwrap();
 
         let mut low_scores = ScoreAccumulator::default();
-        bm25().score(
+        BM25::default().score(
             &index,
             &low_query,
             &term,
@@ -240,7 +235,7 @@ mod tests {
         );
 
         let mut high_scores = ScoreAccumulator::default();
-        bm25().score(
+        BM25::default().score(
             &index,
             &high_query,
             &term,

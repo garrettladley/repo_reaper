@@ -399,12 +399,7 @@ where
 /// # use repo_reaper_index::InvertedIndex;
 /// # use repo_reaper_tokenizer::n_gram_transform;
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// let dir = tempfile::tempdir()?;
 /// std::fs::write(dir.path().join("parser.rs"), "parse parse")?;
 /// std::fs::write(dir.path().join("lexer.rs"), "parse tokens")?;
@@ -501,12 +496,7 @@ where
 /// # use repo_reaper_index::InvertedIndex;
 /// # use repo_reaper_tokenizer::n_gram_transform;
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// let dir = tempfile::tempdir()?;
 /// std::fs::write(dir.path().join("parser.rs"), "parse parse")?;
 /// std::fs::write(dir.path().join("lexer.rs"), "parse tokens")?;
@@ -701,7 +691,7 @@ mod tests {
 
     use repo_reaper_index::InvertedIndex;
     use repo_reaper_query::AnalyzedQuery;
-    use repo_reaper_ranking::{BM25HyperParams, RankingAlgo};
+    use repo_reaper_ranking::RankingAlgo;
 
     use super::{
         FeatureExportRecord, FeatureRecordSink, FeatureRecordSource, JsonlFeatureSink,
@@ -719,7 +709,7 @@ mod tests {
 
         let rows = export_feature_rows(
             &index,
-            &RankingAlgo::BM25(BM25HyperParams { k1: 1.2, b: 0.75 }),
+            &RankingAlgo::BM25(Default::default()),
             "q1",
             &query,
             1,

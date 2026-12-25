@@ -4,13 +4,8 @@
 //!
 //! ```
 //! use repo_reaper_tokenizer::{Config, pipeline::n_gram_transform};
-//! # use std::collections::HashSet;
-//! # use rust_stemmers::{Algorithm, Stemmer};
-//! # let config = Config {
-//! #     n_grams: 1,
-//! #     stemmer: Stemmer::create(Algorithm::English),
-//! #     stop_words: HashSet::from(["the".to_owned()]),
-//! # };
+//!
+//! let config = Config { stop_words: ["the".to_owned()].into(), ..Default::default() };
 //! let counts = n_gram_transform("The parser parsed the parser", &config);
 //! assert_eq!(counts["parser"], 2);
 //! assert_eq!(counts["pars"], 1);
@@ -32,15 +27,12 @@ use crate::{Config, FieldAnalyzer};
 /// # Examples
 ///
 /// ```
-/// use std::collections::HashSet;
-///
 /// use repo_reaper_tokenizer::{Config, n_gram_transform};
-/// use rust_stemmers::{Algorithm, Stemmer};
 ///
 /// let config = Config {
 ///     n_grams: 2,
-///     stemmer: Stemmer::create(Algorithm::English),
-///     stop_words: HashSet::from(["the".to_owned()]),
+///     stop_words: ["the".to_owned()].into(),
+///     ..Default::default()
 /// };
 /// let counts = n_gram_transform("open the file, open file", &config);
 /// assert_eq!(counts["open file"], 2);
@@ -76,13 +68,8 @@ pub fn n_gram_transform(content: &str, config: &Config) -> HashMap<Term, u32> {
 ///
 /// ```
 /// use repo_reaper_tokenizer::{Config, content_tokens};
-/// # use std::collections::HashSet;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: HashSet::from(["the".to_owned()]),
-/// # };
+///
+/// let config = Config { stop_words: ["the".to_owned()].into(), ..Default::default() };
 /// let tokens = content_tokens("The parsers call readFile", &config);
 /// assert_eq!(tokens, ["parser", "call", "readfile", "read", "file"]);
 /// ```
@@ -94,20 +81,14 @@ pub fn content_tokens(content: &str, config: &Config) -> Vec<String> {
 mod tests {
     use std::collections::HashMap;
 
-    use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
     use repo_reaper_types::Term;
-    use rust_stemmers::{Algorithm, Stemmer};
 
     use crate::{Config, n_gram_transform};
 
     fn test_config(n_grams: usize) -> Config {
         Config {
             n_grams,
-            stemmer: Stemmer::create(Algorithm::English),
-            stop_words: stop_words::get(stop_words::LANGUAGE::English)
-                .par_iter()
-                .map(|word| word.to_string())
-                .collect(),
+            ..Config::with_english_stop_words()
         }
     }
 

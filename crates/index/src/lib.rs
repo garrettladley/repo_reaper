@@ -9,16 +9,11 @@
 //! # Examples
 //!
 //! ```
-//! # use std::{collections::HashSet, path::Path};
+//! # use std::path::Path;
 //! # use repo_reaper_index::InvertedIndex;
 //! use repo_reaper_tokenizer::Config;
 //! use repo_reaper_types::{DocumentField, Term};
-//! # use rust_stemmers::{Algorithm, Stemmer};
-//! # let config = Config {
-//! #     n_grams: 1,
-//! #     stemmer: Stemmer::create(Algorithm::English),
-//! #     stop_words: HashSet::new(),
-//! # };
+//! # let config = Config::default();
 //!
 //! let dir = tempfile::tempdir()?;
 //! std::fs::write(dir.path().join("retry.rs"), "// back off\nfn main() {}")?;
