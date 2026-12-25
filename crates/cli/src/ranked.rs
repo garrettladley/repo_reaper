@@ -75,11 +75,12 @@ pub(crate) fn run(args: &Args, config: &ReaperConfig, text: &str) -> Result<bool
     };
     let session = Session::open(args, config, projection)?;
     let stdout = io::stdout();
-    session.write(
-        &query,
-        &mut BufWriter::new(stdout.lock()),
-        stdout.is_terminal(),
-    )
+    let terminal = stdout.is_terminal();
+    let text = Text {
+        terminal,
+        color: args.color.enabled(terminal),
+    };
+    session.write(&query, &mut BufWriter::new(stdout.lock()), text)
 }
 
 fn analyze(args: &Args, config: &ReaperConfig, text: &str) -> AnalyzedQuery {
@@ -142,7 +143,7 @@ pub(crate) fn batch(args: &Args, config: &ReaperConfig) -> Result<()> {
             #[cfg(feature = "tracing")]
             tracing::info!(queries = consumed, "projected buffered batch");
             for query in &queries {
-                batch.write(query, &mut out, false)?;
+                batch.write(query, &mut out, Text::default())?;
             }
         }
     }
@@ -176,7 +177,7 @@ pub(crate) fn batch(args: &Args, config: &ReaperConfig) -> Result<()> {
                 },
             )?),
         };
-        current.write(&query, &mut out, false)?;
+        current.write(&query, &mut out, Text::default())?;
         Ok(())
     })
 }
@@ -242,19 +243,19 @@ impl<'a> Session<'a> {
         })
     }
 
-    fn write(&self, query: &AnalyzedQuery, out: &mut impl Write, terminal: bool) -> Result<bool> {
+    fn write(&self, query: &AnalyzedQuery, out: &mut impl Write, text: Text) -> Result<bool> {
         if self.args.frozen_index && !self.args.files && (self.args.json || self.args.batch) {
             // Emit one complete array only after checking all requested excerpts.
             let mut answer = Vec::new();
-            let found = self.emit(query, &mut answer, terminal)?;
+            let found = self.emit(query, &mut answer, text)?;
             out.write_all(&answer)?;
             out.flush()?;
             return Ok(found);
         }
-        self.emit(query, out, terminal)
+        self.emit(query, out, text)
     }
 
-    fn emit(&self, query: &AnalyzedQuery, out: &mut impl Write, terminal: bool) -> Result<bool> {
+    fn emit(&self, query: &AnalyzedQuery, out: &mut impl Write, text: Text) -> Result<bool> {
         let Self {
             args,
             config,
@@ -306,7 +307,7 @@ impl<'a> Session<'a> {
                 }
                 serde_json::to_writer(&mut *out, &hit)?;
             } else {
-                hit.write_text(out, terminal)?;
+                hit.write_text(out, text)?;
             }
             found = true;
             Ok(())
@@ -332,16 +333,38 @@ impl<'a> Session<'a> {
     }
 }
 
+/// How text hits are printed. JSON ignores it.
+#[derive(Clone, Copy, Default)]
+struct Text {
+    /// Escape control characters, which a terminal would interpret.
+    terminal: bool,
+    color: bool,
+}
+
+pub(crate) const PATH_COLOR: &str = "\x1b[35m";
+pub(crate) const LOCATION_COLOR: &str = "\x1b[32m";
+pub(crate) const DIM: &str = "\x1b[2m";
+pub(crate) const MATCH_COLOR: &str = "\x1b[1;31m";
+pub(crate) const RESET: &str = "\x1b[0m";
+
 impl Hit<'_> {
-    fn write_text(&self, out: &mut impl Write, terminal: bool) -> io::Result<()> {
+    fn write_text(&self, out: &mut impl Write, text: Text) -> io::Result<()> {
+        let Text { terminal, color } = text;
+        let (path_on, location_on, dim_on, off) = if color {
+            (PATH_COLOR, LOCATION_COLOR, DIM, RESET)
+        } else {
+            ("", "", "", "")
+        };
         let path = self.path.to_string_lossy();
+        out.write_all(path_on.as_bytes())?;
         if terminal && path.contains(char::is_control) {
             write!(out, "{}", path.escape_debug())?;
         } else {
             out.write_all(path.as_bytes())?;
         }
+        out.write_all(off.as_bytes())?;
         if let Some(p) = self.excerpt {
-            writeln!(out, ":{}-{}", p.start, p.end)?;
+            writeln!(out, ":{location_on}{}-{}{off}", p.start, p.end)?;
             if terminal
                 && p.content
                     .contains(|c: char| c.is_control() && !matches!(c, '\n' | '\t'))
@@ -361,7 +384,7 @@ impl Hit<'_> {
             }
             writeln!(out)
         } else {
-            writeln!(out, " score={:.6}", self.score)
+            writeln!(out, " {dim_on}score={:.6}{off}", self.score)
         }
     }
 }

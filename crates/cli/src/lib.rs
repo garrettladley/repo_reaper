@@ -3,8 +3,9 @@
 //! The crate is one program behind two binaries, `rr` and `repo-reaper-cli`, which both call [`main`].
 //! It has no search API of its own. To search from Rust, use the workspace crates it is built from.
 //!
-//! The arguments select what runs. A query prints one ranked excerpt per file, `regex PATTERN` prints
-//! every match, and no query starts an interactive session. `rr --help` lists the other modes.
+//! The arguments select what runs. A query prints one ranked excerpt per file, `-E PATTERN` prints
+//! every match, and no query starts an interactive session. `rr -h` summarizes the options and
+//! `rr --help` describes every one, with the JSON fields and exit codes.
 //!
 //! Results go to stdout and errors to stderr. In JSON output, `start` and `end` are 1-based inclusive
 //! lines, and byte offsets are 0-based and end-exclusive. Ranked paths are relative to the searched
@@ -52,14 +53,14 @@
 
 use std::{
     collections::HashSet,
-    io::{self, BufWriter, Write},
+    io::{self, BufWriter, IsTerminal, Write},
     path::{Path, PathBuf},
     process::ExitCode,
     sync::Arc,
 };
 
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, ValueEnum, ValueHint};
 use eval::{EvalOutputFormat, evaluate};
 use repo_reaper_index::{CorpusStats, InvertedIndex};
 use repo_reaper_ranking::RankingAlgo;
@@ -74,143 +75,380 @@ mod ranked;
 mod regex;
 mod root;
 
+const OUTPUT: &str = "Output";
+/// Options that only shape a ranked search, which -E does not run.
+const REGEX_CONFLICTS: [&str; 20] = [
+    "top_n",
+    "ranking_algorithm",
+    "files",
+    "lines",
+    "context_lines",
+    "explain",
+    "suggest",
+    "stats",
+    "stdin",
+    "paths0",
+    "rg_json",
+    "index_dir",
+    "reindex",
+    "frozen_index",
+    "no_cache",
+    "query_expansion",
+    "feedback_expansion",
+    "n_grams",
+    "query_log",
+    "eval_data",
+];
+const MODES: &str = "Other modes";
+const PIPES: &str = "Ripgrep input";
+const INDEX: &str = "Persistent index";
+const TUNING: &str = "Query tuning";
+const EVALUATION: &str = "Evaluation";
+
+const STYLES: clap::builder::styling::Styles = {
+    use clap::builder::styling::{AnsiColor, Styles};
+    Styles::styled()
+        .header(AnsiColor::Green.on_default().bold())
+        .usage(AnsiColor::Green.on_default().bold())
+        .literal(AnsiColor::Cyan.on_default().bold())
+        .placeholder(AnsiColor::Cyan.on_default())
+        .error(AnsiColor::Red.on_default().bold())
+        .valid(AnsiColor::Cyan.on_default().bold())
+        .invalid(AnsiColor::Yellow.on_default().bold())
+};
+
+const EXAMPLES: &str = "\
+Examples:
+  rr 'where is the BM25 score computed' crates
+  rr 'retry request' -n 3 --json
+  rr -E 'fn (rank|score)' crates
+  rr --suggest 'Handle readPacket errors in parse_header'
+
+Use --help for every option, the JSON fields and the exit codes.";
+
+const LONG_EXAMPLES: &str = "\
+Examples:
+  Rank files and print the best excerpt of each:
+    rr 'where is the BM25 score computed' crates
+
+  Three hits as JSON, with the score of every term:
+    rr 'rank_with_explanations' crates -n 3 --json --explain
+
+  Paths and scores only, for a quick look:
+    rr 'cache snapshot' --files
+
+  Every match of a regular expression, or of several:
+    rr -E 'fn (rank|score)' crates
+    rr -E -e TODO -e FIXME src
+
+  A query or pattern that starts with -:
+    rr -E -e '-> Result' src
+
+  Pick search strings from an issue, then rank what ripgrep finds:
+    rr --suggest --json 'Handle readPacket errors in parse_header'
+    rg --json -C 3 -F readPacket | rr --stdin 'readPacket errors'
+    rg -l -0 -F readPacket | rr --paths0 'readPacket errors'
+
+  Many queries over one index, one JSON string per line (add -E for patterns):
+    printf '%s\\n' '\"find ranker\"' '\"parse header\"' | rr --batch
+
+  Keep the index between runs:
+    rr --index-dir target/index 'changed files cache snapshot'
+
+Text output:
+  Ranked hits print PATH:FIRST-LAST, then the excerpt and a blank line; with -l, PATH and
+  its score. Regex matches print PATH:LINE:TEXT as grep -n -o does, one line for each
+  line a match covers.
+
+JSON output:
+  Ranked hits are an array of {path, score, start, end, start_byte, end_byte, content,
+  coverage}; --files keeps only path and score and --explain adds scores. Regex matches
+  are an array of {path, start, end, start_byte, end_byte, content}. Lines are 1-based
+  and inclusive; byte offsets are 0-based and end-exclusive. Ranked paths are relative to
+  the searched directory; regex paths start with it as given, or ./ by default. --batch
+  prints one array per input line.
+
+Exit status:
+  0  a search found something, or --batch, --stats, --evaluate or an interactive
+     session finished
+  1  a search found nothing
+  2  invalid arguments, an unreadable search root or another error (printed to stderr)
+
+Shell completions:
+  Load them when the shell starts, so they always match the installed rr:
+    bash:  echo 'source <(COMPLETE=bash rr)' >> ~/.bashrc
+    zsh:   echo 'source <(COMPLETE=zsh rr)' >> ~/.zshrc
+    fish:  echo 'COMPLETE=fish rr | source' >> ~/.config/fish/config.fish
+  or write a fixed script with --generate.";
+
+/// Ranked and regex search from the command line.
+///
+/// With a QUERY, rr ranks the files under PATH (default: the current directory) and prints
+/// the best excerpt of each, best first. With -E, rr prints every match of QUERY as a
+/// regular expression instead. With no QUERY, rr reads queries interactively.
 #[derive(Parser, Debug)]
-#[command(author, version, about, long_about = None)]
-#[command(group(clap::ArgGroup::new("ranked").args(["query", "batch"])))]
-#[command(group(clap::ArgGroup::new("excerpts").multiple(true).args(["query", "batch", "eval_passages"])))]
+#[command(name = "rr", version, styles = STYLES, max_term_width = 100)]
+#[command(args_override_self = true)]
+#[command(after_help = EXAMPLES, after_long_help = LONG_EXAMPLES)]
+#[command(group(clap::ArgGroup::new("text").multiple(true).args(["query", "regexp"])))]
+#[command(group(clap::ArgGroup::new("ranked").multiple(true).args(["query", "regexp", "batch"])))]
+#[command(group(clap::ArgGroup::new("excerpts").multiple(true).args(["query", "regexp", "batch", "eval_passages"])))]
 #[command(group(clap::ArgGroup::new("json_output").multiple(true).args(["json", "batch"])))]
 struct Args {
-    /// Emit phase durations and counts to stderr
-    #[cfg(feature = "tracing")]
-    #[arg(long, global = true)]
-    trace: bool,
-    /// Directory or file to search (also accepts a positional PATH)
-    #[clap(short, long, default_value = ".", global = true)]
-    directory: PathBuf,
-    /// Token n-gram width for unfielded rankers
-    #[arg(long, default_value = "1", value_parser = positive)]
-    n_grams: usize,
-    /// Ranker (code, bm25-proximity, bm25f, bm25, cosim, ql, ql-jm, tfidf)
-    #[clap(short, long, default_value = "code")]
-    ranking_algorithm: RankingAlgo,
-    /// Number of results to return
-    #[arg(short = 'n', visible_short_alias = 't', long, default_value = "10", value_parser = positive)]
-    top_n: usize,
-    /// Print an array of hits with root-relative paths and exact source ranges
-    #[arg(long, requires = "ranked")]
-    json: bool,
-    /// Read JSON string queries on stdin and emit one JSON array per line using a fixed index
-    #[arg(long, conflicts_with_all = ["evaluate", "stats", "stdin", "rg_json", "query_log"])]
-    batch: bool,
-    /// Suggest fixed search strings from an issue without opening the repository
-    #[arg(long, requires = "query", conflicts_with_all = ["files", "explain", "rg_json", "stdin", "index_dir", "path", "query_log"])]
-    suggest: bool,
-    /// Include per-term, field, positional and quality scores in JSON
-    #[arg(long, requires = "json_output")]
-    explain: bool,
-    /// Return paths and scores without reading source excerpts
-    #[arg(long, requires = "ranked")]
-    files: bool,
-    /// Rank only validated ripgrep --json matches and context from stdin
-    #[arg(long, requires = "query", conflicts_with_all = ["rg_json", "index_dir"])]
-    stdin: bool,
-    /// Rank whole files named on stdin, separated and terminated by NUL (rg -l -0)
-    #[arg(long, requires = "query", conflicts_with_all = ["stdin", "rg_json", "suggest", "batch", "index_dir"])]
-    paths0: bool,
-    /// Augment directory results with ripgrep --json input from FILE or -
-    #[arg(long, requires = "query", value_name = "FILE")]
-    rg_json: Option<PathBuf>,
-    /// Maximum source lines per hit, also bounded to 4096 bytes
-    #[arg(long, default_value_t = repo_reaper_passages::DEFAULT_LINES, value_parser = positive, conflicts_with = "files")]
-    lines: usize,
-    /// Share a total line budget across hits, favoring earlier ranks (4096 bytes per hit)
-    #[arg(long, requires = "excerpts", conflicts_with_all = ["lines", "files", "suggest"], value_parser = positive)]
-    context_lines: Option<usize>,
-    /// Score retrieval against the judgments in --eval-data
-    #[arg(short, long, requires = "eval_data")]
-    evaluate: bool,
-    /// Evaluation output format
-    #[clap(long, value_enum, default_value = "pretty")]
-    eval_format: EvalOutputFormat,
-    /// Add predicted source ranges in query and rank order to JSON evaluation
-    #[arg(long, requires = "evaluate", conflicts_with = "eval_compare")]
-    eval_passages: bool,
-    /// Compare the current evaluation report against a saved JSON baseline
-    #[clap(long)]
-    eval_compare: Option<PathBuf>,
-    /// Allowed negative delta before eval comparison fails
-    #[clap(long, default_value = "0")]
-    eval_regression_threshold: f64,
-    /// JSON file defining the corpus, queries and expected results
-    #[arg(long, requires = "evaluate", value_name = "FILE")]
-    eval_data: Option<PathBuf>,
-    /// Directory used for a cloned Git evaluation corpus
-    #[arg(long, default_value = "target/eval/repo")]
-    eval_workdir: PathBuf,
-    /// Delete and reclone --eval-workdir for a Git corpus
-    #[clap(long, default_value = "false")]
-    fresh: bool,
-    /// Print corpus statistics for the indexed directory and exit
-    #[clap(long, default_value = "false")]
-    stats: bool,
-    /// Enable controlled abbreviation query expansion
-    #[clap(long, default_value = "false")]
-    query_expansion: bool,
-    /// Enable experimental pseudo-relevance feedback expansion
-    #[clap(long, default_value = "false")]
-    feedback_expansion: bool,
-    /// Write ranking feature export JSONL while evaluating
-    #[clap(long)]
-    export_features: Option<PathBuf>,
-    /// Append interactive queries and rankings to a JSONL file
-    #[arg(long)]
-    query_log: Option<PathBuf>,
-    /// Directory for a persistent ranked index
-    #[arg(long, visible_alias = "cache-dir")]
-    index_dir: Option<PathBuf>,
-    /// Disable the persistent ranked index (the default without --index-dir)
-    #[arg(long, conflicts_with_all = ["index_dir", "reindex"])]
-    no_cache: bool,
-    /// Rebuild the ranked index even when a compatible snapshot exists
-    #[arg(long, visible_alias = "refresh-cache", requires = "index_dir")]
-    reindex: bool,
-    /// Use the last saved index without scanning for edits. Requires a fixed checkout
-    #[arg(long, requires_all = ["index_dir", "ranked"], conflicts_with_all = ["reindex", "rg_json", "no_cache"])]
-    frozen_index: bool,
-    /// Respect Git ignore rules when indexing inside a Git repository
-    #[clap(long, default_value_t = true, action = clap::ArgAction::Set)]
-    respect_gitignore: bool,
-    /// Ranked search query to run once, then exit
-    #[arg(value_name = "QUERY", conflicts_with_all = ["evaluate", "stats"])]
+    /// What to search for. Omit it to search interactively.
+    #[arg(value_name = "QUERY", conflicts_with_all = ["evaluate", "eval_data", "stats"])]
     query: Option<String>,
-    /// Restrict a ranked query to this directory or file
-    #[arg(value_name = "PATH", requires = "query", conflicts_with = "directory")]
+
+    /// Directory or file to search [default: .]
+    #[arg(value_name = "PATH", value_hint = ValueHint::AnyPath, requires = "query", conflicts_with = "directory")]
     path: Option<PathBuf>,
-    #[command(subcommand)]
-    command: Option<Commands>,
+
+    /// Print every match of QUERY as a regular expression, like grep -E
+    ///
+    /// Patterns use Rust regex syntax, every match is checked against the file, and a match
+    /// may span lines. The ranking, excerpt and index options do not apply.
+    #[arg(short = 'E', long, visible_alias = "extended-regexp", requires = "ranked", conflicts_with_all = REGEX_CONFLICTS)]
+    regex: bool,
+
+    /// Search for PATTERN, even if it starts with -; then a positional argument is PATH
+    ///
+    /// Repeat it to give several, as in grep: -E prints matches of any of them, and a ranked
+    /// search looks for all of their words.
+    #[arg(short = 'e', long, value_name = "PATTERN", allow_hyphen_values = true, action = clap::ArgAction::Append, conflicts_with_all = ["evaluate", "eval_data", "stats"])]
+    regexp: Vec<String>,
+
+    /// Number of results
+    #[arg(short = 'n', long, value_name = "N", visible_alias = "limit", short_alias = 't', default_value = "10", value_parser = positive)]
+    top_n: usize,
+
+    /// Ranking algorithm
+    #[arg(short, long, value_name = "ALGO", visible_alias = "ranker", default_value = "code", value_parser = ranker(), ignore_case = true)]
+    ranking_algorithm: RankingAlgo,
+
+    /// Directory or file to search, like PATH
+    #[arg(short, long, value_name = "PATH", value_hint = ValueHint::AnyPath, default_value = ".", hide_default_value = true)]
+    directory: PathBuf,
+
+    /// Include files that Git ignores
+    #[arg(long, aliases = ["no-ignore", "no-ignore-vcs"])]
+    no_gitignore: bool,
+
+    /// Respect Git ignore rules inside a Git repository (replaced by --no-gitignore)
+    #[arg(long, value_name = "BOOL", default_value_t = true, action = clap::ArgAction::Set, hide = true)]
+    respect_gitignore: bool,
+
+    /// Print JSON instead of text
+    ///
+    /// Works with ranked search, -E, --suggest, --stats and --eval-data. The fields are listed
+    /// at the end of --help.
+    #[arg(long, help_heading = OUTPUT)]
+    json: bool,
+
+    /// Print paths and scores without reading excerpts
+    #[arg(short = 'l', long, visible_alias = "files-with-matches", requires = "ranked", help_heading = OUTPUT)]
+    files: bool,
+
+    /// Most source lines per hit, also capped at 4096 bytes
+    #[arg(long, value_name = "N", default_value_t = repo_reaper_passages::DEFAULT_LINES, value_parser = positive, conflicts_with = "files", help_heading = OUTPUT)]
+    lines: usize,
+
+    /// Share N lines across all hits, giving earlier ranks more
+    ///
+    /// Each hit is still capped at 4096 bytes. Replaces --lines.
+    #[arg(long, value_name = "N", requires = "excerpts", conflicts_with_all = ["lines", "files", "suggest"], value_parser = positive, help_heading = OUTPUT)]
+    context_lines: Option<usize>,
+
+    /// Add per-term, field, position and file quality scores (needs --json or --batch)
+    #[arg(long, requires = "json_output", help_heading = OUTPUT)]
+    explain: bool,
+
+    /// When to color text output
+    #[arg(long, value_name = "WHEN", value_enum, default_value_t = ColorChoice::Auto, help_heading = OUTPUT)]
+    color: ColorChoice,
+
+    /// Print search strings worth passing to `rg -F`, picked from QUERY
+    ///
+    /// Reads no files, so it works before you know where to look. The best string comes
+    /// first, and -n limits how many are printed.
+    #[arg(long, requires = "text", conflicts_with_all = ["files", "explain", "rg_json", "stdin", "index_dir", "path", "query_log"], help_heading = MODES)]
+    suggest: bool,
+
+    /// Read one JSON string query per line on stdin and print one JSON array per line
+    ///
+    /// The index is built once, so this is the fast way to run many queries; with -E each
+    /// line is a pattern. Each answer is flushed before the next line is read.
+    #[arg(long, conflicts_with_all = ["query", "regexp", "evaluate", "eval_data", "stats", "stdin", "rg_json", "query_log"], help_heading = MODES)]
+    batch: bool,
+
+    /// Print document, token and vocabulary counts and the N most frequent terms
+    #[arg(long, help_heading = MODES)]
+    stats: bool,
+
+    /// Write shell completions or a man page to stdout
+    #[arg(long, value_name = "KIND", value_enum, exclusive = true, hide_short_help = true, help_heading = MODES)]
+    generate: Option<Generate>,
+
+    /// Rank only the ripgrep --json matches and context read from stdin
+    #[arg(long, requires = "text", conflicts_with_all = ["rg_json", "index_dir"], help_heading = PIPES)]
+    stdin: bool,
+
+    /// Rank whole files named on stdin, each ending in NUL, as `rg -l -0` prints them
+    #[arg(long, requires = "text", conflicts_with_all = ["stdin", "rg_json", "suggest", "batch", "index_dir"], help_heading = PIPES)]
+    paths0: bool,
+
+    /// Add ripgrep --json matches from FILE, or - for stdin, to the directory search
+    #[arg(long, requires = "text", value_name = "FILE", value_hint = ValueHint::FilePath, help_heading = PIPES)]
+    rg_json: Option<PathBuf>,
+
+    /// Save the ranked index in DIR and update it on later runs
+    #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath, visible_alias = "cache-dir", help_heading = INDEX)]
+    index_dir: Option<PathBuf>,
+
+    /// Rebuild the saved index even if it is current
+    #[arg(long, visible_alias = "refresh-cache", requires = "index_dir", help_heading = INDEX)]
+    reindex: bool,
+
+    /// Use the saved index without checking for edits
+    ///
+    /// Only safe on a checkout that has not changed since the index was saved. A missing or
+    /// incompatible index is an error.
+    #[arg(long, requires_all = ["index_dir", "ranked"], conflicts_with_all = ["reindex", "rg_json", "no_cache"], help_heading = INDEX)]
+    frozen_index: bool,
+
+    /// Keep the index in memory only (the default without --index-dir)
+    #[arg(long, conflicts_with_all = ["index_dir", "reindex"], hide_short_help = true, help_heading = INDEX)]
+    no_cache: bool,
+
+    /// Expand known abbreviations in the query
+    #[arg(long, help_heading = TUNING)]
+    query_expansion: bool,
+
+    /// Add terms from the top results to the query (experimental)
+    #[arg(long, help_heading = TUNING)]
+    feedback_expansion: bool,
+
+    /// Token n-gram width for the rankers other than code, bm25f and bm25-proximity
+    #[arg(long, value_name = "N", default_value_t = 1, value_parser = positive, hide_short_help = true, help_heading = TUNING)]
+    n_grams: usize,
+
+    /// Append each interactive query and its ranking to FILE as JSON Lines
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath, conflicts_with_all = ["query", "regexp", "stats", "evaluate", "eval_data"], hide_short_help = true, help_heading = TUNING)]
+    query_log: Option<PathBuf>,
+
+    /// Score retrieval against the judgments in FILE
+    ///
+    /// FILE is JSON naming a corpus, either a local directory or a Git repository and commit,
+    /// with queries and the files expected for each.
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath, hide_short_help = true, help_heading = EVALUATION)]
+    eval_data: Option<PathBuf>,
+
+    /// Run an evaluation (implied by --eval-data)
+    #[arg(long, requires = "eval_data", hide = true)]
+    evaluate: bool,
+
+    /// Evaluation report format (--json is the same as --eval-format json)
+    #[arg(long, value_name = "FORMAT", value_enum, default_value = "pretty", requires = "eval_data", hide_short_help = true, help_heading = EVALUATION)]
+    eval_format: EvalOutputFormat,
+
+    /// Add predicted source ranges, in query and rank order, to the JSON report
+    #[arg(long, requires = "eval_data", conflicts_with = "eval_compare", hide_short_help = true, help_heading = EVALUATION)]
+    eval_passages: bool,
+
+    /// Compare the report with a saved JSON report and fail on regressions
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath, requires = "eval_data", hide_short_help = true, help_heading = EVALUATION)]
+    eval_compare: Option<PathBuf>,
+
+    /// How far a metric may fall below the baseline before --eval-compare fails
+    #[arg(long, value_name = "DELTA", default_value_t = 0.0, requires = "eval_compare", hide_short_help = true, help_heading = EVALUATION)]
+    eval_regression_threshold: f64,
+
+    /// Where to clone a Git evaluation corpus
+    #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath, default_value = "target/eval/repo", requires = "eval_data", hide_short_help = true, help_heading = EVALUATION)]
+    eval_workdir: PathBuf,
+
+    /// Delete and clone --eval-workdir again
+    #[arg(long, requires = "eval_data", hide_short_help = true, help_heading = EVALUATION)]
+    fresh: bool,
+
+    /// Write the ranking features of every evaluated query to FILE as JSON Lines
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath, requires = "eval_data", hide_short_help = true, help_heading = EVALUATION)]
+    export_features: Option<PathBuf>,
+
+    /// Print phase durations and counts to stderr (RR_TRACE=debug or trace for more)
+    #[cfg(feature = "tracing")]
+    #[arg(long, hide_short_help = true)]
+    trace: bool,
 }
 
-#[derive(Subcommand, Debug)]
-enum Commands {
-    /// Search files with a regular expression and exact verification
-    Regex {
-        /// Regex pattern to search for
-        #[arg(required_unless_present = "batch", conflicts_with = "batch")]
-        pattern: Option<String>,
-        /// Print JSON with exact byte and line ranges for each match
-        #[arg(long)]
-        json: bool,
-        /// Read JSON string patterns from stdin and return one array per pattern
-        #[arg(long)]
-        batch: bool,
-        /// Restrict the regular expression to this directory or file
-        #[arg(
-            value_name = "PATH",
-            requires = "pattern",
-            conflicts_with = "directory"
-        )]
-        path: Option<PathBuf>,
-    },
+/// The rankers, with help for each. Parsing goes through [`RankingAlgo`]'s
+/// own names, so the two cannot disagree.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Ranker {
+    /// Field-weighted evidence tuned for code, from identifiers to pasted issues
+    Code,
+    /// BM25 plus a bonus for phrases and nearby terms
+    #[value(alias = "proximity")]
+    Bm25Proximity,
+    /// BM25 with a weight for each field
+    Bm25f,
+    /// Term frequency, rarity and document length
+    Bm25,
+    /// Angle between query and document TF-IDF vectors
+    Cosim,
+    /// Query likelihood with Dirichlet smoothing
+    #[value(aliases = ["ql-dirichlet", "query-likelihood"])]
+    Ql,
+    /// Query likelihood with Jelinek-Mercer smoothing
+    #[value(alias = "jelinek-mercer")]
+    QlJm,
+    /// Length-normalized term frequency times rarity
+    Tfidf,
+}
+
+fn ranker() -> impl clap::builder::TypedValueParser<Value = RankingAlgo> {
+    use clap::builder::TypedValueParser as _;
+    clap::builder::EnumValueParser::<Ranker>::new().map(|ranker| {
+        let name = ranker.to_possible_value().expect("no ranker is skipped");
+        name.get_name()
+            .parse()
+            .expect("every ranker name is a RankingAlgo")
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum ColorChoice {
+    /// Color when stdout is a terminal and NO_COLOR is unset
+    Auto,
+    /// Always color, even through a pipe
+    Always,
+    /// Never color
+    Never,
+}
+
+impl ColorChoice {
+    fn enabled(self, terminal: bool) -> bool {
+        match self {
+            Self::Always => true,
+            Self::Never => false,
+            Self::Auto => terminal && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Generate {
+    /// A roff man page: rr --generate man > rr.1
+    Man,
+    /// Bash completions: rr --generate complete-bash > /etc/bash_completion.d/rr
+    CompleteBash,
+    /// Zsh completions: rr --generate complete-zsh > ~/.zfunc/_rr
+    CompleteZsh,
+    /// Fish completions: rr --generate complete-fish > ~/.config/fish/completions/rr.fish
+    CompleteFish,
+    /// PowerShell completions
+    CompletePowershell,
+    /// Elvish completions
+    CompleteElvish,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -237,20 +475,15 @@ impl Args {
     }
 
     fn root(&self) -> &Path {
-        match self.command.as_ref() {
-            Some(Commands::Regex {
-                path: Some(path), ..
-            }) => path,
-            _ => self.path.as_deref().unwrap_or(&self.directory),
-        }
+        self.path.as_deref().unwrap_or(&self.directory)
     }
 
     fn mode(&self) -> CliMode<'_> {
-        if let Some(Commands::Regex { pattern, json, .. }) = &self.command {
-            return match pattern {
+        if self.regex {
+            return match &self.query {
                 Some(pattern) => CliMode::Regex {
                     pattern,
-                    json: *json,
+                    json: self.json,
                 },
                 None => CliMode::RegexBatch,
             };
@@ -303,7 +536,7 @@ fn init_tracing(requested: bool) -> Result<()> {
 /// `--batch`, `--stats`, `--evaluate` and interactive sessions return 0 when they finish, even if
 /// nothing matched. A search root that is missing or cannot be read is an error in all of them, not an
 /// empty result. `--batch` reports it at the first request. Every mode also returns 0 if stdout is
-/// closed before it finishes printing, as in `rr regex fn | head -1`. Regressions found by
+/// closed before it finishes printing, as in `rr -E fn | head -1`. Regressions found by
 /// `--eval-compare` are still errors.
 ///
 /// Invalid arguments, `--help` and `--version` end the process here instead of returning. The codes
@@ -331,7 +564,7 @@ fn init_tracing(requested: bool) -> Result<()> {
 ///
 ///     assert_eq!(rr(&["--suggest", "1 2 3"]).status.code(), Some(1));
 ///
-///     let invalid = rr(&["regex", "("]);
+///     let invalid = rr(&["-E", "("]);
 ///     assert_eq!(invalid.status.code(), Some(2));
 ///     assert!(invalid.stderr.starts_with(b"rr: "));
 ///     ExitCode::SUCCESS
@@ -386,14 +619,14 @@ pub fn main() -> ExitCode {
 ///     let search = |pattern| {
 ///         Command::new(env::current_exe().unwrap())
 ///             .current_dir(dir.path())
-///             .args(["regex", pattern])
+///             .args(["-E", pattern])
 ///             .output()
 ///             .unwrap()
 ///     };
 ///
 ///     let found = search("fn [a-z]+");
 ///     assert_eq!(found.status.code(), Some(0));
-///     assert_eq!(found.stdout, b"./a.rs:bytes 10..17:lines 2..2: fn rank\n");
+///     assert_eq!(found.stdout, b"./a.rs:2:fn rank\n");
 ///
 ///     let invalid = search("(");
 ///     assert_eq!(invalid.status.code(), Some(3));
@@ -402,11 +635,31 @@ pub fn main() -> ExitCode {
 /// }
 /// ```
 pub fn run_cli() -> Result<ExitCode> {
-    let args = Args::parse();
+    // With COMPLETE=$SHELL in the environment, print completions and exit.
+    clap_complete::CompleteEnv::with_factory(Args::command).complete();
+    let mut args = parse();
+    if let Some(kind) = args.generate {
+        generate(kind)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    args.respect_gitignore &= !args.no_gitignore;
+    if args.json && args.eval_data.is_some() {
+        args.eval_format = EvalOutputFormat::Json;
+    }
     anyhow::ensure!(
-        !(args.batch && args.command.is_some()),
-        "--batch requires ranked search"
+        !(args.json && args.mode() == CliMode::Live),
+        "--json needs a QUERY; use --batch to read queries from stdin"
     );
+    if let CliMode::RankedOneShot { query } = args.mode()
+        && let Some(path) = &args.path
+        && std::fs::symlink_metadata(path).is_err()
+        && near_regex(query)
+    {
+        anyhow::bail!(
+            "invalid search root '{}'\n\n  tip: to search with a regular expression, run: rr -E PATTERN [PATH]",
+            path.display()
+        );
+    }
     #[cfg(feature = "tracing")]
     let _span = {
         init_tracing(args.trace)?;
@@ -426,9 +679,13 @@ pub fn run_cli() -> Result<ExitCode> {
     };
 
     let found = match args.mode() {
-        CliMode::Regex { pattern, json } => {
-            regex::run(args.root(), pattern, args.respect_gitignore, json)?
-        }
+        CliMode::Regex { pattern, json } => regex::run(
+            args.root(),
+            pattern,
+            args.respect_gitignore,
+            json,
+            args.color,
+        )?,
         CliMode::RegexBatch => {
             regex::batch(args.root(), args.respect_gitignore)?;
             true
@@ -439,7 +696,7 @@ pub fn run_cli() -> Result<ExitCode> {
         }
         CliMode::Stats => {
             root::check(args.root())?;
-            print_directory_stats(args.root(), &config(), args.respect_gitignore)?;
+            print_directory_stats(&args, &config())?;
             true
         }
         CliMode::Batch => {
@@ -487,23 +744,165 @@ fn live_search_options(args: &Args) -> live_search::LiveSearchOptions {
         index_dir: args.index_dir.clone(),
         reindex: args.reindex,
         respect_gitignore: args.respect_gitignore,
+        color: args.color,
     }
 }
 
-fn print_directory_stats(
-    directory: &Path,
-    config: &ReaperConfig,
-    respect_gitignore: bool,
-) -> io::Result<()> {
-    let mut out = io::stdout().lock();
-    writeln!(out, "Indexing files in {}", directory.display())?;
+/// Parses the process arguments, exiting on invalid ones as [`Args::parse`] does.
+fn parse() -> Args {
+    try_parse_from(std::env::args_os()).unwrap_or_else(|err| err.exit())
+}
+
+/// Parses `argv`, including its program name, with the checks clap cannot express.
+///
+/// Clap lets an argument that `requires` another go unpaired when a conflicting
+/// argument is present, so `rr --eval-format json QUERY` would pass. Flags that
+/// only shape an evaluation are checked here instead. A pattern given with -e
+/// frees the first positional argument for PATH, as in grep.
+fn try_parse_from(
+    argv: impl IntoIterator<Item = impl Into<std::ffi::OsString>>,
+) -> Result<Args, clap::Error> {
+    use clap::{
+        FromArgMatches,
+        error::{ContextKind, ContextValue, ErrorKind},
+        parser::ValueSource,
+    };
+    const EVALUATION_ONLY: [&str; 7] = [
+        "eval_format",
+        "eval_passages",
+        "eval_compare",
+        "eval_regression_threshold",
+        "eval_workdir",
+        "fresh",
+        "export_features",
+    ];
+    let argv: Vec<std::ffi::OsString> = argv.into_iter().map(Into::into).collect();
+    let mut command = Args::command();
+    let matches = command.try_get_matches_from_mut(&argv).map_err(|mut err| {
+        if !matches!(
+            err.kind(),
+            ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+        ) && argv.get(1).is_some_and(|first| first == "regex")
+        {
+            err.insert(
+                ContextKind::Suggested,
+                ContextValue::StyledStrs(vec![
+                    "the regex command is now the -E flag: rr -E PATTERN [PATH]".into(),
+                ]),
+            );
+        }
+        err
+    })?;
+    let explicit = |id| matches.value_source(id) == Some(ValueSource::CommandLine);
+    if !explicit("eval_data")
+        && let Some(id) = EVALUATION_ONLY.into_iter().find(|id| explicit(id))
+    {
+        let flag = command
+            .get_arguments()
+            .find(|arg| arg.get_id() == id)
+            .and_then(clap::Arg::get_long)
+            .unwrap_or(id);
+        return Err(command.error(
+            ErrorKind::MissingRequiredArgument,
+            format!("--{flag} only applies to an evaluation; add --eval-data <FILE>"),
+        ));
+    }
+    let mut args = Args::from_arg_matches(&matches).map_err(|err| err.format(&mut command))?;
+    if args.regexp.is_empty() {
+        return Ok(args);
+    }
+    if let Some(first) = args.query.take() {
+        if let Some(extra) = &args.path {
+            return Err(command.error(
+                ErrorKind::UnknownArgument,
+                format!("unexpected argument '{}' found", extra.display()),
+            ));
+        }
+        if explicit("directory") {
+            return Err(command.error(
+                ErrorKind::ArgumentConflict,
+                "the argument '--directory <PATH>' cannot be used with '[PATH]'",
+            ));
+        }
+        args.path = Some(first.into());
+    }
+    let patterns = std::mem::take(&mut args.regexp);
+    args.query = Some(match patterns.as_slice() {
+        [one] => one.clone(),
+        _ if args.regex => patterns
+            .iter()
+            .map(|pattern| format!("(?:{pattern})"))
+            .collect::<Vec<_>>()
+            .join("|"),
+        _ => patterns.join(" "),
+    });
+    Ok(args)
+}
+
+/// Whether a ranked query was probably meant to start a regex search, as in the
+/// `rr regex PATTERN` that -E replaced or a typo of it.
+fn near_regex(query: &str) -> bool {
+    const TARGET: &[u8] = b"regex";
+    let query = query.as_bytes();
+    if query.len() < 3 || query.len() > 7 {
+        return false;
+    }
+    let mut row: Vec<usize> = (0..=TARGET.len()).collect();
+    for (i, &a) in query.iter().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, &b) in TARGET.iter().enumerate() {
+            let next = (row[j + 1] + 1)
+                .min(row[j] + 1)
+                .min(diagonal + usize::from(!a.eq_ignore_ascii_case(&b)));
+            diagonal = row[j + 1];
+            row[j + 1] = next;
+        }
+    }
+    row[TARGET.len()] <= 2
+}
+
+fn generate(kind: Generate) -> Result<()> {
+    use clap_complete::Shell;
+    let mut command = Args::command();
+    let mut out = BufWriter::new(io::stdout().lock());
+    let shell = match kind {
+        Generate::Man => {
+            clap_mangen::Man::new(command).render(&mut out)?;
+            out.flush()?;
+            return Ok(());
+        }
+        Generate::CompleteBash => Shell::Bash,
+        Generate::CompleteZsh => Shell::Zsh,
+        Generate::CompleteFish => Shell::Fish,
+        Generate::CompletePowershell => Shell::PowerShell,
+        Generate::CompleteElvish => Shell::Elvish,
+    };
+    clap_complete::generate(shell, &mut command, "rr", &mut out);
+    out.flush()?;
+    Ok(())
+}
+
+fn print_directory_stats(args: &Args, config: &ReaperConfig) -> Result<()> {
+    let directory = args.root();
+    if io::stderr().is_terminal() {
+        eprintln!("Indexing files in {}", directory.display());
+    }
     let corpus = repo_reaper_corpus::FileSystemIndexCorpus::new(directory, None::<&Path>)
-        .with_respect_gitignore(respect_gitignore);
+        .with_respect_gitignore(args.respect_gitignore);
     let index =
         InvertedIndex::from_corpus(&corpus, |content: &str| n_gram_transform(content, config))
             .index;
-    writeln!(out, "Successfully indexed {} files", index.num_docs())?;
-    print_corpus_stats(&mut out, &index.corpus_stats(10))
+    let stats = index.corpus_stats(args.top_n);
+    let mut out = BufWriter::new(io::stdout().lock());
+    if args.json {
+        serde_json::to_writer(&mut out, &stats)?;
+        writeln!(out)?;
+    } else {
+        print_corpus_stats(&mut out, &stats)?;
+    }
+    out.flush()?;
+    Ok(())
 }
 
 fn print_corpus_stats(out: &mut impl Write, stats: &CorpusStats) -> io::Result<()> {
@@ -535,22 +934,137 @@ mod tests {
     use super::{Args, CliMode};
 
     #[test]
-    fn evaluation_requires_an_explicit_dataset() {
-        for args in [
-            &["rr", "--evaluate"][..],
-            &["rr", "--eval-data", "eval.json"],
-        ] {
-            let err = Args::try_parse_from(args).unwrap_err();
-            assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
-        }
+    fn the_command_definition_is_consistent() {
+        // Catches conflicting names, missing ids in groups and similar mistakes.
+        <Args as clap::CommandFactory>::command().debug_assert();
+    }
 
-        let args = Args::try_parse_from(["rr", "--evaluate", "--eval-data", "eval.json"]).unwrap();
+    #[test]
+    fn evaluation_requires_an_explicit_dataset() {
+        let err = Args::try_parse_from(["rr", "--evaluate"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+
+        // --eval-data alone starts an evaluation, and --evaluate is still accepted.
+        for args in [
+            &["rr", "--eval-data", "eval.json"][..],
+            &["rr", "--evaluate", "--eval-data", "eval.json"],
+        ] {
+            let args = Args::try_parse_from(args).unwrap();
+            assert_eq!(
+                args.mode(),
+                CliMode::Evaluate {
+                    data: std::path::Path::new("eval.json")
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn regex_mode_is_a_flag_anywhere_on_the_line() {
+        for args in [
+            &["rr", "-E", "--json", "fn"][..],
+            &["rr", "--json", "fn", "-E"],
+            &["rr", "fn", "--regex", "--json"],
+            &["rr", "--extended-regexp", "--json", "-e", "fn"],
+        ] {
+            let args = super::try_parse_from(args).unwrap();
+            assert_eq!(
+                args.mode(),
+                CliMode::Regex {
+                    pattern: "fn",
+                    json: true
+                }
+            );
+        }
+        // "regex" and "help" are ordinary queries now.
+        for word in ["regex", "help"] {
+            let args = super::try_parse_from(["rr", word]).unwrap();
+            assert_eq!(args.mode(), CliMode::RankedOneShot { query: word });
+        }
+    }
+
+    #[test]
+    fn explicit_patterns_may_start_with_a_dash_and_free_the_positional_for_path() {
+        let args = super::try_parse_from(["rr", "-E", "-e", "-> Result", "src"]).unwrap();
         assert_eq!(
             args.mode(),
-            CliMode::Evaluate {
-                data: std::path::Path::new("eval.json")
+            CliMode::Regex {
+                pattern: "-> Result",
+                json: false
             }
         );
+        assert_eq!(args.root(), std::path::Path::new("src"));
+
+        let args = super::try_parse_from(["rr", "-E", "-e", "TODO", "-e", "a|b"]).unwrap();
+        assert_eq!(args.query.as_deref(), Some("(?:TODO)|(?:a|b)"));
+        let args = super::try_parse_from(["rr", "-e", "retry", "-e", "--backoff"]).unwrap();
+        assert_eq!(
+            args.mode(),
+            CliMode::RankedOneShot {
+                query: "retry --backoff"
+            }
+        );
+
+        for bad in [
+            &["rr", "-e", "x", "src", "extra"][..],
+            &["rr", "-e", "x", "src", "-d", "other"],
+        ] {
+            assert!(super::try_parse_from(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn evaluation_flags_need_an_evaluation() {
+        let err = super::try_parse_from(["rr", "--eval-format", "json", "q"]).unwrap_err();
+        assert!(err.to_string().contains("add --eval-data"), "{err}");
+        assert!(super::try_parse_from(["rr", "--eval-data", "e.json", "--fresh"]).is_ok());
+    }
+
+    #[test]
+    fn the_old_regex_command_points_at_the_flag() {
+        let err = super::try_parse_from(["rr", "regex", "fn", "src", "extra"]).unwrap_err();
+        assert!(err.to_string().contains("rr -E PATTERN"), "{err}");
+    }
+
+    #[test]
+    fn rankers_parse_by_name_and_alias_and_list_the_choices_otherwise() {
+        for (name, expected) in [
+            ("code", "code"),
+            ("proximity", "bm25-proximity"),
+            ("query-likelihood", "ql"),
+            ("jelinek-mercer", "ql-jm"),
+            ("tfidf", "tfidf"),
+            ("BM25", "bm25"),
+            ("TFIDF", "tfidf"),
+        ] {
+            let args = Args::try_parse_from(["rr", "-r", name, "q"]).unwrap();
+            let canonical: repo_reaper_ranking::RankingAlgo = expected.parse().unwrap();
+            assert_eq!(
+                format!("{:?}", args.ranking_algorithm),
+                format!("{canonical:?}")
+            );
+        }
+        let err = Args::try_parse_from(["rr", "-r", "bogus", "q"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
+        assert!(err.to_string().contains("bm25-proximity"), "{err}");
+    }
+
+    #[test]
+    fn repeated_options_keep_the_last_value() {
+        let args =
+            Args::try_parse_from(["rr", "-n", "3", "q", "--top-n", "5", "-l", "-l"]).unwrap();
+        assert_eq!(args.top_n, 5);
+        assert!(args.files);
+    }
+
+    #[test]
+    fn regex_typos_are_recognized() {
+        for typo in ["regex", "rgex", "regx", "regexp", "Regex", "rege"] {
+            assert!(super::near_regex(typo), "{typo}");
+        }
+        for query in ["re", "retry", "parse header", "fn"] {
+            assert!(!super::near_regex(query), "{query}");
+        }
     }
 
     #[test]
@@ -567,26 +1081,6 @@ mod tests {
             .expect("args should parse");
 
         assert_eq!(args.mode(), CliMode::Live);
-    }
-
-    #[test]
-    fn parse_regex_pattern_uses_regex_subcommand() {
-        let args = Args::try_parse_from([
-            "rr",
-            "--ranking-algorithm",
-            "tfidf",
-            "regex",
-            "auth\\.protect",
-        ])
-        .expect("regex subcommand should parse");
-
-        assert_eq!(
-            args.mode(),
-            CliMode::Regex {
-                pattern: "auth\\.protect",
-                json: false,
-            }
-        );
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use std::{
     fs, io,
-    io::{Read, Write},
+    io::Write,
     path::Path,
     process::{Command, Output, Stdio},
 };
@@ -28,7 +28,7 @@ fn unread(root: &Path, args: &[&str]) -> Output {
 fn searches_and_stats_succeed_quietly() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("a.rs"), "fn needle() {}\n").unwrap();
-    for args in [&["needle"][..], &["regex", "needle"], &["--stats"]] {
+    for args in [&["needle"][..], &["-E", "needle"], &["--stats"]] {
         let out = unread(dir.path(), args);
         assert_eq!(out.status.code(), Some(0), "{args:?}: {out:?}");
         assert!(out.stderr.is_empty(), "{args:?}: {out:?}");
@@ -80,7 +80,7 @@ fn evaluation_succeeds_quietly_but_still_reports_regressions() {
 fn interactive_sessions_end_when_an_answer_cannot_be_printed() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("a.rs"), "fn needle() {}\n").unwrap();
-    // A hit, a miss, an empty line and the end of input each print something different.
+    // A hit and a miss print an answer. An empty line and the end of input print nothing.
     for input in ["needle\n", "websocket\n", "\n", ""] {
         let mut child = rr(dir.path(), &[])
             .stdin(Stdio::piped())
@@ -88,12 +88,9 @@ fn interactive_sessions_end_when_an_answer_cannot_be_printed() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut stdout = child.stdout.take().unwrap();
-        let mut prompt = [0; b"query> ".len()];
-        stdout.read_exact(&mut prompt).unwrap();
-        assert_eq!(&prompt, b"query> ");
-        // The session is now waiting for input, so its next write finds the pipe closed.
-        drop(stdout);
+        // Without a terminal there is no prompt, so the first write is the answer, and it
+        // finds the pipe closed.
+        drop(child.stdout.take().unwrap());
         let mut stdin = child.stdin.take().unwrap();
         stdin.write_all(input.as_bytes()).unwrap();
         drop(stdin);

@@ -4,26 +4,41 @@
 [![Security audit](https://github.com/garrettladley/repo_reaper/actions/workflows/security_audit.yml/badge.svg)](https://github.com/garrettladley/repo_reaper/actions/workflows/security_audit.yml)
 
 Rank files in a local repository by issue description, identifier or path.
-Use `rr regex` to print every match for a regular expression.
+Use `rr -E` to print every match for a regular expression, as `grep -E` does.
 
 ```sh
 cargo build --locked --release -p repo-reaper-cli --bin rr
 target/release/rr 'where is the BM25 score computed' crates
 target/release/rr 'rank_with_explanations' crates -n 3 --json --explain
-target/release/rr regex 'fn (rank|score)' crates
+target/release/rr -E 'fn (rank|score)' crates
 ```
 
 Ranked search returns one excerpt per top file. Limit each excerpt with
-`--lines` or share a line budget across results with `--context-lines`.
-Omit the query to start an interactive session.
+`--lines` or share a line budget across results with `--context-lines`, or
+print only paths and scores with `-l`. Omit the query to start an interactive
+session. `rr -h` summarizes the options and `rr --help` describes every one,
+with the JSON fields and exit codes.
 
-A single search exits with 0 for hits, 1 for no results and 2 for errors.
-In JSON, line numbers start at 1 and include the last line. Byte offsets
-start at 0 and exclude the end offset.
+Regex matches print as `PATH:LINE:TEXT`, like `grep -n -o`. Use `-e PATTERN`
+for a query or pattern that starts with `-`, and repeat it to search for
+several. `--json` works in every mode: ranked search, `-E`, `--suggest`,
+`--stats` and `--eval-data`. In JSON, line numbers start at 1 and include the
+last line. Byte offsets start at 0 and exclude the end offset. A single search
+exits with 0 for hits, 1 for no results and 2 for errors.
+
+Files that Git ignores are skipped. Pass `--no-gitignore` to include them.
+Text output is colored on a terminal; set `NO_COLOR` or pass `--color never`
+to turn it off.
+
+For shell completions, load them when the shell starts, for example
+`echo 'source <(COMPLETE=zsh rr)' >> ~/.zshrc` or
+`echo 'COMPLETE=fish rr | source' >> ~/.config/fish/config.fish`.
+`rr --generate complete-bash` (or `-zsh`, `-fish`, `-powershell`, `-elvish`)
+writes a fixed script instead, and `rr --generate man` prints a man page.
 
 ## Repeated searches
 
-`rr --batch` and `rr regex --batch` read one JSON string per line and return
+`rr --batch` and `rr -E --batch` read one JSON string per line and return
 one array per query, in order. A miss produces `[]`. A successful batch exits
 with 0 even if every query misses. Restart the batch after editing files.
 
