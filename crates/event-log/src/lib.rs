@@ -8,11 +8,11 @@
 //! ```
 //! use std::{collections::HashMap, fs, path::Path};
 //!
-//! use repo_reaper_event_log::{IndexEvent, append_event, clear_events, read_events, replay_events};
+//! use repo_reaper_event_log::{
+//!     IndexEvent, UpdateMode, append_event, clear_events, read_events, replay_events,
+//! };
 //! use repo_reaper_index::InvertedIndex;
 //! use repo_reaper_types::Term;
-//! # use repo_reaper_tokenizer::Config;
-//! # let config = Config::default();
 //!
 //! let source = tempfile::tempdir()?;
 //! let index_dir = tempfile::tempdir()?;
@@ -26,7 +26,7 @@
 //! append_event(index_dir.path(), &IndexEvent::FileModified { path })?;
 //!
 //! let events = read_events(index_dir.path())?;
-//! replay_events(&mut index, &events, &whole_file, &config, false);
+//! replay_events(&mut index, &events, UpdateMode::Plain(&whole_file));
 //! clear_events(index_dir.path())?;
 //!
 //! assert_eq!(index.doc_freq(&Term("old".to_owned())), 0);
@@ -35,6 +35,7 @@
 //! ```
 
 use std::{
+    collections::HashMap,
     fs::{self, OpenOptions},
     io::{self, BufRead, Write},
     path::{Path, PathBuf},
@@ -264,6 +265,33 @@ pub fn clear_events(index_dir: &Path) -> Result<(), EventLogError> {
     fs::write(&path, b"").map_err(|source| EventLogError::Io { path, source })
 }
 
+/// How to analyze added and modified files. Use the same mode and analyzer
+/// that built the index. Deletions only need the document path.
+///
+/// ```
+/// use repo_reaper_event_log::{IndexEvent, UpdateMode, apply_event};
+/// use repo_reaper_index::InvertedIndex;
+/// use repo_reaper_tokenizer::{Config, n_gram_transform};
+///
+/// let config = Config::default();
+/// let analyze = |text: &str| n_gram_transform(text, &config);
+/// let mut index = InvertedIndex::default();
+/// let dir = tempfile::tempdir()?;
+/// let path = dir.path().join("note.txt");
+/// std::fs::write(&path, "hello")?;
+/// let added = IndexEvent::FileAdded { path };
+/// apply_event(&mut index, &added, UpdateMode::Plain(&analyze));
+/// assert_eq!(index.num_docs(), 1);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[derive(Clone, Copy)]
+pub enum UpdateMode<'a> {
+    /// Map the file's contents to term counts with a custom analyzer.
+    Plain(&'a (dyn Fn(&str) -> HashMap<Term, u32> + Sync)),
+    /// Rebuild the document's fields with [`InvertedIndex::update_fielded`].
+    Fielded(&'a Config),
+}
+
 /// Applies events to `index` in slice order, as repeated [`apply_event`] calls.
 ///
 /// Each added or modified event reads its file again, so a path that appears
@@ -272,11 +300,9 @@ pub fn clear_events(index_dir: &Path) -> Result<(), EventLogError> {
 /// ```
 /// use std::{collections::HashMap, fs};
 ///
-/// use repo_reaper_event_log::{IndexEvent, replay_events};
+/// use repo_reaper_event_log::{IndexEvent, UpdateMode, replay_events};
 /// use repo_reaper_index::InvertedIndex;
 /// use repo_reaper_types::Term;
-/// # use repo_reaper_tokenizer::Config;
-/// # let config = Config::default();
 ///
 /// let source = tempfile::tempdir()?;
 /// let (kept, dropped) = (source.path().join("kept.rs"), source.path().join("dropped.rs"));
@@ -290,75 +316,52 @@ pub fn clear_events(index_dir: &Path) -> Result<(), EventLogError> {
 ///     IndexEvent::FileAdded { path: dropped.clone() },
 ///     IndexEvent::FileDeleted { path: dropped.clone() },
 /// ];
-/// replay_events(&mut index, &events, &whole_file, &config, false);
+/// replay_events(&mut index, &events, UpdateMode::Plain(&whole_file));
 ///
 /// assert_eq!(index.num_docs(), 1);
 /// assert!(index.doc_id(&kept).is_some());
 /// assert!(index.doc_id(&dropped).is_none());
 /// # Ok::<(), std::io::Error>(())
 /// ```
-pub fn replay_events<F>(
-    index: &mut InvertedIndex,
-    events: &[IndexEvent],
-    transform_fn: &F,
-    config: &Config,
-    fielded: bool,
-) where
-    F: Fn(&str) -> std::collections::HashMap<Term, u32> + Sync,
-{
+pub fn replay_events(index: &mut InvertedIndex, events: &[IndexEvent], mode: UpdateMode<'_>) {
     for event in events {
-        apply_event(index, event, transform_fn, config, fielded);
+        apply_event(index, event, mode);
     }
 }
 
 /// Applies one event to `index`, reading the file from disk if it was added or
-/// modified. A file that cannot be read is removed from the index, not reported.
-///
-/// With `fielded`, the file is analyzed using `config` and `transform_fn` is
-/// ignored. Otherwise `transform_fn` maps the content to term counts and
-/// `config` is ignored. Pass the same choice the index was built with.
+/// modified. If the file cannot be read, its document is removed from the index.
 ///
 /// ```
-/// use std::{collections::HashMap, fs};
+/// use std::fs;
 ///
-/// use repo_reaper_event_log::{IndexEvent, apply_event};
+/// use repo_reaper_event_log::{IndexEvent, UpdateMode, apply_event};
 /// use repo_reaper_index::InvertedIndex;
-/// use repo_reaper_types::Term;
-/// # use repo_reaper_tokenizer::Config;
-/// # let config = Config::default();
+/// use repo_reaper_tokenizer::Config;
+/// use repo_reaper_types::DocumentField;
 ///
 /// let source = tempfile::tempdir()?;
 /// let path = source.path().join("a.rs");
-/// let whole_file = |text: &str| HashMap::from([(Term(text.to_owned()), 1)]);
+/// let config = Config::default();
+/// let mode = UpdateMode::Fielded(&config);
 /// let mut index = InvertedIndex::default();
 ///
 /// fs::write(&path, "hello")?;
 /// let added = IndexEvent::FileAdded { path: path.clone() };
-/// apply_event(&mut index, &added, &whole_file, &config, false);
-/// assert_eq!(index.doc_freq(&Term("hello".to_owned())), 1);
+/// apply_event(&mut index, &added, mode);
+/// assert_eq!(index.avg_field_length(DocumentField::Content), 1.0);
 ///
 /// fs::remove_file(&path)?;
-/// apply_event(&mut index, &added, &whole_file, &config, false);
+/// apply_event(&mut index, &added, mode);
 /// assert_eq!(index.num_docs(), 0);
 /// # Ok::<(), std::io::Error>(())
 /// ```
-pub fn apply_event<F>(
-    index: &mut InvertedIndex,
-    event: &IndexEvent,
-    transform_fn: &F,
-    config: &Config,
-    fielded: bool,
-) where
-    F: Fn(&str) -> std::collections::HashMap<Term, u32> + Sync,
-{
+pub fn apply_event(index: &mut InvertedIndex, event: &IndexEvent, mode: UpdateMode<'_>) {
     match event {
-        IndexEvent::FileAdded { path } | IndexEvent::FileModified { path } => {
-            if fielded {
-                index.update_fielded(path, config);
-            } else {
-                index.update(path, transform_fn);
-            }
-        }
+        IndexEvent::FileAdded { path } | IndexEvent::FileModified { path } => match mode {
+            UpdateMode::Plain(transform) => index.update(path, transform),
+            UpdateMode::Fielded(config) => index.update_fielded(path, config),
+        },
         IndexEvent::FileDeleted { path } => index.remove_document(path),
     }
 }
@@ -369,11 +372,11 @@ mod tests {
 
     use repo_reaper_index::InvertedIndex;
     use repo_reaper_tokenizer::Config;
-    use repo_reaper_types::Term;
+    use repo_reaper_types::{DocumentField, Term};
 
     use super::{
-        EventLogError, IndexEvent, append_event, clear_events, event_log_path, read_events,
-        replay_events,
+        EventLogError, IndexEvent, UpdateMode, append_event, apply_event, clear_events,
+        event_log_path, read_events, replay_events,
     };
 
     fn transform(content: &str) -> HashMap<Term, u32> {
@@ -386,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn event_log_replays_updates_in_order() {
+    fn plain_replay_replaces_old_postings() {
         let source = tempfile::tempdir().unwrap();
         let index_dir = tempfile::tempdir().unwrap();
         let path = source.path().join("a.rs");
@@ -396,10 +399,56 @@ mod tests {
 
         append_event(index_dir.path(), &IndexEvent::FileModified { path }).unwrap();
         let events = read_events(index_dir.path()).unwrap();
-        replay_events(&mut index, &events, &transform, &Config::default(), false);
+        replay_events(&mut index, &events, UpdateMode::Plain(&transform));
 
         assert!(index.get_postings(&Term("old".to_string())).is_none());
         assert!(index.get_postings(&Term("new".to_string())).is_some());
+    }
+
+    #[test]
+    fn fielded_replay_replaces_field_postings() {
+        let source = tempfile::tempdir().unwrap();
+        let path = source.path().join("a.rs");
+        let config = Config::default();
+        let mode = UpdateMode::Fielded(&config);
+        let mut index = InvertedIndex::default();
+        fs::write(&path, "// before").unwrap();
+        let added = IndexEvent::FileAdded { path: path.clone() };
+        apply_event(&mut index, &added, mode);
+        let id = index.doc_id(&path).unwrap();
+        assert_eq!(index.doc_freq(&Term("before".into())), 1);
+
+        fs::write(&path, "// after").unwrap();
+        replay_events(&mut index, &[IndexEvent::FileModified { path }], mode);
+
+        assert!(index.get_postings(&Term("before".into())).is_none());
+        let postings = index.get_postings(&Term("after".into())).unwrap();
+        let entry = postings.get(&id).unwrap();
+        assert_eq!(entry.field_term_freq(DocumentField::Comment), 1);
+    }
+
+    #[test]
+    fn both_modes_apply_deletes_in_order_and_drop_missing_files() {
+        let source = tempfile::tempdir().unwrap();
+        let path = source.path().join("a.rs");
+        let config = Config::default();
+        let events = [
+            IndexEvent::FileAdded { path: path.clone() },
+            IndexEvent::FileDeleted { path: path.clone() },
+        ];
+        let modified = IndexEvent::FileModified { path: path.clone() };
+        for mode in [UpdateMode::Plain(&transform), UpdateMode::Fielded(&config)] {
+            let mut index = InvertedIndex::default();
+            fs::write(&path, "hello").unwrap();
+            replay_events(&mut index, &events, mode);
+            assert_eq!(index.num_docs(), 0);
+
+            apply_event(&mut index, &events[0], mode);
+            assert_eq!(index.num_docs(), 1);
+            fs::remove_file(&path).unwrap();
+            apply_event(&mut index, &modified, mode);
+            assert_eq!(index.num_docs(), 0);
+        }
     }
 
     #[test]

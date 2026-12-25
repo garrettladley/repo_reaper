@@ -1568,7 +1568,7 @@ where
     /// ```
     pub fn update<F>(&mut self, path: &Path, transform_fn: &F)
     where
-        F: Fn(&str) -> HashMap<Term, u32> + Sync,
+        F: Fn(&str) -> HashMap<Term, u32> + Sync + ?Sized,
     {
         self.update_path(path, |doc| ProcessedDocument::plain(doc, transform_fn));
     }

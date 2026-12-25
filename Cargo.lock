@@ -1141,7 +1141,6 @@ dependencies = [
  "repo-reaper-code-intelligence",
  "repo-reaper-corpus",
  "repo-reaper-documents",
- "repo-reaper-engine",
  "repo-reaper-evaluation",
  "repo-reaper-event-log",
  "repo-reaper-index",
@@ -1186,20 +1185,6 @@ dependencies = [
  "repo-reaper-types",
  "serde",
  "serde_json",
- "tracing",
-]
-
-[[package]]
-name = "repo-reaper-engine"
-version = "0.1.0"
-dependencies = [
- "repo-reaper-event-log",
- "repo-reaper-index",
- "repo-reaper-query",
- "repo-reaper-ranking",
- "repo-reaper-tokenizer",
- "repo-reaper-types",
- "tempfile",
  "tracing",
 ]
 

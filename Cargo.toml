@@ -13,7 +13,6 @@ repo-reaper-cache = { path = "crates/cache", version = "0.1.0" }
 repo-reaper-code-intelligence = { path = "crates/code-intelligence", version = "0.1.0", default-features = false }
 repo-reaper-corpus = { path = "crates/corpus", version = "0.1.0" }
 repo-reaper-documents = { path = "crates/documents", version = "0.1.0" }
-repo-reaper-engine = { path = "crates/engine", version = "0.1.0" }
 repo-reaper-evaluation = { path = "crates/evaluation", version = "0.1.0" }
 repo-reaper-event-log = { path = "crates/event-log", version = "0.1.0" }
 repo-reaper-fs-walk = { path = "crates/fs-walk", version = "0.1.0" }
