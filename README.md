@@ -67,7 +67,8 @@ target/release/rr --suggest 'Handle readPacket errors in parse_header'
 
 ## Development
 
-Run `just` to list the recipes. `just ci` runs the checks that a pull request needs.
+Run `just` to list the recipes. Pull requests run `just ci`, `just verify` and the
+fuzz targets.
 
 To list the crates and what each one does:
 
