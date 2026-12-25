@@ -6,6 +6,13 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -17,7 +24,7 @@ jobs:
     outputs:
       checks: ${{ steps.plan.outputs.checks }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: taiki-e/install-action@v2
         with:
           tool: just
@@ -28,13 +35,7 @@ jobs:
           echo "checks=$checks" | tee -a "$GITHUB_OUTPUT"
 
   check:
-    # Keep the status names required by the main branch ruleset.
-    name: >-
-      ${{ matrix.check == 'fmt-check' && 'Format'
-       || matrix.check == 'lint' && 'Clippy'
-       || matrix.check == 'test' && 'Test'
-       || matrix.check == 'deny' && 'Deny'
-       || format('just {0}', matrix.check) }}
+    name: just ${{ matrix.check }}
     needs: plan
     runs-on: ubuntu-latest
     strategy:
@@ -42,7 +43,7 @@ jobs:
       matrix:
         check: ${{ fromJSON(needs.plan.outputs.checks) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
         if: &needs-rust ${{ !startsWith(matrix.check, 'py-') }}
         with:
@@ -70,7 +71,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: just ${{ matrix.check }}
 
-  # Summarize all checks, including recipes added to `ci` later.
+  # The required check: fails unless every recipe in `ci`, including ones added later, passed.
   ci:
     name: CI
     needs: [plan, check]

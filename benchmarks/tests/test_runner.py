@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
+from rich.text import Text
 from typer.testing import CliRunner
 
 import benchmarks.issues.__main__ as cli
@@ -344,7 +345,7 @@ def test_replace_validates_the_budget_again(setup: Setup) -> None:
 def test_cli_rejects_incompatible_options(tmp_path: Path, argv: list[str], message: str) -> None:
     result = CliRunner().invoke(cli.app, [*argv, '--cache', str(tmp_path / 'cache')])
     assert result.exit_code == 2
-    assert message in result.stderr
+    assert message in Text.from_ansi(result.stderr).plain
     assert not (tmp_path / 'cache').exists()
 
 

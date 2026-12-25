@@ -3,6 +3,7 @@ import shlex
 from pathlib import Path
 
 import pytest
+from rich.text import Text
 from typer.testing import CliRunner
 
 from benchmarks.common.data import decode
@@ -284,6 +285,7 @@ def test_log_exposes_failures_and_lost_rows(tmp_path: Path) -> None:
 def test_help_and_usage_errors() -> None:
     result = CliRunner().invoke(fuzz_report.app, ['--help'])
     assert result.exit_code == 0
-    assert '--baseline' in result.stdout
-    assert '--log' in result.stdout
+    help_text = Text.from_ansi(result.stdout).plain
+    assert '--baseline' in help_text
+    assert '--log' in help_text
     assert CliRunner().invoke(fuzz_report.app, []).exit_code == 2

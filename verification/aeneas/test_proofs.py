@@ -2,6 +2,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from rich.text import Text
 from typer.testing import CliRunner
 
 from verification.aeneas import proofs
@@ -48,5 +49,5 @@ def test_cli_rejects_unknown_options() -> None:
     runner = CliRunner()
     help_text = runner.invoke(proofs.app, ['-h'])
     assert help_text.exit_code == 0
-    assert '--update' in help_text.stdout
+    assert '--update' in Text.from_ansi(help_text.stdout).plain
     assert runner.invoke(proofs.app, ['--no-update']).exit_code == 2
