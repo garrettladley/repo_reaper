@@ -84,7 +84,7 @@ fn enabling_phase_metrics_preserves_results_and_keeps_source_private() {
             assert!(!log.contains(private));
         }
     }
-    let output = search(&["regex", "--trace"], "");
+    let output = search(&["-E", "--trace"], "");
     assert!(output.status.success());
     let log = std::str::from_utf8(&output.stderr).unwrap();
     assert!(log.contains("rr.regex.scan"));

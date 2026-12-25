@@ -327,10 +327,14 @@ pub struct StaticQualityContribution {
 /// let (name, content) = (field(DocumentField::FileName), field(DocumentField::Content));
 /// assert_eq!((content.term_frequency, content.field_length), (1, 3));
 /// assert!(name.contribution > content.contribution);
+///
+/// // JSON names the field by its label, as feature exports do.
+/// assert_eq!(serde_json::to_value(name).unwrap()["field"], "filename");
 /// ```
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct FieldContribution {
-    /// Field in which the term matched.
+    /// Field in which the term matched. Serialized as its [`DocumentField::as_str`] label.
+    #[serde(serialize_with = "field_label")]
     pub field: DocumentField,
     /// Occurrences of the term in this field.
     pub term_frequency: usize,
@@ -340,6 +344,10 @@ pub struct FieldContribution {
     pub field_weight: f64,
     /// Part of the term's contribution. Shares of all matched fields add up to it, apart from rounding.
     pub contribution: f64,
+}
+
+fn field_label<S: serde::Serializer>(field: &DocumentField, out: S) -> Result<S::Ok, S::Error> {
+    out.serialize_str(field.as_str())
 }
 
 impl RankingAlgo {

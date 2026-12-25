@@ -42,7 +42,7 @@ def main(
     queries = available[:count]
     base = [
         binary,
-        *(['regex'] if regex else []),
+        *(['-E'] if regex else []),
         '--json',
         '-d',
         fixture.local_root,

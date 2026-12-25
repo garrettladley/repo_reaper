@@ -71,10 +71,7 @@ def benchmark(root: Path, queries: bytes, binaries: Sequence[Path], runs: int) -
     count = queries.count(b'\n')
     if count == 0 or not queries.endswith(b'\n'):
         raise ValueError('expected newline-terminated queries')
-    commands = [
-        [str(binary), '--respect-gitignore', 'false', 'regex', '-d', str(root), '--json', '--batch']
-        for binary in binaries
-    ]
+    commands = [[str(binary), '--no-gitignore', '-E', '-d', str(root), '--json', '--batch'] for binary in binaries]
     with tempfile.TemporaryFile() as source:
         source.write(queries)
         reference = warmup(commands[0], source, count)

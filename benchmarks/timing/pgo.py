@@ -45,8 +45,8 @@ def requests(fixture: Fixture, index: Path) -> Iterator[Request]:
     yield Request('validate', [*snapshot, '--json', queries[0]])
     frozen = queries[:12]
     yield Request('frozen', [*snapshot, '--frozen-index', '--batch'], encode_jsonl(frozen), len(frozen))
-    yield Request('regex', ['regex', '--json', needle])
-    yield Request('regex-batch', ['regex', '--batch'], encode_jsonl(regexes), len(regexes))
+    yield Request('regex', ['-E', '--json', '-e', needle])
+    yield Request('regex-batch', ['-E', '--batch'], encode_jsonl(regexes), len(regexes))
     probe = ['rg', '--no-config', '--no-ignore', '--threads=1', '-F', '-e', 'status']
     for name, flags, mode in [('paths', ['-l', '-0'], '--paths0'), ('matches', ['--json', '-C', '2'], '--stdin')]:
         data = subprocess.check_output([*probe, *flags, '.'], cwd=fixture.local_root)

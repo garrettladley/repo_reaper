@@ -136,7 +136,8 @@ fn conflicting_input_modes_are_errors() {
         &["--batch", "--stats"],
         &["--batch", "--stdin"],
         &["--batch", "--rg-json", "-"],
-        &["--batch", "regex", "x"],
+        &["--batch", "-E", "x"],
+        &["-E", "--batch", "--files"],
         &["--files"],
         &["--json"],
         &["--explain", "one"],
@@ -185,14 +186,7 @@ fn regex_batches_equal_direct_scans_including_fallbacks() {
     for respect in ["true", "false"] {
         let out = run(
             root,
-            &[
-                "--respect-gitignore",
-                respect,
-                "regex",
-                "--batch",
-                "-d",
-                "src",
-            ],
+            &["--respect-gitignore", respect, "-E", "--batch", "-d", "src"],
             &input,
         );
         assert!(
@@ -207,9 +201,9 @@ fn regex_batches_equal_direct_scans_including_fallbacks() {
                 &[
                     "--respect-gitignore",
                     respect,
-                    "regex",
+                    "-E",
                     "--json",
-                    "--",
+                    "-e",
                     pattern,
                     "src",
                 ],
@@ -234,7 +228,7 @@ fn regex_json_round_trips_exact_bytes_including_empty_matches() {
     let content = "α\nβ\r\n\"";
     fs::write(root.join("src"), content).unwrap();
     for pattern in ["α\nβ", "", "\"", r"(?m)^", r"\r\n"] {
-        let out = run(root, &["regex", "--json", pattern, "src"], "");
+        let out = run(root, &["-E", "--json", "-e", pattern, "src"], "");
         assert!(out.status.success());
         let hits: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
         assert!(!hits.is_empty());
@@ -253,11 +247,7 @@ fn regex_json_round_trips_exact_bytes_including_empty_matches() {
 fn invalid_regex_stops_after_previous_complete_responses() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let invalid = run(
-        root,
-        &["regex", "--batch"],
-        "\"missing\"\n\"(\"\n\"never\"\n",
-    );
+    let invalid = run(root, &["-E", "--batch"], "\"missing\"\n\"(\"\n\"never\"\n");
     assert_eq!(invalid.status.code(), Some(2));
     assert_eq!(invalid.stdout, b"[]\n");
     assert!(
@@ -265,11 +255,7 @@ fn invalid_regex_stops_after_previous_complete_responses() {
             .unwrap()
             .contains("invalid regex pattern")
     );
-    for flags in [
-        &["regex", "--batch", "x"][..],
-        &["regex"],
-        &["regex", "--json", "("],
-    ] {
+    for flags in [&["-E", "--batch", "x"][..], &["-E"], &["-E", "--json", "("]] {
         let out = run(root, flags, "");
         assert_eq!(out.status.code(), Some(2));
         assert!(out.stdout.is_empty());

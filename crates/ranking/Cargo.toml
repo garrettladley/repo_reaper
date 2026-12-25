@@ -30,6 +30,7 @@ repo-reaper-corpus.workspace = true
 repo-reaper-index = { workspace = true, features = ["test-support"] }
 repo-reaper-snapshot.workspace = true
 repo-reaper-tokenizer.workspace = true
+serde_json.workspace = true
 
 hegeltest.workspace = true
 quickcheck.workspace = true

@@ -60,7 +60,7 @@ def main(
             for index in range(files):
                 with (Path(directory) / f'{index:02}.txt').open('wb') as file:
                     file.writelines(chunks)
-            commands = [[path, '-d', directory, 'regex', pattern] for path in (baseline, binary) if path is not None]
+            commands = [[path, '-d', directory, '-E', '-e', pattern] for path in (baseline, binary) if path is not None]
             responses = [warmup(argv) for argv in commands]
             if responses[0][0] != expected or len(set(responses)) != 1:
                 raise ValueError(f'unexpected result count or changed output on {name} corpus')

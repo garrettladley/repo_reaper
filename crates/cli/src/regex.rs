@@ -1,5 +1,5 @@
 use std::{
-    io::{self, BufWriter, Write},
+    io::{self, BufWriter, IsTerminal, Write},
     path::Path,
 };
 
@@ -11,7 +11,13 @@ pub(crate) fn run(
     pattern: &str,
     respect_gitignore: bool,
     json: bool,
+    color: crate::ColorChoice,
 ) -> Result<bool> {
+    let terminal = io::stdout().is_terminal();
+    let text = Text {
+        terminal,
+        color: color.enabled(terminal),
+    };
     crate::root::check(directory)?;
     let mut output = BufWriter::new(io::stdout().lock());
     let engine = RegexSearchEngine::new(directory).with_respect_gitignore(respect_gitignore);
@@ -23,7 +29,7 @@ pub(crate) fn run(
     } else {
         let mut first = true;
         engine.visit_borrowed(pattern, |row| {
-            print_regex_match(&mut output, row)?;
+            print_regex_match(&mut output, row, text)?;
             if first {
                 output.flush()?;
                 first = false;
@@ -105,44 +111,106 @@ impl<'a, W: Write> JsonRows<'a, W> {
     }
 }
 
-fn print_regex_match(output: &mut impl Write, match_: RegexMatchRef<'_>) -> io::Result<()> {
-    let line_start = match_.line_range.start();
-    let line_end = match_.line_range.end();
-    let matched_text = MatchText(match_.matched_text);
-    writeln!(
-        output,
-        "{path}:bytes {byte_start}..{byte_end}:lines {line_start}..{line_end}: {matched_text}",
-        path = match_.path.display(),
-        byte_start = match_.byte_range.start,
-        byte_end = match_.byte_range.end,
-    )
+/// Prints a match as `grep -n -o` would: `PATH:LINE:TEXT`, with one line for each
+/// source line the match covers, as `rg -U -o` does for a multiline match.
+fn print_regex_match(
+    output: &mut impl Write,
+    match_: RegexMatchRef<'_>,
+    text: Text,
+) -> io::Result<()> {
+    use crate::ranked::{LOCATION_COLOR, MATCH_COLOR, PATH_COLOR, RESET};
+    let (path_on, line_on, match_on, off) = if text.color {
+        (PATH_COLOR, LOCATION_COLOR, MATCH_COLOR, RESET)
+    } else {
+        ("", "", "", "")
+    };
+    let path = match_.path.to_string_lossy();
+    let matched = match_.matched_text;
+    // A final newline ends the last line rather than starting another.
+    let body = matched.strip_suffix('\n').unwrap_or(matched);
+    for (offset, line) in body.split('\n').enumerate() {
+        output.write_all(path_on.as_bytes())?;
+        write_text(output, &path, text.terminal)?;
+        write!(
+            output,
+            "{off}:{line_on}{}{off}:{match_on}",
+            match_.line_range.start() + offset
+        )?;
+        write_text(output, line, text.terminal)?;
+        writeln!(output, "{off}")?;
+    }
+    Ok(())
 }
 
-struct MatchText<'a>(&'a str);
+/// How text matches are printed. JSON ignores it.
+#[derive(Clone, Copy)]
+struct Text {
+    /// Escape control characters other than tab, which a terminal would interpret.
+    terminal: bool,
+    color: bool,
+}
 
-impl std::fmt::Display for MatchText<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut from = 0;
-        for (offset, c) in self.0.char_indices() {
-            if matches!(c, ' '..='~') && !matches!(c, '\\' | '\'' | '"') {
-                continue;
-            }
-            f.write_str(&self.0[from..offset])?;
-            std::fmt::Display::fmt(&c.escape_debug(), f)?;
-            from = offset + c.len_utf8();
-        }
-        f.write_str(&self.0[from..])
+fn write_text(output: &mut impl Write, text: &str, terminal: bool) -> io::Result<()> {
+    if !terminal || !text.contains(|c: char| c.is_control() && c != '\t') {
+        return output.write_all(text.as_bytes());
     }
+    for c in text.chars() {
+        if c.is_control() && c != '\t' {
+            write!(output, "{}", c.escape_debug())?;
+        } else {
+            write!(output, "{c}")?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use repo_reaper_regex_search::RegexMatchRef;
+
+    use super::{Text, print_regex_match};
+
+    fn printed(text: &str, first_line: usize, terminal: bool) -> String {
+        let lines = text.matches('\n').count();
+        let last = first_line + lines.saturating_sub(usize::from(text.ends_with('\n')));
+        let row = RegexMatchRef {
+            path: Path::new("./a.rs"),
+            byte_range: 0..text.len(),
+            line_range: first_line..=last,
+            matched_text: text,
+        };
+        let mut out = Vec::new();
+        print_regex_match(
+            &mut out,
+            row,
+            Text {
+                terminal,
+                color: false,
+            },
+        )
+        .unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
     #[test]
-    fn streamed_regex_text_matches_per_character_escaping() {
-        let ascii = String::from_iter((0..=u8::MAX).map(char::from));
-        for text in [ascii.as_str(), "", "no escapes", "λ\n🍕'\u{301}\\\t\""] {
-            let old: String = text.chars().flat_map(char::escape_debug).collect();
-            assert_eq!(format!("{}", super::MatchText(text)), old);
-        }
+    fn matches_print_like_grep_with_one_row_per_line() {
+        assert_eq!(printed("fn rank", 2, false), "./a.rs:2:fn rank\n");
+        assert_eq!(printed("", 7, false), "./a.rs:7:\n");
+        assert_eq!(printed("a\nb\n", 3, false), "./a.rs:3:a\n./a.rs:4:b\n");
+        assert_eq!(
+            printed("a\n\nb", 3, false),
+            "./a.rs:3:a\n./a.rs:4:\n./a.rs:5:b\n"
+        );
+    }
+
+    #[test]
+    fn terminals_see_escaped_control_characters_and_pipes_the_bytes() {
+        assert_eq!(
+            printed("a\x1b[2Jb\tc\r", 1, true),
+            "./a.rs:1:a\\u{1b}[2Jb\tc\\r\n"
+        );
+        assert_eq!(printed("a\x1b[2Jb", 1, false), "./a.rs:1:a\x1b[2Jb\n");
     }
 }

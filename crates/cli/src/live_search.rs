@@ -1,6 +1,5 @@
 use std::{
     collections::HashMap,
-    env,
     fs::OpenOptions,
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
@@ -27,6 +26,7 @@ pub(crate) struct LiveSearchOptions {
     pub(crate) reindex: bool,
     pub(crate) respect_gitignore: bool,
     pub(crate) query_log: Option<PathBuf>,
+    pub(crate) color: crate::ColorChoice,
 }
 
 impl LiveSearchOptions {
@@ -44,9 +44,11 @@ pub(crate) fn run(
     algo: RankingAlgo,
     options: LiveSearchOptions,
 ) -> Result<()> {
-    let directory = directory.canonicalize().context("invalid search root")?;
+    let directory = directory
+        .canonicalize()
+        .with_context(|| format!("invalid search root '{}'", directory.display()))?;
     crate::root::check(&directory)?;
-    let ui = TerminalUi::new();
+    let ui = TerminalUi::new(options.color);
     ui.status("index", &format!("{} preparing", directory.display()));
 
     // The watcher only marks the corpus dirty. A burst of events needs one
@@ -141,9 +143,10 @@ fn run_repl(
         query_expansion,
         feedback_expansion,
         query_log,
+        color,
         ..
     } = options;
-    let ui = TerminalUi::new();
+    let ui = TerminalUi::new(color);
 
     loop {
         ui.prompt()?;
@@ -153,7 +156,9 @@ fn run_repl(
             .read_line(&mut query)
             .context("failed to read from stdin")?;
         if bytes_read == 0 {
-            ui.notice("bye")?;
+            if ui.interactive {
+                ui.notice("bye")?;
+            }
             break;
         }
 
@@ -162,7 +167,6 @@ fn run_repl(
             break;
         }
         if trimmed_query.is_empty() {
-            writeln!(io::stdout())?;
             continue;
         }
 
@@ -189,6 +193,7 @@ fn run_repl(
             }
             None => {
                 ui.notice("no results found")?;
+                // Each answer still ends with a blank line, so a reader can tell where it ends.
                 writeln!(io::stdout())?;
             }
         }
@@ -241,17 +246,20 @@ fn print_results(ranking: &Scored, ui: &TerminalUi) -> io::Result<()> {
     Ok(())
 }
 
+/// Prompts and notices go to stderr, as in Python and sqlite3, so stdout holds only
+/// results. The prompt appears only when a person is typing.
 struct TerminalUi {
     stdout_color: bool,
     stderr_color: bool,
+    interactive: bool,
 }
 
 impl TerminalUi {
-    fn new() -> Self {
-        let color_allowed = env::var_os("NO_COLOR").is_none();
+    fn new(color: crate::ColorChoice) -> Self {
         Self {
-            stdout_color: color_allowed && std::io::stdout().is_terminal(),
-            stderr_color: color_allowed && std::io::stderr().is_terminal(),
+            stdout_color: color.enabled(std::io::stdout().is_terminal()),
+            stderr_color: color.enabled(std::io::stderr().is_terminal()),
+            interactive: std::io::stdin().is_terminal(),
         }
     }
 
@@ -270,9 +278,9 @@ impl TerminalUi {
 
     fn notice(&self, message: &str) -> io::Result<()> {
         writeln!(
-            io::stdout(),
+            io::stderr(),
             "{} {}",
-            self.style_stdout(&format!("{:<6}", "notice"), Style::YellowBold),
+            self.style_stderr(&format!("{:<6}", "notice"), Style::YellowBold),
             message
         )
     }
@@ -282,8 +290,11 @@ impl TerminalUi {
     }
 
     fn prompt(&self) -> Result<()> {
-        let mut out = io::stdout().lock();
-        write!(out, "{} ", self.style_stdout("query>", Style::CyanBold))?;
+        if !self.interactive {
+            return Ok(());
+        }
+        let mut out = io::stderr().lock();
+        write!(out, "{} ", self.style_stderr("query>", Style::CyanBold))?;
         out.flush().context("failed to flush prompt")
     }
 

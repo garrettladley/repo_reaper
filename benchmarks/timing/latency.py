@@ -93,7 +93,7 @@ def main(
         ctx.fail('expected at least two queries')
     queries = queries[:count]
     payload = [encode_jsonl([query]) for query in queries]
-    base = [*(['regex'] if regex else []), '-d', root, '--json', *(['--files'] if files else [])]
+    base = [*(['-E'] if regex else []), '-d', root, '--json', *(['--files'] if files else [])]
     expected = [reference([binary, *base, '--', query]) for query in queries]
     if index_dir is not None:
         base.extend(['--index-dir', index_dir])
