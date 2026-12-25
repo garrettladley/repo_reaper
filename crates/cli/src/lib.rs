@@ -60,7 +60,7 @@ use std::{
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use eval::{EvalOutputFormat, evaluate_training};
+use eval::{EvalOutputFormat, evaluate};
 use repo_reaper_index::{CorpusStats, InvertedIndex};
 use repo_reaper_ranking::RankingAlgo;
 use repo_reaper_tokenizer::{Config as ReaperConfig, n_gram_transform};
@@ -127,7 +127,7 @@ struct Args {
     #[arg(long, requires = "excerpts", conflicts_with_all = ["lines", "files", "suggest"], value_parser = positive)]
     context_lines: Option<usize>,
     /// Score retrieval against the judgments in --eval-data
-    #[clap(short, long, default_value = "false")]
+    #[arg(short, long, requires = "eval_data")]
     evaluate: bool,
     /// Evaluation output format
     #[clap(long, value_enum, default_value = "pretty")]
@@ -142,10 +142,10 @@ struct Args {
     #[clap(long, default_value = "0")]
     eval_regression_threshold: f64,
     /// JSON file defining the corpus, queries and expected results
-    #[clap(long, default_value = "./data/train.json")]
-    eval_data: PathBuf,
+    #[arg(long, requires = "evaluate", value_name = "FILE")]
+    eval_data: Option<PathBuf>,
     /// Directory used for a cloned Git evaluation corpus
-    #[clap(long, default_value = "./data/repo")]
+    #[arg(long, default_value = "target/eval/repo")]
     eval_workdir: PathBuf,
     /// Delete and reclone --eval-workdir for a Git corpus
     #[clap(long, default_value = "false")]
@@ -217,7 +217,7 @@ enum Commands {
 enum CliMode<'a> {
     Regex { pattern: &'a str, json: bool },
     RegexBatch,
-    Evaluate,
+    Evaluate { data: &'a Path },
     Stats,
     Batch,
     Suggest { issue: &'a str },
@@ -256,8 +256,8 @@ impl Args {
             };
         }
 
-        if self.evaluate {
-            return CliMode::Evaluate;
+        if let Some(data) = self.eval_data.as_deref() {
+            return CliMode::Evaluate { data };
         }
 
         if self.stats {
@@ -433,8 +433,8 @@ pub fn run_cli() -> Result<ExitCode> {
             regex::batch(args.root(), args.respect_gitignore)?;
             true
         }
-        CliMode::Evaluate => {
-            evaluate_training(&args, &config())?;
+        CliMode::Evaluate { data } => {
+            evaluate(data, &args, &config())?;
             true
         }
         CliMode::Stats => {
@@ -535,21 +535,30 @@ mod tests {
     use super::{Args, CliMode};
 
     #[test]
-    fn parse_accepts_quoted_positional_query_as_one_search_string() {
-        let args = Args::try_parse_from([
-            "rr",
-            "--ranking-algorithm",
-            "tfidf",
-            "where do we call clerk await auth.protect() and await auth()",
-        ])
-        .expect("positional query should parse");
+    fn evaluation_requires_an_explicit_dataset() {
+        for args in [
+            &["rr", "--evaluate"][..],
+            &["rr", "--eval-data", "eval.json"],
+        ] {
+            let err = Args::try_parse_from(args).unwrap_err();
+            assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+        }
 
+        let args = Args::try_parse_from(["rr", "--evaluate", "--eval-data", "eval.json"]).unwrap();
         assert_eq!(
             args.mode(),
-            CliMode::RankedOneShot {
-                query: "where do we call clerk await auth.protect() and await auth()"
+            CliMode::Evaluate {
+                data: std::path::Path::new("eval.json")
             }
         );
+    }
+
+    #[test]
+    fn parse_accepts_quoted_positional_query_as_one_search_string() {
+        let query = "where do we call await client.connect() and await client.close()";
+        let args = Args::try_parse_from(["rr", "--ranking-algorithm", "tfidf", query]).unwrap();
+
+        assert_eq!(args.mode(), CliMode::RankedOneShot { query });
     }
 
     #[test]

@@ -91,16 +91,12 @@ struct TokenEfficiencyComparison {
     current_evidence_density: f64,
 }
 
-pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Result<()> {
+pub(crate) fn evaluate(data: &Path, args: &crate::Args, config: &ReaperConfig) -> Result<()> {
     if args.eval_passages && !matches!(args.eval_format, EvalOutputFormat::Json) {
         bail!("--eval-passages requires --eval-format json");
     }
-    let file_content = fs::read_to_string(&args.eval_data).with_context(|| {
-        format!(
-            "failed to read evaluation data from {}",
-            args.eval_data.display()
-        )
-    })?;
+    let file_content = fs::read_to_string(data)
+        .with_context(|| format!("failed to read evaluation data from {}", data.display()))?;
 
     let raw_evaluation_data: RawEvaluationData = serde_json::from_str(&file_content)
         .context("failed to deserialize evaluation JSON data")?;

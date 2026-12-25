@@ -73,6 +73,12 @@ build:
 test-crate crate *ARGS:
     cargo test -p "repo-reaper-$1" "${@:2}"
 
-# evaluate the pinned revision, replacing data/repo unless you pass --eval-workdir
+# score a fresh seeded corpus, e.g. just eval --ranking-algorithm bm25f
 eval *ARGS:
-    cargo run -p repo-reaper-cli -- --evaluate --eval-data data/eval/repo_reaper.json --eval-format pretty --top-n 10 --fresh "$@"
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p target
+    work="$(mktemp -d target/eval.XXXXXXXX)"
+    trap 'rm -rf -- "$work"' EXIT
+    just bench corpus "$work/corpus" >&2
+    cargo run --locked --release -p repo-reaper-cli --bin rr -- --evaluate --eval-data "$work/corpus/eval.json" "$@"

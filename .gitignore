@@ -1,6 +1,6 @@
 target/
 .DS_Store
-/data/repo
+/data/
 query_log.txt
 .tools/
 fuzz/target/

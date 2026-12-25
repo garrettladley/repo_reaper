@@ -9,13 +9,18 @@ just bench check
 cargo build --locked --release -p repo-reaper-cli --bin rr
 ```
 
-## Time a search
+## Generated code
 
-Generate a corpus in a new directory. The optional third argument to
-`just bench corpus` sets the seed. Use the same scale and seed to compare builds.
+`just eval` scores a freshly generated corpus and removes it on exit. Pass
+options such as `just eval --ranking-algorithm bm25f` to compare rankers.
+
+To reuse a corpus, generate it in a new directory. The optional third
+argument to `just bench corpus` sets the seed. Use the same scale and seed
+to compare builds.
 
 ```sh
 just bench corpus target/example medium
+target/release/rr --evaluate --eval-data target/example/eval.json
 python3 -m benchmarks.timing.command target/release/rr -d target/example/tree 'order status job'
 ```
 
