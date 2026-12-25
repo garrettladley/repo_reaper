@@ -18,7 +18,7 @@ use repo_reaper_rg_input::{Matches, Scope};
 use repo_reaper_tokenizer::{Config as ReaperConfig, FieldAnalyzer};
 use repo_reaper_types::Term;
 
-use crate::{Args, live_search::analyze_query};
+use crate::{Args, color::Terminal, live_search::analyze_query};
 
 #[derive(serde::Serialize)]
 struct Hit<'a> {
@@ -28,6 +28,9 @@ struct Hit<'a> {
     excerpt: Option<Passage<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     scores: Option<&'a ScoreExplanation>,
+    /// The whole file the excerpt was cut from, when it was read for this hit.
+    #[serde(skip)]
+    source: Option<&'a str>,
 }
 
 pub(crate) fn analyzer(algo: &RankingAlgo) -> FieldAnalyzer {
@@ -78,7 +81,7 @@ pub(crate) fn run(args: &Args, config: &ReaperConfig, text: &str) -> Result<bool
     session.write(
         &query,
         &mut BufWriter::new(stdout.lock()),
-        stdout.is_terminal(),
+        Terminal::new(args.color, args.theme, stdout.is_terminal()),
     )
 }
 
@@ -142,7 +145,7 @@ pub(crate) fn batch(args: &Args, config: &ReaperConfig) -> Result<()> {
             #[cfg(feature = "tracing")]
             tracing::info!(queries = consumed, "projected buffered batch");
             for query in &queries {
-                batch.write(query, &mut out, false)?;
+                batch.write(query, &mut out, Terminal::default())?;
             }
         }
     }
@@ -176,7 +179,7 @@ pub(crate) fn batch(args: &Args, config: &ReaperConfig) -> Result<()> {
                 },
             )?),
         };
-        current.write(&query, &mut out, false)?;
+        current.write(&query, &mut out, Terminal::default())?;
         Ok(())
     })
 }
@@ -242,7 +245,12 @@ impl<'a> Session<'a> {
         })
     }
 
-    fn write(&self, query: &AnalyzedQuery, out: &mut impl Write, terminal: bool) -> Result<bool> {
+    fn write(
+        &self,
+        query: &AnalyzedQuery,
+        out: &mut impl Write,
+        terminal: Terminal,
+    ) -> Result<bool> {
         if self.args.frozen_index && !self.args.files && (self.args.json || self.args.batch) {
             // Emit one complete array only after checking all requested excerpts.
             let mut answer = Vec::new();
@@ -254,7 +262,12 @@ impl<'a> Session<'a> {
         self.emit(query, out, terminal)
     }
 
-    fn emit(&self, query: &AnalyzedQuery, out: &mut impl Write, terminal: bool) -> Result<bool> {
+    fn emit(
+        &self,
+        query: &AnalyzedQuery,
+        out: &mut impl Write,
+        terminal: Terminal,
+    ) -> Result<bool> {
         let Self {
             args,
             config,
@@ -277,6 +290,7 @@ impl<'a> Session<'a> {
             let lines = budget.limit();
             let path = &score.doc_path;
             let source;
+            let mut whole = None;
             let excerpt = if let Some(query) = plan.as_ref().filter(|_| lines > 0) {
                 let field = analyzer(algo);
                 let evidence = supplied
@@ -288,6 +302,7 @@ impl<'a> Session<'a> {
                 } else {
                     source = scope.read(path)?;
                     loaded.verify_source(path, &source)?;
+                    whole = Some(source.as_str());
                     query.select_in(path, 1, &source, field, lines)
                 }
             } else {
@@ -299,6 +314,7 @@ impl<'a> Session<'a> {
                 score: score.score,
                 scores,
                 excerpt,
+                source: whole,
             };
             if args.json || args.batch {
                 if found {
@@ -333,29 +349,11 @@ impl<'a> Session<'a> {
 }
 
 impl Hit<'_> {
-    fn write_text(&self, out: &mut impl Write, terminal: bool) -> io::Result<()> {
-        let path = self.path.to_string_lossy();
-        if terminal && path.contains(char::is_control) {
-            write!(out, "{}", path.escape_debug())?;
-        } else {
-            out.write_all(path.as_bytes())?;
-        }
-        if let Some(p) = self.excerpt {
-            writeln!(out, ":{}-{}", p.start, p.end)?;
-            if terminal
-                && p.content
-                    .contains(|c: char| c.is_control() && !matches!(c, '\n' | '\t'))
-            {
-                for c in p.content.chars() {
-                    if c.is_control() && !matches!(c, '\n' | '\t') {
-                        write!(out, "{}", c.escape_debug())?;
-                    } else {
-                        write!(out, "{c}")?;
-                    }
-                }
-            } else {
-                out.write_all(p.content.as_bytes())?;
-            }
+    fn write_text(&self, out: &mut impl Write, terminal: Terminal) -> io::Result<()> {
+        terminal.path(out, self.path)?;
+        if let Some(p) = &self.excerpt {
+            terminal.range(out, p)?;
+            terminal.excerpt(out, self.path, p, self.source)?;
             if !p.content.ends_with('\n') {
                 writeln!(out)?;
             }

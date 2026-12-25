@@ -52,7 +52,7 @@
 
 use std::{
     collections::HashSet,
-    io::{self, BufWriter, Write},
+    io::{self, BufWriter, IsTerminal, Write},
     path::{Path, PathBuf},
     process::ExitCode,
     sync::Arc,
@@ -67,6 +67,7 @@ use repo_reaper_tokenizer::{Config as ReaperConfig, n_gram_transform};
 use rust_stemmers::{Algorithm, Stemmer};
 
 mod batch;
+mod color;
 mod eval;
 mod grep;
 mod live_search;
@@ -99,6 +100,15 @@ struct Args {
     /// Print an array of hits with root-relative paths and exact source ranges
     #[arg(long, requires = "ranked")]
     json: bool,
+    /// Color ranked text: auto colors a terminal unless NO_COLOR is set
+    #[arg(long, value_name = "WHEN", default_value_t = clap::ColorChoice::Auto)]
+    color: clap::ColorChoice,
+    /// Palette for colored text (see --list-themes)
+    #[arg(long, env = "RR_THEME", value_name = "NAME", default_value = "ansi", value_parser = color::theme::parse)]
+    theme: &'static color::theme::Theme,
+    /// List the themes, with a sample hit in each when output is colored
+    #[arg(long, conflicts_with_all = ["query", "batch", "evaluate", "stats"])]
+    list_themes: bool,
     /// Read JSON string queries on stdin and emit one JSON array per line using a fixed index
     #[arg(long, conflicts_with_all = ["evaluate", "stats", "stdin", "rg_json", "query_log"])]
     batch: bool,
@@ -220,6 +230,7 @@ enum CliMode<'a> {
     Evaluate { data: &'a Path },
     Stats,
     Batch,
+    ListThemes,
     Suggest { issue: &'a str },
     RankedOneShot { query: &'a str },
     Live,
@@ -254,6 +265,10 @@ impl Args {
                 },
                 None => CliMode::RegexBatch,
             };
+        }
+
+        if self.list_themes {
+            return CliMode::ListThemes;
         }
 
         if let Some(data) = self.eval_data.as_deref() {
@@ -444,6 +459,12 @@ pub fn run_cli() -> Result<ExitCode> {
         }
         CliMode::Batch => {
             ranked::batch(&args, &config())?;
+            true
+        }
+        CliMode::ListThemes => {
+            let stdout = io::stdout();
+            let terminal = color::Terminal::new(args.color, args.theme, stdout.is_terminal());
+            color::list_themes(&mut BufWriter::new(stdout.lock()), terminal)?;
             true
         }
         CliMode::Suggest { issue } => {

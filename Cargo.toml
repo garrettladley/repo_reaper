@@ -42,7 +42,7 @@ aho-corasick = "1.1"
 anyhow = "^1.0"
 base64 = "0.22"
 blake3 = "1"
-clap = { version = "^4.6", features = ["derive"] }
+clap = { version = "^4.6", features = ["derive", "env"] }
 criterion = "^0.5"
 foldhash = "0.2"
 hashbrown = { version = "0.17", default-features = false }

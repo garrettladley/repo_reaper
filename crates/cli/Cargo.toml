@@ -7,7 +7,9 @@ license.workspace = true
 default-run = "repo-reaper-cli"
 
 [features]
-default = ["tree-sitter"]
+default = ["highlight", "themes", "tree-sitter"]
+highlight = ["dep:repo-reaper-highlight"]
+themes = []
 tracing = [
     "dep:tracing",
     "dep:tracing-subscriber",
@@ -15,6 +17,7 @@ tracing = [
     "repo-reaper-corpus/tracing",
     "repo-reaper-engine/tracing",
     "repo-reaper-evaluation/tracing",
+    "repo-reaper-highlight?/tracing",
     "repo-reaper-index/tracing",
     "repo-reaper-passages/tracing",
     "repo-reaper-query/tracing",
@@ -30,6 +33,7 @@ repo-reaper-cache.workspace = true
 repo-reaper-corpus.workspace = true
 repo-reaper-engine.workspace = true
 repo-reaper-evaluation.workspace = true
+repo-reaper-highlight = { workspace = true, optional = true }
 repo-reaper-index.workspace = true
 repo-reaper-passages.workspace = true
 repo-reaper-query.workspace = true

@@ -17,6 +17,21 @@ Ranked search returns one excerpt per top file. Limit each excerpt with
 `--lines` or share a line budget across results with `--context-lines`.
 Omit the query to start an interactive session.
 
+On a terminal, excerpts are syntax highlighted for Rust, Python, JavaScript,
+TypeScript and Go. Pipes, `--json` and `--batch` stay plain. Set `NO_COLOR` or
+pass `--color never` to turn color off, or `--color always` to keep it in a
+pipe. Pick a palette with `--theme` or `RR_THEME`. The default, `ansi`, uses
+the terminal's own colors. `--list-themes` shows a sample hit in each.
+
+```sh
+target/release/rr --list-themes --color always
+RR_THEME=catppuccin-mocha target/release/rr 'where is the BM25 score computed' crates
+```
+
+Highlighting and the extra palettes are the `highlight` and `themes` features,
+both on by default. Build with `--no-default-features --features tree-sitter`
+to leave them out.
+
 A single search exits with 0 for hits, 1 for no results and 2 for errors.
 In JSON, line numbers start at 1 and include the last line. Byte offsets
 start at 0 and exclude the end offset.
