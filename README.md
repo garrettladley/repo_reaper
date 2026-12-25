@@ -60,8 +60,9 @@ target/release/rr --suggest 'Handle readPacket errors in parse_header'
 
 ## Development
 
-Run `just` to list the recipes. Pull requests run `just ci`, `just verify` and
-each target listed by `just fuzz targets`.
+Run `just` to list the recipes. `just ci` runs everything a
+merge requires: `just check`, `just verify` and `just fuzz all`. Use
+`just check` for a faster pass without the proofs and fuzzing.
 
 Install [uv](https://docs.astral.sh/uv/) for the Python tools and ripgrep for
 the integration tests. Run `just py-fmt` to format Python and

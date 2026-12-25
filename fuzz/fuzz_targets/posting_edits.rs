@@ -8,7 +8,7 @@ use repo_reaper_search_kernel::{lower_bound, next_common, remove, upsert};
 fuzz_target!(|bytes: &[u8]| {
     let mut map = BTreeMap::new();
     let mut rows = Vec::new();
-    for step in bytes.chunks_exact(2).take(1024) {
+    for step in bytes.as_chunks::<2>().0.iter().take(1024) {
         // Keep the key space small to exercise replacement and interior deletion.
         let key = u32::from(step[0]) * 0x0101_0101;
         let value = step[1];
@@ -25,7 +25,9 @@ fuzz_target!(|bytes: &[u8]| {
     assert!(rows.iter().copied().eq(map.iter().map(|(&k, &v)| (k, v))));
 
     let other: BTreeMap<_, _> = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .take(1024)
         .map(|pair| (u32::from(pair[1]) * 0x0101_0101, pair[0]))
         .collect();

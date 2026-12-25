@@ -7,7 +7,7 @@ use repo_reaper_position_kernel::{
 
 fuzz_target!(|bytes: &[u8]| {
     let mut lists: [Vec<u32>; 5] = Default::default();
-    for pair in bytes.chunks_exact(2).take(96) {
+    for pair in bytes.as_chunks::<2>().0.iter().take(96) {
         let multiplier = if pair[0] & 128 == 0 { 257 } else { 0x0101_0101 };
         let value = if pair[0] & 64 == 0 {
             u32::from(pair[1]) * multiplier
