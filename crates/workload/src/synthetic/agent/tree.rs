@@ -1,5 +1,7 @@
 use std::fmt::Write;
 
+use repo_reaper_one_indexed::OneIndexed;
+
 use super::{
     super::{SYNTAX, Syntax, source},
     Binding, DOMAINS, Defect, File, FixSpan, Graph, LANGUAGES, OBJECTS, Stream, shuffle,
@@ -118,7 +120,7 @@ impl Module {
             out.truncate(out.rfind('\n').map_or(0, |n| n + 1));
             spare -= out.len() - at;
             if before != after {
-                let line = out.bytes().filter(|&b| b == b'\n').count() + 1;
+                let line = OneIndexed::from_zero_indexed(out.matches('\n').count());
                 fixes.push(FixSpan {
                     file,
                     start: line,

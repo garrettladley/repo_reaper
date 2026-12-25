@@ -49,6 +49,7 @@ use anyhow::{Context, Result, ensure};
 use decode::decode;
 pub use paths::{read_paths, try_load_paths};
 use rayon::prelude::*;
+use repo_reaper_one_indexed::OneIndexed;
 use repo_reaper_text_kernel::adjacent_lines;
 pub use scope::Scope;
 use verify::read_verified;
@@ -61,6 +62,7 @@ use verify::read_verified;
 /// ```
 /// use std::path::Path;
 ///
+/// use repo_reaper_one_indexed::OneIndexed;
 /// use repo_reaper_rg_input::{Block, Scope, read};
 /// use serde_json::json;
 ///
@@ -84,16 +86,24 @@ use verify::read_verified;
 /// assert_eq!(
 ///     matches[Path::new("list.txt")],
 ///     [
-///         Block { first_line: 2, start_byte: 4, content: "two\nthree\n".into() },
-///         Block { first_line: 5, start_byte: 19, content: "five".into() },
+///         Block {
+///             first_line: OneIndexed::new(2).unwrap(),
+///             start_byte: 4,
+///             content: "two\nthree\n".into(),
+///         },
+///         Block {
+///             first_line: OneIndexed::new(5).unwrap(),
+///             start_byte: 19,
+///             content: "five".into(),
+///         },
 ///     ]
 /// );
 /// # Ok::<(), anyhow::Error>(())
 /// ```
 #[derive(Debug, PartialEq, Eq)]
 pub struct Block {
-    /// 1-based line number of the first line in `content`.
-    pub first_line: usize,
+    /// Source line where `content` starts.
+    pub first_line: OneIndexed,
     /// 0-based byte offset of `content` in the file, always at a line start.
     pub start_byte: usize,
     /// Exact source text, line endings included. It ends with `\n` unless the
@@ -115,20 +125,20 @@ pub type Matches = BTreeMap<PathBuf, Vec<Block>>;
 
 /// Exercise the production row merger and streaming reader in memory.
 ///
-/// Each row is `(line, byte, text, matched)`: a 1-based line number, an
-/// optional 0-based byte offset of that line, the exact text of one or more
-/// whole lines, and whether it is a match rather than context. Rows may come
-/// in any order and may overlap. `CHUNK` is the number of bytes per read. It
-/// must not change the result.
+/// Each row supplies the raw ripgrep `line_number`, an optional byte offset,
+/// the exact text of one or more whole lines, and whether the row is a match
+/// or context. Rows may come in any order and may overlap. `CHUNK` is the
+/// number of bytes per read. It must not change the result.
 ///
 /// Returns the blocks that [`read`] would build for one file.
 ///
 /// # Errors
 ///
-/// Fails if `CHUNK` is zero, a row's text is empty, a row disagrees with
-/// `source`, or `source` contains a NUL byte or invalid UTF-8.
+/// Fails if `CHUNK` or a line number is zero, a row's text is empty, a row
+/// disagrees with `source`, or `source` contains a NUL byte or invalid UTF-8.
 ///
 /// ```
+/// use repo_reaper_one_indexed::OneIndexed;
 /// use repo_reaper_rg_input::{Block, verify_rows};
 ///
 /// let source = b"one\ntwo\nthree\nfour\n";
@@ -139,9 +149,14 @@ pub type Matches = BTreeMap<PathBuf, Vec<Block>>;
 /// let blocks = verify_rows::<5>(source, rows)?;
 /// assert_eq!(
 ///     blocks,
-///     [Block { first_line: 2, start_byte: 4, content: "two\nthree\n".into() }]
+///     [Block {
+///         first_line: OneIndexed::new(2).unwrap(),
+///         start_byte: 4,
+///         content: "two\nthree\n".into(),
+///     }]
 /// );
 ///
+/// assert!(verify_rows::<5>(source, [(0, None, "one\n", true)]).is_err());
 /// // Line 2 starts at byte 4, not 5.
 /// assert!(verify_rows::<5>(source, [(2, Some(5), "two\n", true)]).is_err());
 /// # Ok::<(), anyhow::Error>(())
@@ -155,13 +170,14 @@ pub fn verify_rows<'a, const CHUNK: usize>(
     ensure!(CHUNK > 0, "empty read window");
     let mut pending = Pending::default();
     for (line, byte, value, matched) in rows {
-        pending.push(line, byte, value, matched)?;
+        let first = OneIndexed::new(line).context("invalid ripgrep line_number")?;
+        pending.push(first, byte, value, matched)?;
     }
     verify::verified::<CHUNK>(source, source.len() as u64, &pending)
 }
 
 struct Row {
-    first: usize,
+    first: OneIndexed,
     offset: Option<usize>,
     lines: usize,
     end: usize,
@@ -177,7 +193,7 @@ struct Pending {
 impl Pending {
     fn push(
         &mut self,
-        first: usize,
+        first: OneIndexed,
         offset: Option<usize>,
         value: &str,
         matched: bool,
@@ -258,7 +274,7 @@ impl Pending {
 ///
 /// let matches = read(input.as_bytes(), &scope)?;
 /// let block = &matches[Path::new("list.txt")][0];
-/// assert_eq!((block.first_line, block.start_byte), (2, 4));
+/// assert_eq!((block.first_line.get(), block.start_byte), (2, 4));
 /// assert_eq!(block.content, "two\n");
 ///
 /// // The event is stale once line 2 has changed.

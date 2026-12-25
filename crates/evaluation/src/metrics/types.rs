@@ -57,11 +57,16 @@ pub struct TestSet {
 /// ```
 /// use repo_reaper_evaluation::dataset::{EvidenceSpan, QueryShape};
 /// use repo_reaper_evaluation::metrics::{GroundednessResult, TestQuery};
+/// use repo_reaper_one_indexed::OneIndexed;
 /// use repo_reaper_query::AnalyzedQuery;
 /// # use repo_reaper_tokenizer::Config;
 /// # let config = Config::default();
 ///
-/// let evidence = vec![EvidenceSpan { start_line: 1, end_line: 1, snippet: "fn parse()".into() }];
+/// let evidence = vec![EvidenceSpan {
+///     start_line: OneIndexed::MIN,
+///     end_line: OneIndexed::MIN,
+///     snippet: "fn parse()".into(),
+/// }];
 /// let query = TestQuery {
 ///     query: AnalyzedQuery::new("parse", &config),
 ///     query_shape: QueryShape::Identifier,
@@ -97,12 +102,17 @@ pub struct TestQuery {
 /// ```
 /// use repo_reaper_evaluation::dataset::EvidenceSpan;
 /// use repo_reaper_evaluation::metrics::{GroundednessResult, evaluate_groundedness_at_k};
+/// use repo_reaper_one_indexed::OneIndexed;
 /// use repo_reaper_ranking::Score;
 ///
 /// let judged = GroundednessResult {
 ///     path: "parser.rs".into(),
 ///     relevant: true,
-///     evidence: vec![EvidenceSpan { start_line: 4, end_line: 9, snippet: "fn parse()".into() }],
+///     evidence: vec![EvidenceSpan {
+///         start_line: OneIndexed::new(4).unwrap(),
+///         end_line: OneIndexed::new(9).unwrap(),
+///         snippet: "fn parse()".into(),
+///     }],
 /// };
 /// let ranked = [Score { doc_path: "parser.rs".into(), score: 1.0 }];
 /// assert_eq!(evaluate_groundedness_at_k(&ranked, &[judged], 1).matching_evidence, 1);

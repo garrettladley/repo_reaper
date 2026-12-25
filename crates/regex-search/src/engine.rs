@@ -108,7 +108,8 @@ impl RegexSearchEngine {
     /// let matches = RegexSearchEngine::new(dir.path()).search(r"(?m)^beta$")?;
     /// assert_eq!(matches.len(), 1);
     /// assert_eq!(matches[0].byte_range, 6..10);
-    /// assert_eq!(matches[0].line_range, 2..=2);
+    /// assert_eq!(matches[0].line_range.start().get(), 2);
+    /// assert_eq!(matches[0].line_range.end().get(), 2);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn search(&self, pattern: &str) -> Result<Vec<RegexSearchMatch>, RegexSearchError> {
@@ -453,7 +454,8 @@ mod tests {
             let count = scan
                 .emit(&path, &regex, &mut |row| {
                     assert_eq!(row.byte_range, 2..content.len() - 1);
-                    assert_eq!(row.line_range, 2..=3);
+                    assert_eq!(row.line_range.start().get(), 2);
+                    assert_eq!(row.line_range.end().get(), 3);
                     assert_eq!(row.matched_text, "β🔬\nfind");
                     Ok(())
                 })

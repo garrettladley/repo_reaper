@@ -4,6 +4,7 @@ use std::{
 };
 
 use anyhow::Result;
+use repo_reaper_one_indexed::OneIndexed;
 use repo_reaper_regex_search::{RegexMatchRef, RegexSearchEngine};
 
 pub(crate) fn run(
@@ -69,8 +70,8 @@ struct Hit<'a> {
     path: &'a Path,
     start_byte: usize,
     end_byte: usize,
-    start: usize,
-    end: usize,
+    start: OneIndexed,
+    end: OneIndexed,
     content: &'a str,
 }
 
@@ -129,13 +130,14 @@ fn print_regex_match(
     // A final newline ends the last line rather than starting another.
     let body = matched.strip_suffix('\n').unwrap_or(matched);
     for (offset, line) in body.split('\n').enumerate() {
+        let number = match_
+            .line_range
+            .start()
+            .checked_add(offset)
+            .ok_or(io::ErrorKind::InvalidData)?;
         output.write_all(path_on.as_bytes())?;
         write_text(output, &path, text.terminal)?;
-        write!(
-            output,
-            "{off}:{line_on}{}{off}:{match_on}",
-            match_.line_range.start() + offset
-        )?;
+        write!(output, "{off}:{line_on}{number}{off}:{match_on}")?;
         write_text(output, line, text.terminal)?;
         writeln!(output, "{off}")?;
     }
@@ -170,11 +172,11 @@ mod tests {
 
     use repo_reaper_regex_search::RegexMatchRef;
 
-    use super::{Text, print_regex_match};
+    use super::{OneIndexed, Text, print_regex_match};
 
     fn printed(text: &str, first_line: usize, terminal: bool) -> String {
-        let lines = text.matches('\n').count();
-        let last = first_line + lines.saturating_sub(usize::from(text.ends_with('\n')));
+        let first_line = OneIndexed::new(first_line).unwrap();
+        let last = first_line.checked_add(text.matches('\n').count()).unwrap();
         let row = RegexMatchRef {
             path: Path::new("./a.rs"),
             byte_range: 0..text.len(),
@@ -203,6 +205,24 @@ mod tests {
             printed("a\n\nb", 3, false),
             "./a.rs:3:a\n./a.rs:4:\n./a.rs:5:b\n"
         );
+    }
+
+    #[test]
+    fn an_overflowing_match_never_prints_the_same_line_twice() {
+        let row = RegexMatchRef {
+            path: Path::new("a.rs"),
+            byte_range: 0..3,
+            line_range: OneIndexed::MAX..=OneIndexed::MAX,
+            matched_text: "a\nb",
+        };
+        let mut out = Vec::new();
+        let text = Text {
+            terminal: false,
+            color: false,
+        };
+        let err = print_regex_match(&mut out, row, text).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(out, format!("a.rs:{}:a\n", usize::MAX).as_bytes());
     }
 
     #[test]

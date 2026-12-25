@@ -84,6 +84,7 @@ impl TokenEfficiencyEvaluation {
 /// ```
 /// use repo_reaper_evaluation::dataset::EvidenceSpan;
 /// use repo_reaper_evaluation::metrics::{GroundednessResult, evaluate_token_efficiency_at_k};
+/// use repo_reaper_one_indexed::OneIndexed;
 /// use repo_reaper_ranking::Score;
 /// # use repo_reaper_index::InvertedIndex;
 /// # use repo_reaper_tokenizer::n_gram_transform;
@@ -102,7 +103,11 @@ impl TokenEfficiencyEvaluation {
 /// let judged = [GroundednessResult {
 ///     path: "lexer.rs".into(),
 ///     relevant: true,
-///     evidence: vec![EvidenceSpan { start_line: 1, end_line: 1, snippet: "tokens".into() }],
+///     evidence: vec![EvidenceSpan {
+///         start_line: OneIndexed::MIN,
+///         end_line: OneIndexed::MIN,
+///         snippet: "tokens".into(),
+///     }],
 /// }];
 /// let scores = evaluate_token_efficiency_at_k(&ranked, &judged, &index, 5);
 /// assert_eq!(scores.returned_bytes, "parse tokens".len());

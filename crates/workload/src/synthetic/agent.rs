@@ -2,6 +2,7 @@
 //! and a deployment profile. Follow-up searches traverse its bindings. Only
 //! after constructing the searches do we render the pre/post change pairs.
 
+use repo_reaper_one_indexed::OneIndexed;
 use serde::{Deserialize, Serialize};
 
 use super::{DOMAINS, File, LANGUAGES, MAX_BYTES, MIN_BYTES, OBJECTS, Stream};
@@ -96,7 +97,7 @@ pub struct Step {
 ///     .unwrap();
 ///
 /// let fix = &task.fixes[0];
-/// let line = task.files[fix.file].content.lines().nth(fix.start - 1).unwrap();
+/// let line = task.files[fix.file].content.lines().nth(fix.start.to_zero_indexed()).unwrap();
 /// assert_eq!(fix.start, fix.end);
 /// assert!(line.contains("attempts=1"));
 /// ```
@@ -104,10 +105,10 @@ pub struct Step {
 pub struct FixSpan {
     /// Index into [`AgentTask::files`].
     pub file: usize,
-    /// First pre-fix line, one-based.
-    pub start: usize,
-    /// Last pre-fix line, one-based and inclusive.
-    pub end: usize,
+    /// First pre-fix line.
+    pub start: OneIndexed,
+    /// Last pre-fix line, inclusive.
+    pub end: OneIndexed,
 }
 
 #[derive(Clone, Copy)]

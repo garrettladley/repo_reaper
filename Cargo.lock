@@ -1094,6 +1094,7 @@ dependencies = [
  "repo-reaper-evaluation",
  "repo-reaper-highlight",
  "repo-reaper-index",
+ "repo-reaper-one-indexed",
  "repo-reaper-passages",
  "repo-reaper-query",
  "repo-reaper-ranking",
@@ -1147,6 +1148,7 @@ dependencies = [
  "repo-reaper-event-log",
  "repo-reaper-index",
  "repo-reaper-inverted-file",
+ "repo-reaper-one-indexed",
  "repo-reaper-passages",
  "repo-reaper-position-kernel",
  "repo-reaper-postings",
@@ -1211,6 +1213,7 @@ version = "0.1.0"
 dependencies = [
  "rayon",
  "repo-reaper-index",
+ "repo-reaper-one-indexed",
  "repo-reaper-postings",
  "repo-reaper-query",
  "repo-reaper-ranking",
@@ -1229,6 +1232,7 @@ name = "repo-reaper-event-log"
 version = "0.1.0"
 dependencies = [
  "repo-reaper-index",
+ "repo-reaper-one-indexed",
  "repo-reaper-tokenizer",
  "repo-reaper-types",
  "serde",
@@ -1303,6 +1307,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "repo-reaper-one-indexed"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "repo-reaper-passages"
 version = "0.1.0"
 dependencies = [
@@ -1310,6 +1322,7 @@ dependencies = [
  "memchr",
  "quickcheck",
  "repo-reaper-index",
+ "repo-reaper-one-indexed",
  "repo-reaper-query",
  "repo-reaper-ranking",
  "repo-reaper-reader",
@@ -1420,6 +1433,7 @@ dependencies = [
  "regex",
  "repo-reaper-documents",
  "repo-reaper-fs-walk",
+ "repo-reaper-one-indexed",
  "repo-reaper-postings-kernel",
  "repo-reaper-regex-plan",
  "repo-reaper-search-kernel",
@@ -1442,6 +1456,7 @@ dependencies = [
  "quickcheck",
  "rayon",
  "repo-reaper-fs-walk",
+ "repo-reaper-one-indexed",
  "repo-reaper-text-kernel",
  "rustix",
  "serde",
@@ -1481,6 +1496,7 @@ version = "0.1.0"
 dependencies = [
  "hegeltest",
  "quickcheck",
+ "repo-reaper-one-indexed",
 ]
 
 [[package]]
@@ -1511,6 +1527,7 @@ dependencies = [
  "aho-corasick",
  "blake3",
  "quickcheck",
+ "repo-reaper-one-indexed",
  "serde",
  "serde_json",
  "tempfile",

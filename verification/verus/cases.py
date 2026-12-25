@@ -13,6 +13,9 @@ class Mutant(NamedTuple):
     module: str = 'lib'
 
 
+# The text kernel includes this module from its sibling crate.
+ONE_INDEXED = '../../one-indexed/src/index'
+
 MUTANTS = {
     'plan': [
         # Plans `abcd+efg` as if it were `abcdefg`.
@@ -240,6 +243,16 @@ MUTANTS = {
         ),
         Mutant('miss-underscore', 'word_lanes', 'letters | digits | under', 'letters | digits', 'word'),
         Mutant('shift-delimiter', 'word_ends', 'bits >> 3)', 'bits >> 4)', 'word'),
+        Mutant('skip-index-origin', 'from_zero_indexed', 'index + 1', 'index', ONE_INDEXED),
+        Mutant('keep-one-based-offset', 'to_zero_indexed', 'self.get() - 1', 'self.get()', ONE_INDEXED),
+        Mutant('ignore-position-overflow', 'checked_add', 'None => None', 'None => Some(self)', ONE_INDEXED),
+        Mutant(
+            'accept-offset-to-zero',
+            'checked_sub',
+            'Some(value) =>',
+            'Some(0) => Some(self), Some(value) =>',
+            ONE_INDEXED,
+        ),
         Mutant('count-carriage-return', 'advance_line', 'if bytes[i] == 10 {', 'if bytes[i] == 13 {', 'lines'),
         Mutant('accept-one-past-block', 'line_in_block', 'if offset >= count {', 'if offset > count {', 'lines'),
         Mutant('discard-last-line', 'checked_line_range', 'count > total - lo', 'count >= total - lo', 'lines'),

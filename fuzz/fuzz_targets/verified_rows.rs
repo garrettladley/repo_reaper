@@ -1,6 +1,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
+use repo_reaper_one_indexed::OneIndexed;
 use repo_reaper_rg_input::{Block, verify_rows};
 
 type Request<'a> = (usize, Option<usize>, &'a str, bool);
@@ -44,7 +45,7 @@ fn materialize(source: &[u8], rows: &[Request<'_>]) -> Option<Vec<Block>> {
         }
         if tags[lo..pos].iter().any(|&tag| tag >= 2) {
             blocks.push(Block {
-                first_line: lo + 1,
+                first_line: OneIndexed::from_zero_indexed(lo),
                 start_byte: boundaries[lo],
                 content: source[boundaries[lo]..boundaries[pos]].to_owned(),
             });

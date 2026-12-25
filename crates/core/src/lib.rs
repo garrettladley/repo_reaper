@@ -51,6 +51,8 @@
 //! # Ok::<(), std::io::Error>(())
 //! ```
 
+/// A one-based source position. For ranked results, see [`evaluation::Rank`].
+pub use repo_reaper_one_indexed::OneIndexed;
 /// Pick the lines of a ranked file that best answer a query.
 ///
 /// # Examples
@@ -78,7 +80,7 @@
 /// let passage = PassageQuery::new(&index, &query, &config)
 ///     .select(source, FieldAnalyzer::Code, 1)
 ///     .expect("the source is not empty");
-/// assert_eq!((passage.start, passage.end), (5, 5));
+/// assert_eq!((passage.start.get(), passage.end.get()), (5, 5));
 /// assert_eq!(passage.content, "fn verify_token() {}\n");
 /// # Ok::<(), std::io::Error>(())
 /// ```
@@ -201,7 +203,7 @@ pub mod error {
 /// ```
 pub mod evaluation {
     pub use repo_reaper_evaluation::{
-        Evaluation, EvaluationCorpus, EvaluationData, EvaluationReport, RawEvaluationData,
+        Evaluation, EvaluationCorpus, EvaluationData, EvaluationReport, Rank, RawEvaluationData,
         TestQuery, TestSet, dataset, metrics,
     };
 }
@@ -498,7 +500,7 @@ pub mod ranking {
 /// ```
 /// use std::fs;
 ///
-/// use repo_reaper_core::regex_search::RegexSearchEngine;
+/// use repo_reaper_core::{OneIndexed, regex_search::RegexSearchEngine};
 ///
 /// let repo = tempfile::tempdir()?;
 /// fs::write(repo.path().join("auth.rs"), "// auth\nfn verify_token() {}\n")?;
@@ -506,7 +508,8 @@ pub mod ranking {
 /// let hits = RegexSearchEngine::new(repo.path()).search(r"verify_\w+")?;
 /// assert_eq!(hits.len(), 1);
 /// assert_eq!(hits[0].matched_text, "verify_token");
-/// assert_eq!(hits[0].line_range, 2..=2);
+/// let line = OneIndexed::new(2).unwrap();
+/// assert_eq!(hits[0].line_range, line..=line);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub use repo_reaper_regex_search as regex_search;

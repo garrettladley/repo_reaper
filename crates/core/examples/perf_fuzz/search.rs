@@ -6,7 +6,9 @@ use std::{collections::HashSet, hint::black_box, path::Path};
 use anyhow::{Result, ensure};
 use regex::Regex;
 use repo_reaper_core::{
+    OneIndexed,
     config::Config,
+    evaluation::Rank,
     index::{IndexCorpus, IndexCorpusDocument, IndexCorpusScan, IndexMode, InvertedIndex},
     passages::{DEFAULT_LINES, PassageQuery},
     query::{AnalyzedQuery, suggest_literals},
@@ -148,7 +150,7 @@ impl<'a> Run<'a> {
 
     /// Relevance proxy for IR only. The natural-language query can differ
     /// from the literal that defines the labels.
-    pub fn literal_ranks(&self) -> Vec<usize> {
+    pub fn literal_ranks(&self) -> Vec<Rank> {
         self.ranked
             .iter()
             .enumerate()
@@ -157,7 +159,7 @@ impl<'a> Run<'a> {
                     .targets
                     .iter()
                     .any(|&j| Path::new(&self.input.files[j].path) == row.doc_path)
-                    .then_some(i + 1)
+                    .then_some(Rank::from_zero_indexed(i))
             })
             .collect()
     }
@@ -167,7 +169,7 @@ impl<'a> Run<'a> {
         for file in &self.input.files {
             black_box(plan.select_in(
                 Path::new(&file.path),
-                1,
+                OneIndexed::MIN,
                 &file.content,
                 FieldAnalyzer::Code,
                 DEFAULT_LINES,

@@ -7,6 +7,7 @@ use std::{cmp::Reverse, path::Path, sync::OnceLock};
 
 use libfuzzer_sys::fuzz_target;
 use repo_reaper_index::InvertedIndex;
+use repo_reaper_one_indexed::OneIndexed;
 use repo_reaper_passages::{MAX_BYTES, PassageQuery};
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_tokenizer::{Config, FieldAnalyzer};
@@ -63,7 +64,7 @@ fuzz_target!(|input: &[u8]| {
     let actual = plan
         .select_in(
             Path::new("src/test.code"),
-            1,
+            OneIndexed::MIN,
             &text,
             FieldAnalyzer::Code,
             lines,
@@ -107,6 +108,9 @@ fuzz_target!(|input: &[u8]| {
     }
     let line = |p: usize| 1 + text.as_bytes()[..p].iter().filter(|&&c| c == b'\n').count();
     assert_eq!((actual.start_byte, actual.end_byte), (a, b));
-    assert_eq!((actual.start, actual.end), (line(a), line(b - 1)));
+    assert_eq!(
+        (actual.start.get(), actual.end.get()),
+        (line(a), line(b - 1))
+    );
     assert_eq!(actual.content, &text[a..b]);
 });

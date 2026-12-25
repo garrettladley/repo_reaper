@@ -1,6 +1,7 @@
 //! Map line numbers to byte ranges without a pointer per line.
 
 use memchr::memchr_iter;
+use repo_reaper_one_indexed::OneIndexed;
 use repo_reaper_text_kernel::newline_block;
 
 const BLOCK: usize = 2048;
@@ -57,10 +58,11 @@ impl<'a> Lines<'a> {
         base + newline + 1
     }
 
-    /// One-based line containing a byte, including its newline.
-    pub(super) fn number(&self, byte: usize) -> usize {
+    /// Line containing a byte, including its newline.
+    pub(super) fn number(&self, byte: usize) -> OneIndexed {
         let block = byte / BLOCK;
-        self.prior(block) + memchr_iter(b'\n', &self.bytes[block * BLOCK..byte]).count() + 1
+        let local = memchr_iter(b'\n', &self.bytes[block * BLOCK..byte]).count();
+        OneIndexed::from_zero_indexed(self.prior(block) + local)
     }
 }
 
@@ -73,12 +75,13 @@ mod tests {
         let mut counter = 0;
         let mut cursor = 0;
         for row in source.split_inclusive('\n') {
-            if lines.offset(counter) != cursor || lines.number(cursor) != counter + 1 {
+            if lines.offset(counter) != cursor || lines.number(cursor).to_zero_indexed() != counter
+            {
                 return false;
             }
             counter += 1;
             cursor += row.len();
-            if lines.number(cursor - 1) != counter {
+            if lines.number(cursor - 1).get() != counter {
                 return false;
             }
         }

@@ -9,6 +9,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rayon::prelude::*;
+use repo_reaper_one_indexed::OneIndexed;
 use serde::Deserialize;
 
 use super::{Pending, merge};
@@ -53,7 +54,7 @@ struct Data<'a> {
     path: Option<Field<'a>>,
     #[serde(borrow)]
     lines: Option<Field<'a>>,
-    line_number: Option<usize>,
+    line_number: Option<OneIndexed>,
     absolute_offset: Option<usize>,
 }
 
@@ -88,10 +89,8 @@ pub(super) fn decode(input: &mut impl BufRead) -> Result<(usize, BTreeMap<String
             if buffer.last() != Some(&b'\n') {
                 input.read_until(b'\n', &mut buffer)?;
             }
-            let range = start..buffer.len();
-            groups.push((number, range.clone()));
-            number += memchr::memchr_iter(b'\n', &buffer[range]).count()
-                + usize::from(buffer.last() != Some(&b'\n'));
+            groups.push((number, start..buffer.len()));
+            number = event_count_after(number, &buffer[start..])?;
             if read < GROUP {
                 break;
             }
@@ -120,12 +119,20 @@ pub(super) fn decode(input: &mut impl BufRead) -> Result<(usize, BTreeMap<String
     Ok((number, pending))
 }
 
+fn event_count_after(base: usize, chunk: &[u8]) -> Result<usize> {
+    let records = memchr::memchr_iter(b'\n', chunk).count()
+        + usize::from(!chunk.is_empty() && !chunk.ends_with(b"\n"));
+    base.checked_add(records).context("too many ripgrep events")
+}
+
 fn decode_chunk(input: &str, base: usize) -> Result<BTreeMap<String, Pending>> {
     let mut pending = BTreeMap::new();
     let mut active: Option<(String, Pending)> = None;
     for (i, record) in input.split_terminator('\n').enumerate() {
-        let Event { kind, data } = serde_json::from_str(record)
-            .with_context(|| format!("invalid ripgrep JSON at event {}", base + i + 1))?;
+        let Event { kind, data } = serde_json::from_str(record).with_context(|| {
+            let number = OneIndexed::from_zero_indexed(base + i);
+            format!("invalid ripgrep JSON at event {number}")
+        })?;
         let matched = match kind {
             Kind::Begin | Kind::End | Kind::Summary => continue,
             Kind::Match => true,
@@ -153,6 +160,14 @@ fn decode_chunk(input: &str, base: usize) -> Result<BTreeMap<String, Pending>> {
         pending.insert(name, rows);
     }
     Ok(pending)
+}
+
+#[test]
+fn event_numbers_include_an_unterminated_record_without_wrapping() {
+    let base = usize::MAX - 2;
+    assert_eq!(event_count_after(base, b"a\nb\n").unwrap(), usize::MAX);
+    assert_eq!(event_count_after(base, b"a\nb").unwrap(), usize::MAX);
+    assert!(event_count_after(base, b"a\nb\nc").is_err());
 }
 
 #[test]

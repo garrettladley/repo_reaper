@@ -10,6 +10,7 @@ tracing = ["repo-reaper-index/tracing", "repo-reaper-tokenizer/tracing"]
 
 [dependencies]
 repo-reaper-index.workspace = true
+repo-reaper-one-indexed.workspace = true
 repo-reaper-tokenizer.workspace = true
 repo-reaper-types.workspace = true
 

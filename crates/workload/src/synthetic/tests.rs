@@ -3,6 +3,8 @@ use std::{
     path::{Component, Path},
 };
 
+use repo_reaper_one_indexed::OneIndexed;
+
 use super::*;
 
 fn valid_files(files: &[File], budget: usize) {
@@ -106,7 +108,7 @@ fn expected_fixes(task: &AgentTask) -> Vec<FixSpan> {
                     // Even a first-match-only scan can discover this binding.
                     assert!(found.is_none(), "ambiguous {name} in {profile}");
                     assert!(!source.content.lines().take(i).any(|s| s.contains(name)));
-                    found = Some((file, i + 1, line));
+                    found = Some((file, OneIndexed::from_zero_indexed(i), line));
                 }
             }
         }
@@ -303,10 +305,13 @@ fn agent_discovers_varied_graphs_and_distinct_hunks() {
                 .any(|&i| word(&task.files[i].content, &task.steps[1].query)),
         );
         sizes.insert(task.targets.len());
-        several_hunks |= task
-            .fixes
-            .windows(2)
-            .any(|p| p[0].file == p[1].file && p[0].end + 1 < p[1].start);
+        several_hunks |= task.fixes.windows(2).any(|p| {
+            p[0].file == p[1].file
+                && p[0]
+                    .end
+                    .checked_add(1)
+                    .is_some_and(|next| next < p[1].start)
+        });
     }
     assert!(shapes.len() >= 8);
     assert!(modes.len() >= 8);
@@ -331,9 +336,13 @@ fn agent_budget_transitions_keep_complete_declarations() {
 fn agent_line_oracle_rejects_an_in_bounds_wrong_line() {
     let mut task = agent_task(42, 1, 128 * 1024);
     let fix = &mut task.fixes[0];
-    let count = task.files[fix.file].content.lines().count();
-    let other = if fix.start == 1 { count } else { 1 };
-    assert!((1..=count).contains(&other));
+    let last = OneIndexed::new(task.files[fix.file].content.lines().count()).unwrap();
+    let other = if fix.start == OneIndexed::MIN {
+        last
+    } else {
+        OneIndexed::MIN
+    };
+    assert_ne!(other, fix.start);
     fix.start = other;
     fix.end = other;
     assert_ne!(task.fixes, expected_fixes(&task));

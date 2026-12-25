@@ -23,7 +23,7 @@ OTHER_ERROR = re.compile(r'^error(\[E\d+\]|: .*resource limit)', re.MULTILINE)
 def mutate(source: str, mutant: Mutant) -> str:
     """Apply a mutant to a module, or raise ValueError unless it changes exactly one place."""
     function = re.search(
-        rf'^([ \t]*)(?:pub(?:\(crate\))? )?fn {re.escape(mutant.function)}(?:<[^>]+>)?\(.*?^\1\}}\n',
+        rf'^([ \t]*)(?:pub(?:\(crate\))? )?(?:const )?fn {re.escape(mutant.function)}(?:<[^>]+>)?\(.*?^\1\}}\n',
         source,
         re.MULTILINE | re.DOTALL,
     )
@@ -49,7 +49,10 @@ def failed_proof(status: int, output: str) -> str:
 
 def check(verus: Path, kernel: str, mutant: Mutant) -> str:
     with TemporaryDirectory() as work:
-        source = Path(work, 'src')
+        source = Path(work, kernel, 'src')
+        if kernel == 'text':
+            # Keep the relative path to the verified OneIndexed conversions.
+            shutil.copytree(proofs.ROOT / 'crates/one-indexed/src', Path(work, 'one-indexed/src'))
         shutil.copytree(proofs.kernel_source(kernel), source)
         module = source / f'{mutant.module}.rs'
         module.write_text(mutate(module.read_text(encoding='utf-8'), mutant), encoding='utf-8')

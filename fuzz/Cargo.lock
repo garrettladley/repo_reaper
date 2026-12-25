@@ -443,6 +443,7 @@ dependencies = [
  "repo-reaper-documents",
  "repo-reaper-index",
  "repo-reaper-inverted-file",
+ "repo-reaper-one-indexed",
  "repo-reaper-passages",
  "repo-reaper-position-kernel",
  "repo-reaper-postings",
@@ -492,10 +493,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "repo-reaper-one-indexed"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "repo-reaper-passages"
 version = "0.1.0"
 dependencies = [
  "memchr",
+ "repo-reaper-one-indexed",
  "repo-reaper-query",
  "repo-reaper-ranking",
  "repo-reaper-reader",
@@ -581,6 +590,7 @@ dependencies = [
  "regex",
  "repo-reaper-documents",
  "repo-reaper-fs-walk",
+ "repo-reaper-one-indexed",
  "repo-reaper-postings-kernel",
  "repo-reaper-regex-plan",
  "repo-reaper-search-kernel",
@@ -600,6 +610,7 @@ dependencies = [
  "memchr",
  "rayon",
  "repo-reaper-fs-walk",
+ "repo-reaper-one-indexed",
  "repo-reaper-text-kernel",
  "rustix",
  "serde",
@@ -613,6 +624,9 @@ version = "0.1.0"
 [[package]]
 name = "repo-reaper-text-kernel"
 version = "0.1.0"
+dependencies = [
+ "repo-reaper-one-indexed",
+]
 
 [[package]]
 name = "repo-reaper-tokenizer"
@@ -637,6 +651,7 @@ version = "0.1.0"
 dependencies = [
  "aho-corasick",
  "blake3",
+ "repo-reaper-one-indexed",
  "serde",
  "serde_json",
 ]

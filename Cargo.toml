@@ -20,6 +20,7 @@ repo-reaper-fs-walk = { path = "crates/fs-walk", version = "0.1.0" }
 repo-reaper-highlight = { path = "crates/highlight", version = "0.1.0" }
 repo-reaper-index = { path = "crates/index", version = "0.1.0", default-features = false }
 repo-reaper-inverted-file = { path = "crates/inverted-file", version = "0.1.0" }
+repo-reaper-one-indexed = { path = "crates/one-indexed", version = "0.1.0" }
 repo-reaper-passages = { path = "crates/passages", version = "0.1.0" }
 repo-reaper-plan-kernel = { path = "crates/plan-kernel", version = "0.1.0" }
 repo-reaper-position-kernel = { path = "crates/position-kernel", version = "0.1.0" }

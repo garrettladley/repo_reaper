@@ -58,10 +58,11 @@ pub(crate) fn best<'a>(
         .iter()
         .filter_map(|block| {
             let mut p = query.select_in(path, block.first_line, &block.content, analyzer, lines)?;
-            p.start += block.first_line - 1;
-            p.end += block.first_line - 1;
-            p.start_byte += block.start_byte;
-            p.end_byte += block.start_byte;
+            let preceding = block.first_line.to_zero_indexed();
+            p.start = p.start.checked_add(preceding)?;
+            p.end = p.end.checked_add(preceding)?;
+            p.start_byte = p.start_byte.checked_add(block.start_byte)?;
+            p.end_byte = p.end_byte.checked_add(block.start_byte)?;
             Some(p)
         })
         .max_by_key(|p| (p.coverage, std::cmp::Reverse(p.start)))

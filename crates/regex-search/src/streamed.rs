@@ -9,6 +9,7 @@ use std::{
 
 use memchr::{memchr_iter, memmem::Finder};
 use regex::Regex;
+use repo_reaper_one_indexed::OneIndexed;
 use repo_reaper_regex_plan::{line_independent, literal_pattern};
 use repo_reaper_text_kernel::{line_prefix, literal_frontier};
 
@@ -48,7 +49,7 @@ pub(super) fn visit(
                 emit(RegexMatchRef {
                     path,
                     byte_range: hit.start..hit.start + hit.text.len(),
-                    line_range: hit.line..=hit.line + hit.breaks,
+                    line_range: hit.first_line..=hit.last_line,
                     matched_text: &hit.text,
                 })?;
             }
@@ -59,8 +60,8 @@ pub(super) fn visit(
 
 struct Hit<'a> {
     start: usize,
-    line: usize,
-    breaks: usize,
+    first_line: OneIndexed,
+    last_line: OneIndexed,
     text: Cow<'a, str>,
 }
 
@@ -72,12 +73,14 @@ fn scan<const N: usize>(mut file: impl Read, needle: &str) -> io::Result<Option<
     debug_assert!(N != 0 && !needle.is_empty());
     let finder = Finder::new(needle);
     let mut hits = Vec::new();
-    let newlines = breaks(needle.as_bytes());
+    let needle_breaks = breaks(needle.as_bytes());
     let mut data = Vec::with_capacity(N + needle.len() + 4);
-    let (mut base, mut valid, mut line) = (0usize, 0, 1);
+    let (mut base, mut valid, mut preceding_breaks) = (0usize, 0, 0);
     loop {
         let read = file.by_ref().take(N as u64).read_to_end(&mut data)?;
         let eof = read < N;
+        // Both scans count at most one LF per byte. Reserve room for the
+        // line after the last LF when converting the count to a position.
         if data.len() >= usize::MAX - base {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -93,21 +96,22 @@ fn scan<const N: usize>(mut file: impl Read, needle: &str) -> io::Result<Option<
             if hits.len() == MAX_RANGES {
                 return Ok(None);
             }
-            line += breaks(&data[through..start]);
+            preceding_breaks += breaks(&data[through..start]);
+            let first_line = OneIndexed::from_zero_indexed(preceding_breaks);
+            preceding_breaks += needle_breaks;
             hits.push(Hit {
                 start: base + start,
-                line,
-                breaks: newlines,
+                first_line,
+                last_line: OneIndexed::from_zero_indexed(preceding_breaks),
                 text: Cow::Borrowed(needle),
             });
-            line += newlines;
             through = start + needle.len();
         }
         if eof {
             return Ok(Some(hits));
         }
         let cut = literal_frontier(valid, through, needle.len());
-        line += breaks(&data[through..cut]);
+        preceding_breaks += breaks(&data[through..cut]);
         data.copy_within(cut.., 0);
         data.truncate(data.len() - cut);
         base += cut;
@@ -123,7 +127,7 @@ fn scan_lines<const N: usize>(
 ) -> io::Result<Option<Vec<Hit<'static>>>> {
     let mut hits = Vec::new();
     let mut data = Vec::with_capacity(N + 1);
-    let (mut base, mut line, mut saved) = (0usize, 1, 0);
+    let (mut base, mut preceding_breaks, mut saved) = (0usize, 0, 0);
     loop {
         let room = N - data.len();
         let read = file.by_ref().take(room as u64).read_to_end(&mut data)?;
@@ -142,11 +146,12 @@ fn scan_lines<const N: usize>(
                 return Ok(None);
             }
             saved += found.len();
-            line += breaks(&data[through..found.start()]);
+            preceding_breaks += breaks(&data[through..found.start()]);
+            let line = OneIndexed::from_zero_indexed(preceding_breaks);
             hits.push(Hit {
                 start: base + found.start(),
-                line,
-                breaks: 0,
+                first_line: line,
+                last_line: line,
                 text: Cow::Owned(found.as_str().to_owned()),
             });
             through = found.end();
@@ -154,7 +159,7 @@ fn scan_lines<const N: usize>(
         if eof {
             return Ok(Some(hits));
         }
-        line += breaks(&data[through..end]);
+        preceding_breaks += breaks(&data[through..end]);
         data.copy_within(end.., 0);
         data.truncate(data.len() - end);
         base += end;
@@ -171,11 +176,12 @@ fn scan_lines<const N: usize>(
 /// Panics if `N` is zero or `needle` is empty.
 ///
 /// ```
+/// use repo_reaper_one_indexed::OneIndexed;
 /// use repo_reaper_regex_search::literal_offsets;
 ///
 /// let source = "add\nsub\nadd\n";
 /// let hits = literal_offsets::<2>(source.as_bytes(), "add")?;
-/// assert_eq!(hits, Some(vec![(0, 1), (8, 3)]));
+/// assert_eq!(hits, Some(vec![(0, OneIndexed::MIN), (8, OneIndexed::new(3).unwrap())]));
 /// assert!(literal_offsets::<2>(b"add\xff", "add").is_err());
 /// # Ok::<(), std::io::Error>(())
 /// ```
@@ -183,10 +189,13 @@ fn scan_lines<const N: usize>(
 pub fn literal_offsets<const N: usize>(
     source: &[u8],
     needle: &str,
-) -> io::Result<Option<Vec<(usize, usize)>>> {
+) -> io::Result<Option<Vec<(usize, OneIndexed)>>> {
     assert!(N > 0 && !needle.is_empty());
-    Ok(scan::<N>(source, needle)?
-        .map(|hits| hits.into_iter().map(|hit| (hit.start, hit.line)).collect()))
+    Ok(scan::<N>(source, needle)?.map(|hits| {
+        hits.into_iter()
+            .map(|hit| (hit.start, hit.first_line))
+            .collect()
+    }))
 }
 
 /// Compare the small-buffer path with a whole-source regex in tests.
@@ -207,7 +216,8 @@ pub fn literal_offsets<const N: usize>(
 /// let hits = line_matches::<8>(b"add\nsub\nad\n", &regex)?.unwrap();
 /// assert_eq!(hits.len(), 2);
 /// assert_eq!(hits[1].byte_range, 8..10);
-/// assert_eq!(hits[1].line_range, 3..=3);
+/// assert_eq!(hits[1].line_range.start().get(), 3);
+/// assert_eq!(hits[1].line_range.end().get(), 3);
 /// assert_eq!(hits[1].matched_text, "ad");
 ///
 /// assert_eq!(line_matches::<8>(b"a line longer than the buffer", &regex)?, None);
@@ -224,7 +234,7 @@ pub fn line_matches<const N: usize>(
             .map(|hit| crate::RegexSearchMatch {
                 path: Default::default(),
                 byte_range: hit.start..hit.start + hit.text.len(),
-                line_range: hit.line..=hit.line,
+                line_range: hit.first_line..=hit.last_line,
                 matched_text: hit.text.into_owned(),
             })
             .collect()
@@ -239,19 +249,32 @@ mod tests {
 
     fn compare<const N: usize>(text: &str, needle: &str) -> bool {
         let hits = scan::<N>(text.as_bytes(), needle).unwrap().unwrap();
-        let expected = text.match_indices(needle).map(|(start, _)| {
-            (
-                start,
-                1 + text[..start].bytes().filter(|&b| b == b'\n').count(),
-            )
-        });
-        let lines = needle.bytes().filter(|&b| b == b'\n').count();
+        let line = |at| 1 + text[..at].bytes().filter(|&b| b == b'\n').count();
+        let expected = text
+            .match_indices(needle)
+            .map(|(start, matched)| (start, line(start), line(start + matched.len()), matched));
         hits.iter()
-            .all(|hit| hit.breaks == lines && hit.text == needle)
-            && hits
-                .into_iter()
-                .map(|hit| (hit.start, hit.line))
-                .eq(expected)
+            .map(|hit| {
+                (
+                    hit.start,
+                    hit.first_line.get(),
+                    hit.last_line.get(),
+                    hit.text.as_ref(),
+                )
+            })
+            .eq(expected)
+    }
+
+    #[test]
+    fn adjacent_multiline_literals_share_the_line_at_the_split() {
+        let hits = scan::<2>(&b"\nx\ny\nx\ny\n"[..], "x\ny\n")
+            .unwrap()
+            .unwrap();
+        let rows: Vec<_> = hits
+            .iter()
+            .map(|hit| (hit.start, hit.first_line.get(), hit.last_line.get()))
+            .collect();
+        assert_eq!(rows, [(1, 2, 4), (5, 4, 6)]);
     }
 
     #[test]
@@ -290,9 +313,10 @@ mod tests {
         assert!(line_independent(regex.as_str()));
         let text = "add\r\n\nü\nββ\n\nADD🔬";
         let hits = scan_lines::<8>(text.as_bytes(), &regex).unwrap().unwrap();
+        assert!(hits.iter().all(|hit| hit.first_line == hit.last_line));
         let rows: Vec<_> = hits
             .iter()
-            .map(|h| (h.start, h.line, h.text.as_ref()))
+            .map(|h| (h.start, h.first_line.get(), h.text.as_ref()))
             .collect();
         assert_eq!(rows, [(0, 1, "add\r"), (9, 4, "ββ"), (15, 6, "ADD🔬")]);
         assert!(scan_lines::<4>(b"abc\nadd\n\xff".as_slice(), &regex).is_err());

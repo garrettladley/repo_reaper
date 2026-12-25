@@ -65,7 +65,10 @@ fn generated_files() {
             .filter(|&i| i <= best && best + width <= i + displayed)
             .min_by_key(|&i| (best + width / 2).abs_diff(i + displayed / 4))
             .unwrap();
-        assert_eq!((got.start, got.end), (first + 1, first + displayed));
+        assert_eq!(
+            (got.start.get(), got.end.get()),
+            (first + 1, first + displayed)
+        );
         assert_eq!(
             got.content,
             text.split_inclusive('\n')

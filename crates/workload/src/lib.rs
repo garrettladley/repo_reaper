@@ -19,6 +19,7 @@
 
 use std::{fmt::Write, fs, io, path::Path};
 
+use repo_reaper_one_indexed::OneIndexed;
 use serde_json::{Value, json};
 
 pub mod synthetic;
@@ -212,15 +213,15 @@ pub fn generate(root: &Path, count: usize, seed: u64) -> io::Result<Fixture> {
                 OBJECTS[rng.next() % 16],
                 rng.next() % 128
             );
-            let start = if line == target {
-                source.lines().count() + 1
-            } else {
-                0
-            };
+            // Only sample unique task triples. The rest of the tree supplies distractors.
+            let start = (line == target && id < 64)
+                .then(|| OneIndexed::from_zero_indexed(source.lines().count()));
             let body = template.replace("NAME", &name).replace("TEXT", &message);
             writeln!(source, "{body}").unwrap();
-            // Only sample unique task triples. The rest of the tree supplies distractors.
-            if line == target && id < 64 {
+            if let Some(start) = start {
+                let end = start
+                    .checked_add(body.matches('\n').count())
+                    .expect("declaration fits in the source");
                 let (query_shape, query) = match (id + id / TEMPLATES.len()) % 4 {
                     0 => ("identifier", format!("where is {symbol} defined")),
                     1 => ("path", relative.clone()),
@@ -233,7 +234,7 @@ pub fn generate(root: &Path, count: usize, seed: u64) -> io::Result<Fixture> {
                 examples.push(json!({
                     "query": query, "query_shape": query_shape, "narrative": "Find the generated declaration",
                     "results": [{"path": relative, "content": body, "relevant": true, "rank": 1,
-                                 "evidence": [{"start_line":start, "end_line":source.lines().count(),
+                                 "evidence": [{"start_line":start, "end_line":end,
                                                "snippet":body}]}]
                 }));
             }

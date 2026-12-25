@@ -41,6 +41,7 @@ use std::{
 };
 
 use repo_reaper_index::InvertedIndex;
+use repo_reaper_one_indexed::OneIndexed;
 use repo_reaper_tokenizer::Config;
 use repo_reaper_types::Term;
 
@@ -89,12 +90,12 @@ pub enum IndexEvent {
 ///
 /// let index_dir = tempfile::tempdir()?;
 /// let log = event_log_path(index_dir.path());
-/// std::fs::write(&log, "{\"kind\":\"file_deleted\",\"path\":\"a.rs\"}\nnot json\n")?;
+/// std::fs::write(&log, "{\"kind\":\"file_deleted\",\"path\":\"a.rs\"}\n\nnot json\n")?;
 ///
-/// let Err(EventLogError::Json { path, line, .. }) = read_events(index_dir.path()) else {
-///     panic!("the second line is malformed");
+/// let Err(EventLogError::Json { path, line: Some(line), .. }) = read_events(index_dir.path()) else {
+///     panic!("the third line is malformed");
 /// };
-/// assert_eq!((path, line), (log, 2));
+/// assert_eq!((path, line.get()), (log, 3));
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, thiserror::Error)]
@@ -108,13 +109,16 @@ pub enum EventLogError {
         #[source]
         source: io::Error,
     },
-    #[error("event log json failed for {path} line {line}: {source}")]
+    #[error(
+        "event log json failed for {path}{location}: {source}",
+        location = .line.map(|n| format!(" line {n}")).unwrap_or_default()
+    )]
     /// A line could not be decoded, or an event could not be encoded.
     Json {
         /// The log file.
         path: PathBuf,
-        /// 1-based line that failed to decode, or 0 when encoding failed.
-        line: usize,
+        /// Line that failed to decode, or `None` when encoding failed.
+        line: Option<OneIndexed>,
         /// The underlying JSON error.
         #[source]
         source: serde_json::Error,
@@ -146,7 +150,7 @@ pub fn event_log_path(index_dir: &Path) -> PathBuf {
 ///
 /// # Errors
 ///
-/// [`EventLogError::Json`] with line 0 if the event cannot be encoded because
+/// [`EventLogError::Json`] with no line if the event cannot be encoded because
 /// its path is not valid UTF-8. [`EventLogError::Io`] if the directory or file
 /// cannot be created or opened, or the event cannot be written.
 ///
@@ -168,7 +172,7 @@ pub fn append_event(index_dir: &Path, event: &IndexEvent) -> Result<(), EventLog
     let path = event_log_path(index_dir);
     let mut line = serde_json::to_vec(event).map_err(|source| EventLogError::Json {
         path: path.clone(),
-        line: 0,
+        line: None,
         source,
     })?;
     line.push(b'\n');
@@ -194,8 +198,9 @@ pub fn append_event(index_dir: &Path, event: &IndexEvent) -> Result<(), EventLog
 ///
 /// # Errors
 ///
-/// [`EventLogError::Io`] if the log cannot be read, or [`EventLogError::Json`]
-/// at the first malformed line. Events before that line are not returned.
+/// [`EventLogError::Io`] if the log cannot be read or has more than
+/// `usize::MAX` lines. [`EventLogError::Json`] at the first malformed line.
+/// Events before that line are not returned.
 ///
 /// ```
 /// use repo_reaper_event_log::{IndexEvent, append_event, read_events};
@@ -219,7 +224,13 @@ pub fn read_events(index_dir: &Path) -> Result<Vec<IndexEvent>, EventLogError> {
         source,
     })?;
     let mut events = Vec::new();
-    for (line_idx, line) in io::BufReader::new(file).lines().enumerate() {
+    let mut next_line = Some(OneIndexed::MIN);
+    for line in io::BufReader::new(file).lines() {
+        let number = next_line.ok_or_else(|| EventLogError::Io {
+            path: path.clone(),
+            source: io::Error::new(io::ErrorKind::InvalidData, "too many event log lines"),
+        })?;
+        next_line = number.checked_add(1);
         let line = line.map_err(|source| EventLogError::Io {
             path: path.clone(),
             source,
@@ -229,7 +240,7 @@ pub fn read_events(index_dir: &Path) -> Result<Vec<IndexEvent>, EventLogError> {
         }
         let event = serde_json::from_str(&line).map_err(|source| EventLogError::Json {
             path: path.clone(),
-            line: line_idx + 1,
+            line: Some(number),
             source,
         })?;
         events.push(event);
@@ -439,7 +450,7 @@ mod tests {
 
         let error = append_event(index_dir.path(), &unencodable).unwrap_err();
 
-        assert!(matches!(error, EventLogError::Json { path, line: 0, .. } if path == log));
+        assert!(matches!(error, EventLogError::Json { path, line: None, .. } if path == log));
         assert_eq!(fs::read(&log).unwrap(), contents);
         append_event(index_dir.path(), &after).unwrap();
         assert_eq!(read_events(index_dir.path()).unwrap(), [before, after]);

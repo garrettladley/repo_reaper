@@ -631,7 +631,8 @@ where
     /// let result = index.search_regex(r"id=\d\d")?;
     /// assert_eq!(result.candidate_count, 1);
     /// assert_eq!(result.matches.len(), 1);
-    /// assert_eq!(result.matches[0].line_range, 2..=2);
+    /// assert_eq!(result.matches[0].line_range.start().get(), 2);
+    /// assert_eq!(result.matches[0].line_range.end().get(), 2);
     /// assert_eq!(result.matches[0].matched_text, "id=42");
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```

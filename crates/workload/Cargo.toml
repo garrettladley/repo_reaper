@@ -7,6 +7,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+repo-reaper-one-indexed = { workspace = true, features = ["serde"] }
+
 aho-corasick.workspace = true
 blake3.workspace = true
 serde.workspace = true

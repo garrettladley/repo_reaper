@@ -39,6 +39,7 @@ repo-reaper-evaluation.workspace = true
 repo-reaper-event-log.workspace = true
 repo-reaper-index.workspace = true
 repo-reaper-inverted-file.workspace = true
+repo-reaper-one-indexed.workspace = true
 repo-reaper-passages.workspace = true
 repo-reaper-position-kernel.workspace = true
 repo-reaper-postings.workspace = true
