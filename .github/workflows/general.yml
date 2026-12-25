@@ -10,7 +10,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # One job per dependency of the `ci` recipe. Add checks there, not here.
+  # Each dependency of the `ci` recipe gets its own job.
   plan:
     name: Plan
     runs-on: ubuntu-latest
@@ -28,7 +28,13 @@ jobs:
           echo "checks=$checks" | tee -a "$GITHUB_OUTPUT"
 
   check:
-    name: just ${{ matrix.check }}
+    # Keep the status names required by the main branch ruleset.
+    name: >-
+      ${{ matrix.check == 'fmt-check' && 'Format'
+       || matrix.check == 'lint' && 'Clippy'
+       || matrix.check == 'test' && 'Test'
+       || matrix.check == 'deny' && 'Deny'
+       || format('just {0}', matrix.check) }}
     needs: plan
     runs-on: ubuntu-latest
     strategy:
@@ -56,7 +62,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: just ${{ matrix.check }}
 
-  # The one status to require. It passes only if every check above did.
+  # Summarize all checks, including recipes added to `ci` later.
   ci:
     name: CI
     needs: [plan, check]
