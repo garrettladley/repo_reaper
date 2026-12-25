@@ -31,7 +31,6 @@ repo-reaper-index = { workspace = true, features = ["test-support"] }
 
 hegeltest.workspace = true
 quickcheck.workspace = true
-rust-stemmers.workspace = true
 
 [lints]
 workspace = true

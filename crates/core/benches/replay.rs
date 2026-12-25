@@ -14,22 +14,13 @@ use repo_reaper_core::{
     index::{FileSystemIndexCorpus, InvertedIndex},
     ranking::RankingAlgo,
 };
-use rust_stemmers::{Algorithm, Stemmer};
 
 fn replay(c: &mut Criterion) {
     let Some(path) = env::var_os("RR_REPLAY") else {
         eprintln!("Set RR_REPLAY to a local evaluation JSON file to benchmark ranking.");
         return;
     };
-    let config = Config {
-        n_grams: 1,
-        stemmer: Stemmer::create(Algorithm::English),
-        stop_words: stop_words::get(stop_words::LANGUAGE::English)
-            .iter()
-            .copied()
-            .map(str::to_owned)
-            .collect(),
-    };
+    let config = Config::with_english_stop_words();
     let raw =
         serde_json::from_slice(&fs::read(path).expect("read RR_REPLAY")).expect("evaluation JSON");
     let data = EvaluationData::parse_with_code_search(raw, &config, true).expect("valid fixture");

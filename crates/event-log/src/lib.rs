@@ -12,11 +12,7 @@
 //! use repo_reaper_index::InvertedIndex;
 //! use repo_reaper_types::Term;
 //! # use repo_reaper_tokenizer::Config;
-//! # let config = Config {
-//! #     n_grams: 1,
-//! #     stemmer: rust_stemmers::Stemmer::create(rust_stemmers::Algorithm::English),
-//! #     stop_words: Default::default(),
-//! # };
+//! # let config = Config::default();
 //!
 //! let source = tempfile::tempdir()?;
 //! let index_dir = tempfile::tempdir()?;
@@ -274,22 +270,18 @@ pub fn clear_events(index_dir: &Path) -> Result<(), EventLogError> {
 /// several times is indexed several times and ends in its current state.
 ///
 /// ```
-/// use std::{collections::HashMap, fs, path::Path};
+/// use std::{collections::HashMap, fs};
 ///
 /// use repo_reaper_event_log::{IndexEvent, replay_events};
 /// use repo_reaper_index::InvertedIndex;
 /// use repo_reaper_types::Term;
 /// # use repo_reaper_tokenizer::Config;
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: rust_stemmers::Stemmer::create(rust_stemmers::Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 ///
 /// let source = tempfile::tempdir()?;
 /// let (kept, dropped) = (source.path().join("kept.rs"), source.path().join("dropped.rs"));
 /// let whole_file = |text: &str| HashMap::from([(Term(text.to_owned()), 1)]);
-/// let mut index = InvertedIndex::new(source.path(), whole_file, None::<&Path>);
+/// let mut index = InvertedIndex::default();
 /// fs::write(&kept, "kept")?;
 /// fs::write(&dropped, "dropped")?;
 ///
@@ -327,22 +319,18 @@ pub fn replay_events<F>(
 /// `config` is ignored. Pass the same choice the index was built with.
 ///
 /// ```
-/// use std::{collections::HashMap, fs, path::Path};
+/// use std::{collections::HashMap, fs};
 ///
 /// use repo_reaper_event_log::{IndexEvent, apply_event};
 /// use repo_reaper_index::InvertedIndex;
 /// use repo_reaper_types::Term;
 /// # use repo_reaper_tokenizer::Config;
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: rust_stemmers::Stemmer::create(rust_stemmers::Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 ///
 /// let source = tempfile::tempdir()?;
 /// let path = source.path().join("a.rs");
 /// let whole_file = |text: &str| HashMap::from([(Term(text.to_owned()), 1)]);
-/// let mut index = InvertedIndex::new(source.path(), whole_file, None::<&Path>);
+/// let mut index = InvertedIndex::default();
 ///
 /// fs::write(&path, "hello")?;
 /// let added = IndexEvent::FileAdded { path: path.clone() };
@@ -397,14 +385,6 @@ mod tests {
             })
     }
 
-    fn config() -> Config {
-        Config {
-            n_grams: 1,
-            stemmer: rust_stemmers::Stemmer::create(rust_stemmers::Algorithm::English),
-            stop_words: Default::default(),
-        }
-    }
-
     #[test]
     fn event_log_replays_updates_in_order() {
         let source = tempfile::tempdir().unwrap();
@@ -416,7 +396,7 @@ mod tests {
 
         append_event(index_dir.path(), &IndexEvent::FileModified { path }).unwrap();
         let events = read_events(index_dir.path()).unwrap();
-        replay_events(&mut index, &events, &transform, &config(), false);
+        replay_events(&mut index, &events, &transform, &Config::default(), false);
 
         assert!(index.get_postings(&Term("old".to_string())).is_none());
         assert!(index.get_postings(&Term("new".to_string())).is_some());

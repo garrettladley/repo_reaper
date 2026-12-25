@@ -23,7 +23,6 @@ use repo_reaper_workload::{
     SEED,
     synthetic::{MAX_BYTES, MIN_BYTES},
 };
-use rust_stemmers::{Algorithm, Stemmer};
 use search::Run;
 use serde_json::{Value, json};
 use timing::Settings;
@@ -214,25 +213,13 @@ fn captures(path: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-fn config() -> Config {
-    Config {
-        n_grams: 1,
-        stemmer: Stemmer::create(Algorithm::English),
-        stop_words: stop_words::get(stop_words::LANGUAGE::English)
-            .iter()
-            .copied()
-            .map(str::to_owned)
-            .collect(),
-    }
-}
-
 fn main() -> Result<()> {
     let opts = Options::parse();
     ensure!(opts.samples % 2 == 1, "--samples must be odd");
     rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .build_global()?;
-    let config = config();
+    let config = Config::with_english_stop_words();
     let mut output = io::BufWriter::new(io::stdout().lock());
     let start = Instant::now();
     let mut checked = 0u128;

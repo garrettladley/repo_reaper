@@ -36,7 +36,6 @@ libfuzzer-sys = "^0.4"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 regex = "^1.12"
 regex-syntax = "^0.8"
-rust-stemmers = "^1.2"
 
 [profile.release]
 debug = 1

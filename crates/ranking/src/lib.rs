@@ -13,17 +13,12 @@
 //! use repo_reaper_query::AnalyzedQuery;
 //! use repo_reaper_ranking::RankingAlgo;
 //! use repo_reaper_tokenizer::Config;
-//! use rust_stemmers::{Algorithm, Stemmer};
 //!
 //! let dir = tempfile::tempdir()?;
 //! std::fs::write(dir.path().join("token.rs"), "fn parse_token() {}")?;
 //! std::fs::write(dir.path().join("lock.rs"), "fn acquire_lock() {}")?;
 //!
-//! let config = Config {
-//!     n_grams: 1,
-//!     stemmer: Stemmer::create(Algorithm::English),
-//!     stop_words: Default::default(),
-//! };
+//! let config = Config::default();
 //! let algo = RankingAlgo::Code;
 //! let corpus = FileSystemIndexCorpus::new(dir.path(), Some(dir.path()));
 //! let index = InvertedIndex::with_mode(&corpus, &config, algo.index_mode()).index;

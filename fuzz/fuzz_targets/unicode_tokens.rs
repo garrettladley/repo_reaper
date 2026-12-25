@@ -5,18 +5,13 @@ use repo_reaper_tokenizer::{
     Config, FieldAnalyzer, TokenBuffer, has_identifier_shape, identifier::is_lexeme_char,
     identifier_token_stream,
 };
-use rust_stemmers::{Algorithm, Stemmer};
 
 fuzz_target!(|input: &[u8]| {
     if input.len() > 4096 {
         return;
     }
     let text = String::from_utf8_lossy(input);
-    let config = Config {
-        n_grams: 1,
-        stemmer: Stemmer::create(Algorithm::English),
-        stop_words: Default::default(),
-    };
+    let config = Config::default();
     let mut expected = text
         .split(|c| !is_lexeme_char(c))
         .filter(|s| !s.is_empty())

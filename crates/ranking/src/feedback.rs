@@ -10,12 +10,7 @@
 //! # use repo_reaper_query::AnalyzedQuery;
 //! # use repo_reaper_reader::IndexMode;
 //! # use repo_reaper_tokenizer::Config;
-//! # use rust_stemmers::{Algorithm, Stemmer};
-//! # let config = Config {
-//! #     n_grams: 1,
-//! #     stemmer: Stemmer::create(Algorithm::English),
-//! #     stop_words: Default::default(),
-//! # };
+//! # let config = Config::default();
 //! # let build_index = |files: &[(&str, &str)], mode| {
 //! #     let paths = files.iter().map(|(path, _)| path.into()).collect();
 //! #     let read = |path: &Path| {
@@ -53,12 +48,7 @@ use crate::Score;
 /// # use repo_reaper_query::AnalyzedQuery;
 /// # use repo_reaper_reader::IndexMode;
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// # let build_index = |files: &[(&str, &str)], mode| {
 /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
 /// #     let read = |path: &Path| {
@@ -105,12 +95,7 @@ pub struct FeedbackTerm {
 /// # use repo_reaper_query::AnalyzedQuery;
 /// # use repo_reaper_reader::IndexMode;
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// # let build_index = |files: &[(&str, &str)], mode| {
 /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
 /// #     let read = |path: &Path| {
@@ -175,12 +160,7 @@ where
 /// # use repo_reaper_query::AnalyzedQuery;
 /// # use repo_reaper_reader::IndexMode;
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// # let build_index = |files: &[(&str, &str)], mode| {
 /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
 /// #     let read = |path: &Path| {
@@ -309,30 +289,14 @@ fn high_signal_field(field: DocumentField) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::HashSet,
-        path::{Path, PathBuf},
-    };
+    use std::path::{Path, PathBuf};
 
-    use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
     use repo_reaper_index::InvertedIndex;
     use repo_reaper_query::{AnalyzedQuery, QueryTermProvenance};
     use repo_reaper_tokenizer::Config;
-    use rust_stemmers::{Algorithm, Stemmer};
 
     use super::{collect_feedback_terms, expand_query_with_feedback};
     use crate::Score;
-
-    fn test_config() -> Config {
-        Config {
-            n_grams: 1,
-            stemmer: Stemmer::create(Algorithm::English),
-            stop_words: stop_words::get(stop_words::LANGUAGE::English)
-                .par_iter()
-                .map(|word| word.to_string())
-                .collect::<HashSet<String>>(),
-        }
-    }
 
     fn write_temp_file(dir: &Path, name: &str, content: &str) {
         let path = dir.join(name);
@@ -346,12 +310,13 @@ mod tests {
     fn feedback_terms_use_high_signal_fields() {
         let dir = tempfile::tempdir().unwrap();
         write_temp_file(dir.path(), "src/auth_repository.rs", "fn unrelated() {}");
-        let index = InvertedIndex::new_fielded(dir.path(), &test_config(), Some(dir.path()));
+        let config = Config::with_english_stop_words();
+        let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
         let seed_results = vec![Score {
             doc_path: PathBuf::from("src/auth_repository.rs"),
             score: 1.0,
         }];
-        let query = AnalyzedQuery::new_code_search("auth", &test_config());
+        let query = AnalyzedQuery::new_code_search("auth", &config);
 
         let terms = collect_feedback_terms(&index, &query, &seed_results, 4);
 
@@ -362,12 +327,13 @@ mod tests {
     fn expanded_query_marks_feedback_provenance() {
         let dir = tempfile::tempdir().unwrap();
         write_temp_file(dir.path(), "src/auth_repository.rs", "fn unrelated() {}");
-        let index = InvertedIndex::new_fielded(dir.path(), &test_config(), Some(dir.path()));
+        let config = Config::with_english_stop_words();
+        let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
         let seed_results = vec![Score {
             doc_path: PathBuf::from("src/auth_repository.rs"),
             score: 1.0,
         }];
-        let query = AnalyzedQuery::new_code_search("auth", &test_config());
+        let query = AnalyzedQuery::new_code_search("auth", &config);
 
         let expanded = expand_query_with_feedback(&index, &query, &seed_results, 4);
 

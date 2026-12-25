@@ -144,7 +144,7 @@ pub struct IndexCorpusDocument {
 /// assert_eq!(scan.skipped_documents[0].path, dir.path().join("data.bin"));
 /// # Ok::<(), std::io::Error>(())
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IndexCorpusScan {
     /// Readable documents, in the order an index assigns their IDs.
     pub documents: Vec<IndexCorpusDocument>,
@@ -164,8 +164,9 @@ impl IndexCorpusScan {
     ///     content: "fn a() {}".to_owned(),
     ///     file_size_bytes: 9,
     /// };
-    /// let scan = IndexCorpusScan { documents: vec![document], skipped_documents: vec![] };
+    /// let scan = IndexCorpusScan { documents: vec![document], ..Default::default() };
     /// assert_eq!(scan.indexed_document_count(), 1);
+    /// assert_eq!(scan.skipped_document_count(), 0);
     /// ```
     pub fn indexed_document_count(&self) -> usize {
         self.documents.len()
@@ -318,7 +319,7 @@ impl IndexBuildReport {
 ///             content: text.to_owned(),
 ///             file_size_bytes: text.len() as u64,
 ///         });
-///         IndexCorpusScan { documents: documents.collect(), skipped_documents: vec![] }
+///         IndexCorpusScan { documents: documents.collect(), ..Default::default() }
 ///     }
 /// }
 ///

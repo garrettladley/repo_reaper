@@ -6,22 +6,17 @@
 //! return a [`Loaded`] index, and can limit it to the terms a query needs.
 //!
 //! ```
-//! use std::{collections::HashSet, fs, path::Path};
+//! use std::{fs, path::Path};
 //!
 //! use repo_reaper_cache::{Layout, Status, prepare};
 //! use repo_reaper_reader::IndexMode;
 //! use repo_reaper_tokenizer::Config;
-//! use rust_stemmers::{Algorithm, Stemmer};
 //!
 //! let dir = tempfile::tempdir()?;
 //! let root = dir.path();
 //! let cache = root.join(".rr");
-//! let config = Config {
-//!     n_grams: 1,
-//!     stemmer: Stemmer::create(Algorithm::English),
-//!     stop_words: HashSet::new(),
-//! };
-//! let layout = Layout { mode: IndexMode::Ranked, respect_gitignore: true };
+//! let config = Config::default();
+//! let layout = Layout { mode: IndexMode::Ranked, ..Default::default() };
 //! let load = || prepare(root, Some(&cache), &config, layout, false, None);
 //!
 //! fs::write(root.join("a.rs"), "fn parse() {}")?;
@@ -67,19 +62,12 @@ type FrozenHashes = Vec<(DocId, [u8; 32])>;
 /// [`open_frozen`] has no fallback and reports them all.
 ///
 /// ```
-/// # use std::collections::HashSet;
-/// # use rust_stemmers::{Algorithm, Stemmer};
 /// # use repo_reaper_tokenizer::Config;
-/// # use repo_reaper_reader::IndexMode;
 /// use repo_reaper_cache::{CacheError, Layout, prepare};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: HashSet::new(),
-/// # };
+/// # let config = Config::default();
 /// # let dir = tempfile::tempdir()?;
 /// # let root = dir.path();
-/// # let layout = Layout { mode: IndexMode::Lexical, respect_gitignore: true };
+/// # let layout = Layout::default();
 ///
 /// let result = prepare(root, Some(root), &config, layout, false, None);
 /// assert!(matches!(result, Err(CacheError::SameDirectory)));
@@ -109,23 +97,21 @@ pub enum CacheError {
 
 /// Which files a snapshot covers and how they are analyzed.
 ///
+/// The default uses [lexical analysis](IndexMode::Lexical) and respects ignore rules.
 /// A snapshot is only reused under the layout that built it.
 ///
 /// ```
-/// # use std::collections::HashSet;
-/// # use rust_stemmers::{Algorithm, Stemmer};
 /// # use repo_reaper_tokenizer::Config;
 /// use repo_reaper_cache::{Layout, Status, prepare};
 /// use repo_reaper_reader::IndexMode;
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: HashSet::new(),
-/// # };
+/// # let config = Config::default();
 /// # let dir = tempfile::tempdir()?;
 /// # let root = dir.path();
 /// # let cache = root.join(".rr");
-/// let lexical = Layout { mode: IndexMode::Lexical, respect_gitignore: true };
+/// let lexical = Layout::default();
+/// assert_eq!(lexical.mode, IndexMode::Lexical);
+/// assert!(lexical.respect_gitignore);
+///
 /// let plain = Layout { mode: IndexMode::Plain, ..lexical };
 /// let load = |layout| prepare(root, Some(&cache), &config, layout, false, None);
 ///
@@ -140,6 +126,15 @@ pub struct Layout {
     pub mode: IndexMode,
     /// Whether to skip files excluded by ignore rules.
     pub respect_gitignore: bool,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            mode: IndexMode::Lexical,
+            respect_gitignore: true,
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -168,21 +163,14 @@ impl Key {
 /// are gone, newly ignored or no longer readable as text. A rename adds one to each.
 ///
 /// ```
-/// # use std::collections::HashSet;
-/// # use rust_stemmers::{Algorithm, Stemmer};
 /// # use repo_reaper_tokenizer::Config;
 /// # use std::fs;
-/// # use repo_reaper_reader::IndexMode;
 /// use repo_reaper_cache::{Layout, Status, prepare};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: HashSet::new(),
-/// # };
+/// # let config = Config::default();
 /// # let dir = tempfile::tempdir()?;
 /// # let root = dir.path();
 /// # let cache = root.join(".rr");
-/// # let layout = Layout { mode: IndexMode::Lexical, respect_gitignore: true };
+/// # let layout = Layout::default();
 /// fs::write(root.join("old.txt"), "alpha")?;
 /// let load = || prepare(root, Some(&cache), &config, layout, false, None);
 /// assert_eq!(load()?.status, Status::Built);
@@ -220,21 +208,15 @@ pub enum Status {
 ///
 /// ```
 /// # use std::collections::HashSet;
-/// # use rust_stemmers::{Algorithm, Stemmer};
 /// # use repo_reaper_tokenizer::Config;
 /// # use std::fs;
-/// # use repo_reaper_reader::IndexMode;
 /// use repo_reaper_cache::{Layout, Status, prepare};
 /// use repo_reaper_types::Term;
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: HashSet::new(),
-/// # };
+/// # let config = Config::default();
 /// # let dir = tempfile::tempdir()?;
 /// # let root = dir.path();
 /// # let cache = root.join(".rr");
-/// # let layout = Layout { mode: IndexMode::Lexical, respect_gitignore: true };
+/// # let layout = Layout::default();
 /// fs::write(root.join("a.txt"), "alpha beta")?;
 /// prepare(root, Some(&cache), &config, layout, false, None)?;
 ///
@@ -270,17 +252,11 @@ impl Loaded {
     /// succeed without doing anything.
     ///
     /// ```
-    /// # use std::collections::HashSet;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
     /// # use repo_reaper_tokenizer::Config;
     /// # use std::fs;
     /// use repo_reaper_cache::{Loaded, Status};
     /// use repo_reaper_index::InvertedIndex;
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::new(),
-    /// # };
+    /// # let config = Config::default();
     /// # let dir = tempfile::tempdir()?;
     /// # let root = dir.path();
     /// fs::write(root.join("a.txt"), "alpha")?;
@@ -309,21 +285,15 @@ impl Loaded {
     ///
     /// ```
     /// # use std::collections::HashSet;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
     /// # use repo_reaper_tokenizer::Config;
     /// # use std::fs;
-    /// # use repo_reaper_reader::IndexMode;
     /// use repo_reaper_cache::{Layout, open_frozen, prepare};
     /// use repo_reaper_types::Term;
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::new(),
-    /// # };
+    /// # let config = Config::default();
     /// # let dir = tempfile::tempdir()?;
     /// # let root = dir.path();
     /// # let cache = root.join(".rr");
-    /// # let layout = Layout { mode: IndexMode::Lexical, respect_gitignore: true };
+    /// # let layout = Layout::default();
     /// fs::write(root.join("a.txt"), "alpha beta")?;
     /// prepare(root, Some(&cache), &config, layout, false, None)?;
     ///
@@ -351,23 +321,16 @@ impl Loaded {
     /// indexed. Loads that are not frozen always return `Ok`.
     ///
     /// ```
-    /// # use std::collections::HashSet;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
     /// # use repo_reaper_tokenizer::Config;
     /// # use std::fs;
-    /// # use repo_reaper_reader::IndexMode;
     /// use std::path::Path;
     ///
     /// use repo_reaper_cache::{CacheError, Layout, open_frozen, prepare};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::new(),
-    /// # };
+    /// # let config = Config::default();
     /// # let dir = tempfile::tempdir()?;
     /// # let root = dir.path();
     /// # let cache = root.join(".rr");
-    /// # let layout = Layout { mode: IndexMode::Lexical, respect_gitignore: true };
+    /// # let layout = Layout::default();
     /// fs::write(root.join("a.txt"), "alpha")?;
     /// prepare(root, Some(&cache), &config, layout, false, None)?;
     ///
@@ -399,20 +362,13 @@ impl Loaded {
 /// from [`Loaded::tracker`] and use it only with the index it was loaded with.
 ///
 /// ```
-/// # use std::collections::HashSet;
-/// # use rust_stemmers::{Algorithm, Stemmer};
 /// # use repo_reaper_tokenizer::Config;
 /// # use std::fs;
-/// # use repo_reaper_reader::IndexMode;
 /// use repo_reaper_cache::{Layout, Status, prepare};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: HashSet::new(),
-/// # };
+/// # let config = Config::default();
 /// # let dir = tempfile::tempdir()?;
 /// # let root = dir.path();
-/// # let layout = Layout { mode: IndexMode::Lexical, respect_gitignore: true };
+/// # let layout = Layout::default();
 /// // Without a directory the index is tracked in memory only.
 /// let mut loaded = prepare(root, None, &config, layout, false, None)?;
 /// let mut tracker = loaded.tracker.take().expect("a complete load has a tracker");
@@ -443,22 +399,15 @@ impl Tracker {
     /// If the snapshot cannot be written, `index` is already updated.
     ///
     /// ```
-    /// # use std::collections::HashSet;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
     /// # use repo_reaper_tokenizer::Config;
     /// # use std::fs;
-    /// # use repo_reaper_reader::IndexMode;
     /// use repo_reaper_cache::{Layout, Status, prepare};
     /// use repo_reaper_types::Term;
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::new(),
-    /// # };
+    /// # let config = Config::default();
     /// # let dir = tempfile::tempdir()?;
     /// # let root = dir.path();
     /// # let cache = root.join(".rr");
-    /// # let layout = Layout { mode: IndexMode::Lexical, respect_gitignore: true };
+    /// # let layout = Layout::default();
     /// fs::write(root.join("a.txt"), "alpha")?;
     /// let mut loaded = prepare(root, Some(&cache), &config, layout, false, None)?;
     /// let mut tracker = loaded.tracker.take().expect("a complete load has a tracker");
@@ -657,23 +606,16 @@ fn build(
 /// when its term is loaded.
 ///
 /// ```
-/// # use std::collections::HashSet;
-/// # use rust_stemmers::{Algorithm, Stemmer};
 /// # use repo_reaper_tokenizer::Config;
 /// # use std::fs;
-/// # use repo_reaper_reader::IndexMode;
 /// use std::path::Path;
 ///
 /// use repo_reaper_cache::{Layout, Status, open_frozen, prepare};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: HashSet::new(),
-/// # };
+/// # let config = Config::default();
 /// # let dir = tempfile::tempdir()?;
 /// # let root = dir.path();
 /// # let cache = root.join(".rr");
-/// # let layout = Layout { mode: IndexMode::Lexical, respect_gitignore: true };
+/// # let layout = Layout::default();
 /// fs::write(root.join("a.txt"), "alpha")?;
 /// prepare(root, Some(&cache), &config, layout, false, None)?;
 /// fs::write(root.join("b.txt"), "beta")?;
@@ -734,21 +676,15 @@ pub fn open_frozen(
 ///
 /// ```
 /// # use std::collections::HashSet;
-/// # use rust_stemmers::{Algorithm, Stemmer};
 /// # use repo_reaper_tokenizer::Config;
 /// # use std::fs;
-/// # use repo_reaper_reader::IndexMode;
 /// use repo_reaper_cache::{Layout, Status, prepare};
 /// use repo_reaper_types::Term;
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: HashSet::new(),
-/// # };
+/// # let config = Config::default();
 /// # let dir = tempfile::tempdir()?;
 /// # let root = dir.path();
 /// # let cache = root.join(".rr");
-/// # let layout = Layout { mode: IndexMode::Lexical, respect_gitignore: true };
+/// # let layout = Layout::default();
 /// fs::write(root.join("a.txt"), "alpha")?;
 /// prepare(root, Some(&cache), &config, layout, false, None)?;
 /// fs::write(root.join("b.txt"), "alpha beta")?;

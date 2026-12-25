@@ -17,14 +17,6 @@ const LAYOUT: Layout = Layout {
     respect_gitignore: true,
 };
 
-fn config() -> Config {
-    Config {
-        n_grams: 1,
-        stemmer: Stemmer::create(Algorithm::English),
-        stop_words: HashSet::new(),
-    }
-}
-
 fn fresh(root: &Path, cache: &Path, config: &Config) -> InvertedIndex {
     let root = fs::canonicalize(root).unwrap();
     let corpus =
@@ -62,7 +54,7 @@ fn frozen_reads_keep_one_version_even_after_a_new_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let cache = root.join(".rr");
-    let config = config();
+    let config = Config::default();
     let path = Path::new("one");
     fs::write(root.join(path), "alpha beta").unwrap();
     let build = || prepare(root, Some(&cache), &config, LAYOUT, true, None).unwrap();
@@ -94,7 +86,7 @@ fn invalidate_same_length_edits_even_with_restored_mtime_and_reconcile_gaps() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let cache = root.join(".rr");
-    let config = config();
+    let config = Config::default();
     let load = || prepare(root, Some(&cache), &config, LAYOUT, false, None).unwrap();
     for (name, text) in [
         ("a.rs", "fn oldTag() {}"),
@@ -157,7 +149,7 @@ fn warm_projection_only_decodes_requested_terms_with_global_document_statistics(
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let cache = root.join("cache");
-    let config = config();
+    let config = Config::default();
     for i in 0..90 {
         fs::write(
             root.join(format!("unit{i}.rs")),
@@ -189,7 +181,7 @@ fn projection_reuses_its_original_snapshot_and_only_resolves_new_terms() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let cache = root.join("cache");
-    let config = config();
+    let config = Config::default();
     let src = root.join("z.unknown");
     fs::write(&src, "alpha beta gamma").unwrap();
     let full = prepare(root, Some(&cache), &config, LAYOUT, true, None).unwrap();
@@ -230,10 +222,10 @@ fn changing_the_stemmer_rebuilds_the_index() {
     let root = dir.path();
     let cache = root.join("cache");
     fs::write(root.join("guide.md"), "running").unwrap();
-    let english = config();
+    let english = Config::default();
     let french = Config {
         stemmer: Stemmer::create(Algorithm::French),
-        ..config()
+        ..Default::default()
     };
     // The other modes keep exact tokens.
     let layout = Layout {
@@ -269,7 +261,7 @@ fn corruption_layout_and_root_mismatch_rebuild_without_using_foreign_rows() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let cache = root.join("cache");
-    let config = config();
+    let config = Config::default();
     fs::write(root.join("one.rs"), "fn first() {}").unwrap();
     let load = |layout| prepare(root, Some(&cache), &config, layout, false, None).unwrap();
     let expected = load(LAYOUT);
@@ -313,7 +305,7 @@ fn refresh_handles_ignore_rules_nested_cache_and_large_changes() {
     let root = dir.path();
     fs::create_dir(root.join(".git")).unwrap();
     let cache = root.join("cache");
-    let config = config();
+    let config = Config::default();
     fs::write(root.join("file.txt"), "key").unwrap();
     let mut live = prepare(root, Some(&cache), &config, LAYOUT, false, None).unwrap();
     let mut tracker = live.tracker.take().unwrap();
@@ -347,7 +339,7 @@ fn cache_retains_ranking_inputs_without_copies_of_source_captures() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let cache = root.join("cache");
-    let config = config();
+    let config = Config::default();
     let load = || prepare(root, Some(&cache), &config, LAYOUT, false, None).unwrap();
     let source = root.join("module.rs");
     for name in ["oldTag", "newTag"] {
@@ -381,7 +373,7 @@ fn same_file_count_can_still_hide_removals_and_new_files() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let cache = root.join("cache");
-    let config = config();
+    let config = Config::default();
     let load = || prepare(root, Some(&cache), &config, LAYOUT, false, None).unwrap();
     for name in ["one.rb", "two.rb", "keep.rb", "update.rb"] {
         fs::write(root.join(name), "oldTag").unwrap();
@@ -427,7 +419,7 @@ fn edited_projection_merges_lazy_lists_once_and_keeps_the_same_base() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let cache = root.join("cache");
-    let config = config();
+    let config = Config::default();
     for (path, content) in [
         ("update.z", "shared oldTag"),
         ("stable.z", "shared hello world"),
@@ -499,7 +491,7 @@ fn larger_projections_persist_compacted_snapshots() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let cache = root.join("cache");
-    let config = config();
+    let config = Config::default();
     let select = HashSet::new();
     let read = || {
         prepare(root, Some(&cache), &config, LAYOUT, false, Some(&select))

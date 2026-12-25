@@ -15,12 +15,7 @@ use crate::dataset::{EvidenceSpan, QueryShape};
 /// # use repo_reaper_index::InvertedIndex;
 /// # use repo_reaper_tokenizer::n_gram_transform;
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// let dir = tempfile::tempdir()?;
 /// std::fs::write(dir.path().join("parser.rs"), "parse parse")?;
 /// std::fs::write(dir.path().join("lexer.rs"), "parse tokens")?;
@@ -64,12 +59,7 @@ pub struct TestSet {
 /// use repo_reaper_evaluation::metrics::{GroundednessResult, TestQuery};
 /// use repo_reaper_query::AnalyzedQuery;
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 ///
 /// let evidence = vec![EvidenceSpan { start_line: 1, end_line: 1, snippet: "fn parse()".into() }];
 /// let query = TestQuery {
@@ -141,7 +131,7 @@ pub struct GroundednessResult {
 /// assert_eq!(text.lines().next(), Some("P@4: 0.2500"));
 /// assert_eq!(text.lines().last(), Some("NDCG@4: 0.0000"));
 /// ```
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
 pub struct Evaluation {
     /// Rank cutoff. In an average, the largest cutoff of its inputs.
     pub k: usize,
@@ -179,21 +169,10 @@ impl Evaluation {
     /// assert_eq!(empty.mean_average_precision, 0.0);
     /// ```
     pub fn zero(k: usize) -> Self {
-        Evaluation {
+        Self {
             k,
-            precision_at_k: 0.0,
-            recall_at_k: 0.0,
-            f1_at_k: 0.0,
-            mean_average_precision: 0.0,
-            mean_reciprocal_rank: 0.0,
-            normalized_discounted_cumulative_gain: 0.0,
+            ..Self::default()
         }
-    }
-}
-
-impl Default for Evaluation {
-    fn default() -> Self {
-        Self::zero(0)
     }
 }
 
@@ -304,12 +283,7 @@ pub struct EvaluationSlice {
 /// # use repo_reaper_index::InvertedIndex;
 /// # use repo_reaper_tokenizer::n_gram_transform;
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// let dir = tempfile::tempdir()?;
 /// std::fs::write(dir.path().join("parser.rs"), "parse parse")?;
 /// std::fs::write(dir.path().join("lexer.rs"), "parse tokens")?;

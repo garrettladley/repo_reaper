@@ -50,12 +50,7 @@ pub struct RawEvaluationData {
 /// ```
 /// use repo_reaper_evaluation::{EvaluationCorpus, EvaluationData, RawEvaluationData};
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 ///
 /// let raw: RawEvaluationData = serde_json::from_str(r#"{"local_root": "src", "examples": []}"#)?;
 /// let data = EvaluationData::parse(raw, &config)?;
@@ -80,12 +75,7 @@ impl EvaluationData {
     /// ```
     /// use repo_reaper_evaluation::{EvaluationData, RawEvaluationData};
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: Default::default(),
-    /// # };
+    /// # let config = Config::default();
     ///
     /// let raw: RawEvaluationData = serde_json::from_str(
     ///     r#"{"local_root": ".", "examples": [{
@@ -110,12 +100,7 @@ impl EvaluationData {
     /// use repo_reaper_evaluation::{EvaluationData, RawEvaluationData};
     /// use repo_reaper_types::Term;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: Default::default(),
-    /// # };
+    /// # let config = Config::default();
     ///
     /// let raw: RawEvaluationData = serde_json::from_str(
     ///     r#"{"local_root": ".", "examples": [{
@@ -151,19 +136,14 @@ impl EvaluationData {
     /// use repo_reaper_evaluation::{EvaluationData, RawEvaluationData};
     /// use repo_reaper_query::QueryExpansionConfig;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: Default::default(),
-    /// # };
+    /// # let config = Config::default();
     ///
     /// let json = r#"{"local_root": ".", "examples": [{
     ///     "query": "auth middleware", "narrative": "", "query_shape": "conceptual", "results": []
     /// }]}"#;
     /// let term_count = |controlled| {
     ///     let raw: RawEvaluationData = serde_json::from_str(json).unwrap();
-    ///     let expansion = QueryExpansionConfig { controlled, feedback: false };
+    ///     let expansion = QueryExpansionConfig { controlled, ..Default::default() };
     ///     let data = EvaluationData::parse_with_options(raw, &config, true, expansion).unwrap();
     ///     data.examples[0].query.len()
     /// };
@@ -204,12 +184,7 @@ impl EvaluationData {
 /// ```
 /// use repo_reaper_evaluation::{EvaluationCorpus, EvaluationData, RawEvaluationData};
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 ///
 /// let raw: RawEvaluationData = serde_json::from_str(
 ///     r#"{"repo": "https://example.com/app.git", "commit": "abc123", "examples": []}"#,
@@ -296,12 +271,7 @@ pub struct RawExample {
 /// ```
 /// use repo_reaper_evaluation::dataset::{Example, QueryShape, RawExample};
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 ///
 /// let raw = RawExample {
 ///     query: "parser".into(),
@@ -334,12 +304,7 @@ impl Example {
     /// ```
     /// use repo_reaper_evaluation::{EvalError, dataset::{Example, RawExample}};
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: Default::default(),
-    /// # };
+    /// # let config = Config::default();
     ///
     /// let raw: RawExample = serde_json::from_str(
     ///     r#"{
@@ -541,22 +506,9 @@ pub enum Relevance {
 
 #[cfg(test)]
 mod tests {
-    use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
     use repo_reaper_tokenizer::Config;
-    use rust_stemmers::{Algorithm, Stemmer};
 
     use super::{EvaluationCorpus, EvaluationData, QueryShape, RawEvaluationData};
-
-    fn test_config() -> Config {
-        Config {
-            n_grams: 1,
-            stemmer: Stemmer::create(Algorithm::English),
-            stop_words: stop_words::get(stop_words::LANGUAGE::English)
-                .par_iter()
-                .map(|word| word.to_string())
-                .collect(),
-        }
-    }
 
     #[test]
     fn parse_accepts_local_root_with_query_shape_and_evidence() {
@@ -583,7 +535,7 @@ mod tests {
         )
         .unwrap();
 
-        let parsed = EvaluationData::parse(raw, &test_config()).unwrap();
+        let parsed = EvaluationData::parse(raw, &Config::default()).unwrap();
 
         assert!(matches!(parsed.corpus, EvaluationCorpus::Tree { .. }));
         assert_eq!(parsed.examples[0].query_shape, QueryShape::Conceptual);
@@ -614,7 +566,7 @@ mod tests {
                 }}"#
             );
             let raw: RawEvaluationData = serde_json::from_str(&raw).unwrap();
-            let parsed = EvaluationData::parse(raw, &test_config()).unwrap();
+            let parsed = EvaluationData::parse(raw, &Config::default()).unwrap();
 
             assert_eq!(parsed.examples[0].query_shape, expected_shape);
         }
@@ -632,7 +584,7 @@ mod tests {
         )
         .unwrap();
 
-        let parsed = EvaluationData::parse(raw, &test_config()).unwrap();
+        let parsed = EvaluationData::parse(raw, &Config::default()).unwrap();
 
         assert!(matches!(
             parsed.corpus,

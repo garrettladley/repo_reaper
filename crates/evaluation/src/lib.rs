@@ -11,12 +11,7 @@
 //! # use repo_reaper_index::InvertedIndex;
 //! # use repo_reaper_tokenizer::n_gram_transform;
 //! # use repo_reaper_tokenizer::Config;
-//! # use rust_stemmers::{Algorithm, Stemmer};
-//! # let config = Config {
-//! #     n_grams: 1,
-//! #     stemmer: Stemmer::create(Algorithm::English),
-//! #     stop_words: Default::default(),
-//! # };
+//! # let config = Config::default();
 //! let dir = tempfile::tempdir()?;
 //! std::fs::write(dir.path().join("parser.rs"), "parse parse")?;
 //! std::fs::write(dir.path().join("lexer.rs"), "parse tokens")?;
