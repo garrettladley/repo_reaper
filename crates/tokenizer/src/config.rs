@@ -2,6 +2,9 @@ use std::collections::HashSet;
 
 use rust_stemmers::{Algorithm, Stemmer};
 
+/// Default number of tokens per term for [`n_gram_transform`](crate::n_gram_transform).
+pub const DEFAULT_N_GRAMS: usize = 1;
+
 /// Settings for prose analysis and n-gram counting.
 ///
 /// The default counts single tokens, stems English words and keeps all stop
@@ -34,7 +37,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            n_grams: 1,
+            n_grams: DEFAULT_N_GRAMS,
             stemmer: Stemmer::create(Algorithm::English),
             stop_words: HashSet::new(),
         }

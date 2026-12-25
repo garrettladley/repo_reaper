@@ -149,7 +149,7 @@ pub mod code_intelligence {
 /// assert_eq!(content_tokens("the tokens", &config), ["token"]);
 /// ```
 pub mod config {
-    pub use repo_reaper_tokenizer::Config;
+    pub use repo_reaper_tokenizer::{Config, DEFAULT_N_GRAMS};
 }
 
 /// Errors from reading an evaluation dataset.

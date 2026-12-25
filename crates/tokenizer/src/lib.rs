@@ -31,7 +31,7 @@ pub mod identifier;
 pub mod pipeline;
 
 pub use analyzer::{AnalyzerProfile, FieldAnalyzer, TokenBuffer};
-pub use config::Config;
+pub use config::{Config, DEFAULT_N_GRAMS};
 pub use identifier::{
     IdentifierTokens, has_identifier_shape, identifier_token_stream, lexemes, tokenize_identifier,
 };
