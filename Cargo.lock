@@ -1090,7 +1090,6 @@ dependencies = [
  "rayon",
  "repo-reaper-cache",
  "repo-reaper-corpus",
- "repo-reaper-engine",
  "repo-reaper-evaluation",
  "repo-reaper-highlight",
  "repo-reaper-index",

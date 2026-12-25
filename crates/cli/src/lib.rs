@@ -55,7 +55,6 @@ use std::{
     io::{self, BufWriter, IsTerminal, Write},
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::Arc,
 };
 
 use anyhow::Result;
@@ -679,11 +678,9 @@ pub fn run_cli() -> Result<ExitCode> {
         tracing::info_span!("rr.cli").entered()
     };
 
-    let config = || {
-        Arc::new(ReaperConfig {
-            n_grams: args.n_grams,
-            ..ReaperConfig::with_english_stop_words()
-        })
+    let config = || ReaperConfig {
+        n_grams: args.n_grams,
+        ..ReaperConfig::with_english_stop_words()
     };
 
     let found = match args.mode() {
@@ -733,12 +730,7 @@ pub fn run_cli() -> Result<ExitCode> {
         }
         CliMode::RankedOneShot { query } => ranked::run(&args, &config(), query)?,
         CliMode::Live => {
-            live_search::run(
-                args.directory.clone(),
-                config(),
-                args.ranking_algorithm.clone(),
-                live_search_options(&args),
-            )?;
+            live_search::run(&args, &config())?;
             true
         }
     };
@@ -747,19 +739,6 @@ pub fn run_cli() -> Result<ExitCode> {
     } else {
         ExitCode::FAILURE
     })
-}
-
-fn live_search_options(args: &Args) -> live_search::LiveSearchOptions {
-    live_search::LiveSearchOptions {
-        top_n: args.top_n,
-        query_expansion: args.query_expansion,
-        feedback_expansion: args.feedback_expansion,
-        query_log: args.query_log.clone(),
-        index_dir: args.index_dir.clone(),
-        reindex: args.reindex,
-        respect_gitignore: args.respect_gitignore,
-        color: args.color,
-    }
 }
 
 /// Parses the process arguments, exiting on invalid ones as [`Args::parse`] does.
