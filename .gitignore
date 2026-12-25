@@ -1,4 +1,13 @@
 target/
 .DS_Store
-/data/repo
+/data/
 query_log.txt
+.tools/
+.venv/
+.ruff_cache/
+fuzz/target/
+fuzz/artifacts/
+fuzz/corpus/
+.lake/
+__pycache__/
+*.html

@@ -1,21 +1,31 @@
-# list available recipes
+set shell := ["bash", "-euo", "pipefail", "-c"]
+set positional-arguments
+
+# benchmarks, seeded replays and generated corpora
+mod bench 'benchmarks'
+
+# fuzz targets
+mod fuzz
+
+# Verus proofs of the planner, position, search and text kernels
+mod verus 'verification/verus'
+
+# Lean proofs of the posting-list kernel
+mod aeneas 'verification/aeneas'
+
+[private]
 default:
-    @just --list
+    @just --list --list-submodules
 
-# run the same quality gates as the pull request CI workflow
+# run the checks in the CI workflow
 [group("ci")]
-ci: fmt-check lint test deny
+ci: fmt-check lint test doc-check deny py-fmt-check py-lint py-test py-typecheck bench::replay
 
-# alias for the full local quality gate
+# check the Verus and Lean proofs and run their mutation tests
 [group("ci")]
-check: ci
+verify: verus::check aeneas::check
 
-# format with nightly (required for rustfmt.toml options)
-[group("dev")]
-fmt:
-    cargo +nightly fmt --all
-
-# check formatting the same way CI does
+# check formatting
 [group("ci")]
 fmt-check:
     cargo +nightly fmt --all -- --check
@@ -25,96 +35,75 @@ fmt-check:
 lint:
     cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-# run all workspace tests, accepts extra args: just test -- --nocapture
+# run all workspace tests with warnings as errors: just test -- --nocapture
+[env("CARGO_BUILD_WARNINGS", "deny")]
 [group("ci")]
 test *ARGS:
-    cargo test --workspace {{ARGS}}
+    cargo test --workspace "$@"
 
-# run core crate tests
-[group("dev")]
-test-core *ARGS:
-    cargo test -p repo-reaper-core {{ARGS}}
+# check public API examples in all libraries or one crate, e.g. just doc-check ranking
+[group("ci")]
+doc-check crate="":
+    uv run --locked --no-dev -m verification.doc_check "$1"
 
-# run cli crate tests
-[group("dev")]
-test-cli *ARGS:
-    cargo test -p repo-reaper-cli {{ARGS}}
-
-# run cargo-deny checks the same way CI does
+# check dependency licenses, sources, bans and advisories
 [group("ci")]
 deny:
     cargo deny check
 
-# run the scheduled advisory-only security audit
+# check advisories only, as the scheduled audit does
 [group("ci")]
 audit:
     cargo deny check advisories
 
-# run the checked-in repo-native evaluation smoke set
-[group("dev")]
-eval-smoke:
-    cargo run -p repo-reaper-cli -- --evaluate --eval-data ./data/eval/repo_reaper.json --eval-format pretty --top-n 10 --fresh
+# print a recipe's dependencies as JSON, the job matrix the workflows run
+[group("ci")]
+@matrix recipe:
+    just --dump --dump-format json | jq -ce --arg recipe "$1" '[.recipes[$recipe].dependencies[] | if .arguments == [] then .recipe else error("\(.recipe) needs a recipe of its own to pass arguments") end]'
 
-# run the checked-in repo-native evaluation smoke set with field-aware ranking
-[group("dev")]
-eval-smoke-bm25f:
-    cargo run -p repo-reaper-cli -- --evaluate --eval-data ./data/eval/repo_reaper.json --eval-format pretty --top-n 10 --fresh --ranking-algorithm bm25f
+# format Python
+[group("python")]
+py-fmt:
+    uv run --locked ruff format
 
-# run the checked-in repo-native evaluation smoke set with query likelihood ranking
-[group("dev")]
-eval-smoke-ql:
-    cargo run -p repo-reaper-cli -- --evaluate --eval-data ./data/eval/repo_reaper.json --eval-format pretty --top-n 10 --fresh --ranking-algorithm ql-dirichlet
+# check Python formatting
+[group("python")]
+py-fmt-check:
+    uv run --locked ruff format --check
 
-# compare the checked-in repo-native evaluation set against a saved JSON baseline
-[group("dev")]
-eval-compare baseline:
-    baseline="{{baseline}}"; cargo run -p repo-reaper-cli -- --evaluate --eval-data ./data/eval/repo_reaper.json --eval-format pretty --top-n 10 --fresh --eval-compare "${baseline#baseline=}"
+# lint Python
+[group("python")]
+py-lint:
+    uv run --locked ruff check
+
+# run benchmark and verification tests
+[group("python")]
+py-test:
+    uv run --locked pytest
+
+# type check Python
+[group("python")]
+py-typecheck:
+    uv run --locked ty check
+
+# format with nightly, which rustfmt.toml needs
+fmt:
+    cargo +nightly fmt --all
 
 # compile the workspace
-[group("dev")]
 build:
     cargo build --workspace
 
-# run the core Criterion benchmark harness
-[group("dev")]
-bench:
-    cargo bench -p repo-reaper-core --bench search_bench
+# run one crate's tests: just test-crate ranking
+test-crate crate *ARGS:
+    cargo test -p "repo-reaper-$1" "${@:2}"
 
-# run the core Criterion benchmark harness under an external profiler
-[group("dev")]
-bench-profile:
+# score a fresh seeded corpus, e.g. just eval --ranking-algorithm bm25f
+eval *ARGS:
     #!/usr/bin/env bash
     set -euo pipefail
-    mkdir -p target/profiles
-    if command -v samply >/dev/null 2>&1; then
-        samply record --save-only -o target/profiles/search_bench.json -- cargo bench -p repo-reaper-core --bench search_bench
-    elif command -v cargo-flamegraph >/dev/null 2>&1; then
-        cargo flamegraph -o target/profiles/search_bench.svg --bench search_bench -p repo-reaper-core -- --bench
-    else
-        echo "install samply or cargo-flamegraph to capture benchmark profiles" >&2
-        echo "  cargo install samply" >&2
-        echo "  cargo install flamegraph" >&2
-        exit 1
-    fi
-
-# compare ranked IR search against regex candidate/search paths
-[group("dev")]
-bench-search-comparison *ARGS:
-    cargo bench -p repo-reaper-core --bench search_bench -- search_comparison {{ARGS}}
-
-# compare search paths under an external profiler
-[group("dev")]
-bench-search-comparison-profile *ARGS:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    mkdir -p target/profiles
-    if command -v samply >/dev/null 2>&1; then
-        samply record --save-only -o target/profiles/search_comparison.json -- cargo bench -p repo-reaper-core --bench search_bench -- search_comparison {{ARGS}}
-    elif command -v cargo-flamegraph >/dev/null 2>&1; then
-        cargo flamegraph -o target/profiles/search_comparison.svg --bench search_bench -p repo-reaper-core -- search_comparison {{ARGS}}
-    else
-        echo "install samply or cargo-flamegraph to capture benchmark profiles" >&2
-        echo "  cargo install samply" >&2
-        echo "  cargo install flamegraph" >&2
-        exit 1
-    fi
+    mkdir -p target
+    work="$(mktemp -d target/eval.XXXXXXXX)"
+    trap 'rm -rf -- "$work"' EXIT
+    just bench corpus "$work/corpus" >&2
+    cargo run --locked --release -p repo-reaper-cli --bin rr -- --evaluate --eval-data "$work/corpus/eval.json" "$@"

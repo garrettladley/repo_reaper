@@ -1,0 +1,9 @@
+[package]
+name = "repo-reaper-postings-kernel"
+description = "Sorted posting-list set operations, verified with Aeneas and Lean"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

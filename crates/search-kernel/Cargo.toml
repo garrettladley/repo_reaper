@@ -1,0 +1,13 @@
+[package]
+name = "repo-reaper-search-kernel"
+description = "Verified sorted rows, masks and bounded vocabularies"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dev-dependencies]
+hegeltest.workspace = true
+quickcheck.workspace = true
+
+[lints]
+workspace = true

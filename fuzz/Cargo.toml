@@ -1,0 +1,161 @@
+[package]
+name = "repo-reaper-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+repo-reaper-code-intelligence = { path = "../crates/code-intelligence", default-features = false }
+repo-reaper-corpus = { path = "../crates/corpus" }
+repo-reaper-documents = { path = "../crates/documents" }
+repo-reaper-index = { path = "../crates/index", default-features = false, features = ["test-support"] }
+repo-reaper-inverted-file = { path = "../crates/inverted-file" }
+repo-reaper-passages = { path = "../crates/passages" }
+repo-reaper-position-kernel = { path = "../crates/position-kernel" }
+repo-reaper-postings = { path = "../crates/postings" }
+repo-reaper-query = { path = "../crates/query" }
+repo-reaper-ranking = { path = "../crates/ranking" }
+repo-reaper-reader = { path = "../crates/reader" }
+repo-reaper-regex-plan = { path = "../crates/regex-plan" }
+repo-reaper-regex-search = { path = "../crates/regex-search", features = ["test-support"] }
+repo-reaper-rg-input = { path = "../crates/rg-input", features = ["test-support"] }
+repo-reaper-search-kernel = { path = "../crates/search-kernel" }
+repo-reaper-text-kernel = { path = "../crates/text-kernel" }
+repo-reaper-tokenizer = { path = "../crates/tokenizer" }
+repo-reaper-types = { path = "../crates/types" }
+repo-reaper-workload = { path = "../crates/workload" }
+
+arbitrary = { version = "^1.4", features = ["derive"] }
+libfuzzer-sys = "^0.4"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+regex = "^1.12"
+regex-syntax = "^0.8"
+rust-stemmers = "^1.2"
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "ranked_files"
+path = "fuzz_targets/ranked_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stream_matches"
+path = "fuzz_targets/stream_matches.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "passage_windows"
+path = "fuzz_targets/passage_windows.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "verified_rows"
+path = "fuzz_targets/verified_rows.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lexical_hints"
+path = "fuzz_targets/lexical_hints.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "unicode_tokens"
+path = "fuzz_targets/unicode_tokens.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "posting_edits"
+path = "fuzz_targets/posting_edits.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "plan_soundness"
+path = "fuzz_targets/plan_soundness.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "plan_structured"
+path = "fuzz_targets/plan_structured.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "position_windows"
+path = "fuzz_targets/position_windows.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "indexed_matches"
+path = "fuzz_targets/indexed_matches.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "compressed_postings"
+path = "fuzz_targets/compressed_postings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "packed_fields"
+path = "fuzz_targets/packed_fields.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "field_vocabulary"
+path = "fuzz_targets/field_vocabulary.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "generated_search"
+path = "fuzz_targets/generated_search.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "batch_filters"
+path = "fuzz_targets/batch_filters.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "generated_edits"
+path = "fuzz_targets/generated_edits.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,467 @@
+//! Append-only log of file changes, replayed into an index.
+//!
+//! Append an [`IndexEvent`] as each file changes. Later, read the log back and
+//! replay it to bring an older [`InvertedIndex`] up to date without a rebuild.
+//! Events record only which path changed, so replay reads each file as it is
+//! at that moment, not as it was when the event was appended.
+//!
+//! ```
+//! use std::{collections::HashMap, fs, path::Path};
+//!
+//! use repo_reaper_event_log::{IndexEvent, append_event, clear_events, read_events, replay_events};
+//! use repo_reaper_index::InvertedIndex;
+//! use repo_reaper_types::Term;
+//! # use repo_reaper_tokenizer::Config;
+//! # let config = Config {
+//! #     n_grams: 1,
+//! #     stemmer: rust_stemmers::Stemmer::create(rust_stemmers::Algorithm::English),
+//! #     stop_words: Default::default(),
+//! # };
+//!
+//! let source = tempfile::tempdir()?;
+//! let index_dir = tempfile::tempdir()?;
+//! let path = source.path().join("a.rs");
+//! let whole_file = |text: &str| HashMap::from([(Term(text.to_owned()), 1)]);
+//!
+//! fs::write(&path, "old")?;
+//! let mut index = InvertedIndex::new(source.path(), whole_file, None::<&Path>);
+//!
+//! fs::write(&path, "new")?;
+//! append_event(index_dir.path(), &IndexEvent::FileModified { path })?;
+//!
+//! let events = read_events(index_dir.path())?;
+//! replay_events(&mut index, &events, &whole_file, &config, false);
+//! clear_events(index_dir.path())?;
+//!
+//! assert_eq!(index.doc_freq(&Term("old".to_owned())), 0);
+//! assert_eq!(index.doc_freq(&Term("new".to_owned())), 1);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+
+use std::{
+    fs::{self, OpenOptions},
+    io::{self, BufRead, Write},
+    path::{Path, PathBuf},
+};
+
+use repo_reaper_index::InvertedIndex;
+use repo_reaper_tokenizer::Config;
+use repo_reaper_types::Term;
+
+const EVENT_LOG_FILE: &str = "events.jsonl";
+
+/// One change to a source file, stored as a single JSON object per log line.
+///
+/// The path is both where replay reads the file and its key in the index, so
+/// it must match the path the document was indexed under.
+///
+/// ```
+/// use repo_reaper_event_log::IndexEvent;
+///
+/// let event = IndexEvent::FileAdded { path: "src/lib.rs".into() };
+/// let json = serde_json::to_string(&event)?;
+///
+/// assert_eq!(json, r#"{"kind":"file_added","path":"src/lib.rs"}"#);
+/// assert_eq!(serde_json::from_str::<IndexEvent>(&json)?, event);
+/// # Ok::<(), serde_json::Error>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum IndexEvent {
+    /// A file appeared. Replay treats this exactly like [`Self::FileModified`].
+    FileAdded {
+        /// File to read and index.
+        path: PathBuf,
+    },
+    /// A file's content changed. Replay replaces its postings, or removes the
+    /// document if the file can no longer be read.
+    FileModified {
+        /// File to read again and reindex.
+        path: PathBuf,
+    },
+    /// A file went away. Replay removes its document without touching the disk.
+    FileDeleted {
+        /// Path the document was indexed under.
+        path: PathBuf,
+    },
+}
+
+/// Why the log could not be read or written.
+///
+/// ```
+/// use repo_reaper_event_log::{EventLogError, event_log_path, read_events};
+///
+/// let index_dir = tempfile::tempdir()?;
+/// let log = event_log_path(index_dir.path());
+/// std::fs::write(&log, "{\"kind\":\"file_deleted\",\"path\":\"a.rs\"}\nnot json\n")?;
+///
+/// let Err(EventLogError::Json { path, line, .. }) = read_events(index_dir.path()) else {
+///     panic!("the second line is malformed");
+/// };
+/// assert_eq!((path, line), (log, 2));
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[derive(Debug, thiserror::Error)]
+pub enum EventLogError {
+    #[error("event log io failed for {path}: {source}")]
+    /// Creating, opening, reading, writing or clearing the log failed.
+    Io {
+        /// The log file, or the index directory if creating that failed.
+        path: PathBuf,
+        /// The underlying filesystem error.
+        #[source]
+        source: io::Error,
+    },
+    #[error("event log json failed for {path} line {line}: {source}")]
+    /// A line could not be decoded, or an event could not be encoded.
+    Json {
+        /// The log file.
+        path: PathBuf,
+        /// 1-based line that failed to decode, or 0 when encoding failed.
+        line: usize,
+        /// The underlying JSON error.
+        #[source]
+        source: serde_json::Error,
+    },
+}
+
+/// Returns where the log lives inside `index_dir`. Does not touch the disk.
+///
+/// ```
+/// use std::path::Path;
+///
+/// use repo_reaper_event_log::event_log_path;
+///
+/// let log = event_log_path(Path::new(".index"));
+/// assert_eq!(log, Path::new(".index/events.jsonl"));
+/// ```
+pub fn event_log_path(index_dir: &Path) -> PathBuf {
+    index_dir.join(EVENT_LOG_FILE)
+}
+
+/// Adds one event to the end of the log, creating `index_dir` and the log file
+/// if they are missing.
+///
+/// The event is encoded before anything is created or written, so one that
+/// cannot be encoded leaves the log unchanged. The write itself is neither
+/// atomic nor synced to disk, and concurrent writers can interleave. A crash or
+/// full disk may leave a partial line, which makes later [`read_events`] calls
+/// fail rather than skip a lost event.
+///
+/// # Errors
+///
+/// [`EventLogError::Json`] with line 0 if the event cannot be encoded because
+/// its path is not valid UTF-8. [`EventLogError::Io`] if the directory or file
+/// cannot be created or opened, or the event cannot be written.
+///
+/// ```
+/// use repo_reaper_event_log::{IndexEvent, append_event, read_events};
+///
+/// let root = tempfile::tempdir()?;
+/// let index_dir = root.path().join("not/created/yet");
+/// let added = IndexEvent::FileAdded { path: "a.rs".into() };
+/// let deleted = IndexEvent::FileDeleted { path: "a.rs".into() };
+///
+/// append_event(&index_dir, &added)?;
+/// append_event(&index_dir, &deleted)?;
+///
+/// assert_eq!(read_events(&index_dir)?, [added, deleted]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn append_event(index_dir: &Path, event: &IndexEvent) -> Result<(), EventLogError> {
+    let path = event_log_path(index_dir);
+    let mut line = serde_json::to_vec(event).map_err(|source| EventLogError::Json {
+        path: path.clone(),
+        line: 0,
+        source,
+    })?;
+    line.push(b'\n');
+
+    fs::create_dir_all(index_dir).map_err(|source| EventLogError::Io {
+        path: index_dir.to_path_buf(),
+        source,
+    })?;
+    let mut file = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&path)
+        .map_err(|source| EventLogError::Io {
+            path: path.clone(),
+            source,
+        })?;
+    file.write_all(&line)
+        .map_err(|source| EventLogError::Io { path, source })
+}
+
+/// Reads every event, oldest first. A missing log is an empty one, and blank
+/// lines are skipped.
+///
+/// # Errors
+///
+/// [`EventLogError::Io`] if the log cannot be read, or [`EventLogError::Json`]
+/// at the first malformed line. Events before that line are not returned.
+///
+/// ```
+/// use repo_reaper_event_log::{IndexEvent, append_event, read_events};
+///
+/// let index_dir = tempfile::tempdir()?;
+/// assert_eq!(read_events(index_dir.path())?, []);
+///
+/// let event = IndexEvent::FileModified { path: "src/lib.rs".into() };
+/// append_event(index_dir.path(), &event)?;
+/// assert_eq!(read_events(index_dir.path())?, [event]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn read_events(index_dir: &Path) -> Result<Vec<IndexEvent>, EventLogError> {
+    let path = event_log_path(index_dir);
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+
+    let file = fs::File::open(&path).map_err(|source| EventLogError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    let mut events = Vec::new();
+    for (line_idx, line) in io::BufReader::new(file).lines().enumerate() {
+        let line = line.map_err(|source| EventLogError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let event = serde_json::from_str(&line).map_err(|source| EventLogError::Json {
+            path: path.clone(),
+            line: line_idx + 1,
+            source,
+        })?;
+        events.push(event);
+    }
+    Ok(events)
+}
+
+/// Empties the log, creating the file if it is missing.
+///
+/// Call this once the replayed index is saved; until then the log is the only
+/// record of those changes.
+///
+/// # Errors
+///
+/// [`EventLogError::Io`] if the file cannot be written. Unlike
+/// [`append_event`], this fails if `index_dir` does not exist.
+///
+/// ```
+/// use repo_reaper_event_log::{IndexEvent, append_event, clear_events, event_log_path, read_events};
+///
+/// let index_dir = tempfile::tempdir()?;
+/// append_event(index_dir.path(), &IndexEvent::FileDeleted { path: "a.rs".into() })?;
+///
+/// clear_events(index_dir.path())?;
+///
+/// assert_eq!(read_events(index_dir.path())?, []);
+/// assert!(event_log_path(index_dir.path()).exists());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn clear_events(index_dir: &Path) -> Result<(), EventLogError> {
+    let path = event_log_path(index_dir);
+    fs::write(&path, b"").map_err(|source| EventLogError::Io { path, source })
+}
+
+/// Applies events to `index` in slice order, as repeated [`apply_event`] calls.
+///
+/// Each added or modified event reads its file again, so a path that appears
+/// several times is indexed several times and ends in its current state.
+///
+/// ```
+/// use std::{collections::HashMap, fs, path::Path};
+///
+/// use repo_reaper_event_log::{IndexEvent, replay_events};
+/// use repo_reaper_index::InvertedIndex;
+/// use repo_reaper_types::Term;
+/// # use repo_reaper_tokenizer::Config;
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: rust_stemmers::Stemmer::create(rust_stemmers::Algorithm::English),
+/// #     stop_words: Default::default(),
+/// # };
+///
+/// let source = tempfile::tempdir()?;
+/// let (kept, dropped) = (source.path().join("kept.rs"), source.path().join("dropped.rs"));
+/// let whole_file = |text: &str| HashMap::from([(Term(text.to_owned()), 1)]);
+/// let mut index = InvertedIndex::new(source.path(), whole_file, None::<&Path>);
+/// fs::write(&kept, "kept")?;
+/// fs::write(&dropped, "dropped")?;
+///
+/// let events = [
+///     IndexEvent::FileAdded { path: kept.clone() },
+///     IndexEvent::FileAdded { path: dropped.clone() },
+///     IndexEvent::FileDeleted { path: dropped.clone() },
+/// ];
+/// replay_events(&mut index, &events, &whole_file, &config, false);
+///
+/// assert_eq!(index.num_docs(), 1);
+/// assert!(index.doc_id(&kept).is_some());
+/// assert!(index.doc_id(&dropped).is_none());
+/// # Ok::<(), std::io::Error>(())
+/// ```
+pub fn replay_events<F>(
+    index: &mut InvertedIndex,
+    events: &[IndexEvent],
+    transform_fn: &F,
+    config: &Config,
+    fielded: bool,
+) where
+    F: Fn(&str) -> std::collections::HashMap<Term, u32> + Sync,
+{
+    for event in events {
+        apply_event(index, event, transform_fn, config, fielded);
+    }
+}
+
+/// Applies one event to `index`, reading the file from disk if it was added or
+/// modified. A file that cannot be read is removed from the index, not reported.
+///
+/// With `fielded`, the file is analyzed using `config` and `transform_fn` is
+/// ignored. Otherwise `transform_fn` maps the content to term counts and
+/// `config` is ignored. Pass the same choice the index was built with.
+///
+/// ```
+/// use std::{collections::HashMap, fs, path::Path};
+///
+/// use repo_reaper_event_log::{IndexEvent, apply_event};
+/// use repo_reaper_index::InvertedIndex;
+/// use repo_reaper_types::Term;
+/// # use repo_reaper_tokenizer::Config;
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: rust_stemmers::Stemmer::create(rust_stemmers::Algorithm::English),
+/// #     stop_words: Default::default(),
+/// # };
+///
+/// let source = tempfile::tempdir()?;
+/// let path = source.path().join("a.rs");
+/// let whole_file = |text: &str| HashMap::from([(Term(text.to_owned()), 1)]);
+/// let mut index = InvertedIndex::new(source.path(), whole_file, None::<&Path>);
+///
+/// fs::write(&path, "hello")?;
+/// let added = IndexEvent::FileAdded { path: path.clone() };
+/// apply_event(&mut index, &added, &whole_file, &config, false);
+/// assert_eq!(index.doc_freq(&Term("hello".to_owned())), 1);
+///
+/// fs::remove_file(&path)?;
+/// apply_event(&mut index, &added, &whole_file, &config, false);
+/// assert_eq!(index.num_docs(), 0);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+pub fn apply_event<F>(
+    index: &mut InvertedIndex,
+    event: &IndexEvent,
+    transform_fn: &F,
+    config: &Config,
+    fielded: bool,
+) where
+    F: Fn(&str) -> std::collections::HashMap<Term, u32> + Sync,
+{
+    match event {
+        IndexEvent::FileAdded { path } | IndexEvent::FileModified { path } => {
+            if fielded {
+                index.update_fielded(path, config);
+            } else {
+                index.update(path, transform_fn);
+            }
+        }
+        IndexEvent::FileDeleted { path } => index.remove_document(path),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::HashMap, fs};
+
+    use repo_reaper_index::InvertedIndex;
+    use repo_reaper_tokenizer::Config;
+    use repo_reaper_types::Term;
+
+    use super::{
+        EventLogError, IndexEvent, append_event, clear_events, event_log_path, read_events,
+        replay_events,
+    };
+
+    fn transform(content: &str) -> HashMap<Term, u32> {
+        content
+            .split_whitespace()
+            .fold(HashMap::new(), |mut acc, word| {
+                *acc.entry(Term(word.to_string())).or_insert(0) += 1;
+                acc
+            })
+    }
+
+    fn config() -> Config {
+        Config {
+            n_grams: 1,
+            stemmer: rust_stemmers::Stemmer::create(rust_stemmers::Algorithm::English),
+            stop_words: Default::default(),
+        }
+    }
+
+    #[test]
+    fn event_log_replays_updates_in_order() {
+        let source = tempfile::tempdir().unwrap();
+        let index_dir = tempfile::tempdir().unwrap();
+        let path = source.path().join("a.rs");
+        fs::write(&path, "old").unwrap();
+        let mut index = InvertedIndex::new(source.path(), transform, None::<&std::path::Path>);
+        fs::write(&path, "new").unwrap();
+
+        append_event(index_dir.path(), &IndexEvent::FileModified { path }).unwrap();
+        let events = read_events(index_dir.path()).unwrap();
+        replay_events(&mut index, &events, &transform, &config(), false);
+
+        assert!(index.get_postings(&Term("old".to_string())).is_none());
+        assert!(index.get_postings(&Term("new".to_string())).is_some());
+    }
+
+    #[test]
+    fn clearing_events_compacts_replay_log() {
+        let index_dir = tempfile::tempdir().unwrap();
+        append_event(
+            index_dir.path(),
+            &IndexEvent::FileDeleted {
+                path: "a.rs".into(),
+            },
+        )
+        .unwrap();
+
+        clear_events(index_dir.path()).unwrap();
+
+        assert!(read_events(index_dir.path()).unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_serialization_leaves_the_log_unchanged() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let index_dir = tempfile::tempdir().unwrap();
+        let log = event_log_path(index_dir.path());
+        let before = IndexEvent::FileAdded {
+            path: "a.rs".into(),
+        };
+        let unencodable = IndexEvent::FileModified {
+            path: OsStr::from_bytes(b"x\xff").into(),
+        };
+        let after = IndexEvent::FileDeleted {
+            path: "a.rs".into(),
+        };
+        append_event(index_dir.path(), &before).unwrap();
+        let contents = fs::read(&log).unwrap();
+
+        let error = append_event(index_dir.path(), &unencodable).unwrap_err();
+
+        assert!(matches!(error, EventLogError::Json { path, line: 0, .. } if path == log));
+        assert_eq!(fs::read(&log).unwrap(), contents);
+        append_event(index_dir.path(), &after).unwrap();
+        assert_eq!(read_events(index_dir.path()).unwrap(), [before, after]);
+    }
+}

@@ -1,0 +1,44 @@
+[package]
+name = "repo-reaper-cache"
+description = "Incremental, selectively loaded ranked search snapshots"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+tracing = [
+    "dep:tracing",
+    "repo-reaper-corpus/tracing",
+    "repo-reaper-documents/tracing",
+    "repo-reaper-index/tracing",
+    "repo-reaper-reader/tracing",
+    "repo-reaper-snapshot/tracing",
+    "repo-reaper-tokenizer/tracing",
+]
+
+[dependencies]
+repo-reaper-corpus.workspace = true
+repo-reaper-documents.workspace = true
+repo-reaper-index.workspace = true
+repo-reaper-postings.workspace = true
+repo-reaper-reader.workspace = true
+repo-reaper-snapshot.workspace = true
+repo-reaper-tokenizer.workspace = true
+repo-reaper-types.workspace = true
+
+blake3.workspace = true
+postcard.workspace = true
+rayon.workspace = true
+serde.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tracing = { workspace = true, optional = true }
+
+[dev-dependencies]
+repo-reaper-query.workspace = true
+repo-reaper-ranking.workspace = true
+
+rust-stemmers.workspace = true
+
+[lints]
+workspace = true

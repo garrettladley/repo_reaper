@@ -1,27 +1,24 @@
 use std::{
     fs::{self, File},
+    io::{self, BufWriter, Write},
     path::Path,
     process::Command as ProcessCommand,
 };
 
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
-use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
-use repo_reaper_core::{
-    config::Config as ReaperConfig,
-    evaluation::{
-        Evaluation, EvaluationCorpus, EvaluationData, EvaluationReport, RawEvaluationData, TestSet,
-        dataset::Relevance,
-        metrics::{GroundednessResult, TestQuery, TokenEfficiencyEvaluation},
-    },
-    index::InvertedIndex,
-    query::QueryExpansionConfig,
-    ranking::{
-        RankingAlgo,
-        features::{JsonlFeatureSink, export_evaluation_features_to_sink},
-    },
-    tokenizer::n_gram_transform,
+use rayon::iter::{IndexedParallelIterator, IntoParallelRefIterator, ParallelIterator};
+use repo_reaper_corpus::FileSystemIndexCorpus;
+use repo_reaper_evaluation::{
+    Evaluation, EvaluationCorpus, EvaluationData, EvaluationReport, RawEvaluationData, TestSet,
+    dataset::Relevance,
+    features::{JsonlFeatureSink, export_evaluation_features_to_sink},
+    metrics::{GroundednessResult, TestQuery, TokenEfficiencyEvaluation},
 };
+use repo_reaper_index::InvertedIndex;
+use repo_reaper_query::QueryExpansionConfig;
+use repo_reaper_ranking::RankingAlgo;
+use repo_reaper_tokenizer::Config as ReaperConfig;
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub(crate) enum EvalOutputFormat {
@@ -52,6 +49,7 @@ struct QueryEvaluationDelta {
 struct EvaluationDelta {
     precision_at_k: MetricDelta,
     recall_at_k: MetricDelta,
+    f1_at_k: Option<MetricDelta>,
     mean_average_precision: MetricDelta,
     mean_reciprocal_rank: MetricDelta,
     normalized_discounted_cumulative_gain: MetricDelta,
@@ -93,13 +91,12 @@ struct TokenEfficiencyComparison {
     current_evidence_density: f64,
 }
 
-pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Result<()> {
-    let file_content = fs::read_to_string(&args.eval_data).with_context(|| {
-        format!(
-            "failed to read evaluation data from {}",
-            args.eval_data.display()
-        )
-    })?;
+pub(crate) fn evaluate(data: &Path, args: &crate::Args, config: &ReaperConfig) -> Result<()> {
+    if args.eval_passages && !matches!(args.eval_format, EvalOutputFormat::Json) {
+        bail!("--eval-passages requires --eval-format json");
+    }
+    let file_content = fs::read_to_string(data)
+        .with_context(|| format!("failed to read evaluation data from {}", data.display()))?;
 
     let raw_evaluation_data: RawEvaluationData = serde_json::from_str(&file_content)
         .context("failed to deserialize evaluation JSON data")?;
@@ -143,15 +140,31 @@ pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Re
         }
     };
 
-    let inverted_index = if args.ranking_algorithm.needs_fielded_index() {
-        InvertedIndex::new_fielded(index_root.as_path(), config, Some(index_root.as_path()))
-    } else {
-        InvertedIndex::new(
-            index_root.as_path(),
-            |content: &str| n_gram_transform(content, config),
-            Some(index_root.as_path()),
-        )
+    crate::root::check(&index_root)?;
+
+    let terms = crate::ranked::field_terms(
+        &args.ranking_algorithm,
+        args.feedback_expansion,
+        evaluation_data
+            .examples
+            .iter()
+            .map(|example| &example.query),
+    );
+    let corpus = FileSystemIndexCorpus::new(&index_root, Some(&index_root))
+        .with_respect_gitignore(args.respect_gitignore);
+    let build = InvertedIndex::with_terms(
+        &corpus,
+        config,
+        args.ranking_algorithm.index_mode(),
+        terms.as_ref(),
+    );
+    let coverage = CorpusCoverage {
+        indexed_documents: build.report.indexed_document_count,
+        skipped_documents: build.report.skipped_document_count(),
+        respect_gitignore: args.respect_gitignore,
     };
+    drop(build.report);
+    let inverted_index = build.index;
 
     let queries = evaluation_data
         .examples
@@ -202,13 +215,16 @@ pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Re
     .evaluate_report(&inverted_index, args.top_n);
 
     if let Some(path) = &args.export_features {
+        let file = File::create(path)
+            .with_context(|| format!("failed to create feature export at {}", path.display()))?;
         write_feature_export(
-            path,
+            file,
             &inverted_index,
             &args.ranking_algorithm,
             &evaluation_data,
             args.top_n,
-        )?;
+        )
+        .with_context(|| format!("failed to write feature export at {}", path.display()))?;
     }
 
     if let Some(baseline_path) = &args.eval_compare {
@@ -217,15 +233,17 @@ pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Re
         comparison.file_retrieval.regressions =
             collect_regressions(&comparison, args.eval_regression_threshold);
 
-        match args.eval_format {
-            EvalOutputFormat::Pretty => print_evaluation_comparison(&comparison),
+        let mut out = io::stdout().lock();
+        let printed = match args.eval_format {
+            EvalOutputFormat::Pretty => print_evaluation_comparison(&mut out, &comparison),
             EvalOutputFormat::Json => {
                 let json = serde_json::to_string_pretty(&comparison)
                     .context("failed to serialize evaluation comparison")?;
-                println!("{json}");
+                writeln!(out, "{json}")
             }
-        }
+        };
 
+        // A broken pipe on stdout must not hide a failed regression check.
         if !comparison.file_retrieval.regressions.is_empty() {
             bail!(
                 "evaluation regressed beyond threshold {}: {}",
@@ -243,35 +261,102 @@ pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Re
             );
         }
 
-        return Ok(());
+        return Ok(printed?);
     }
 
+    let mut json_report = JsonReport {
+        report: &evaluation_report,
+        corpus: coverage,
+        passages: None,
+    };
+    let mut out = io::stdout().lock();
     match args.eval_format {
-        EvalOutputFormat::Pretty => print_pretty_evaluation(&evaluation_report),
+        EvalOutputFormat::Pretty => print_pretty_evaluation(&mut out, &evaluation_report)?,
+        EvalOutputFormat::Json if args.eval_passages => {
+            let scope = repo_reaper_rg_input::Scope::new(&index_root)?;
+            let passages = evaluation_data
+                .examples
+                .par_iter()
+                .zip(&evaluation_report.file_retrieval.queries)
+                .map(|(example, result)| {
+                    let query =
+                        crate::ranked::effective_query(args, &inverted_index, &example.query);
+                    let plan = crate::ranked::passage_plan(args, &inverted_index, &query, config);
+                    let mut budget = args.line_budget(result.retrieved_docs.len());
+                    result
+                        .retrieved_docs
+                        .iter()
+                        .map(|path| {
+                            let lines = budget.limit();
+                            if lines == 0 {
+                                return Ok(None);
+                            }
+                            let source = scope.read(path)?;
+                            let analyzer = crate::ranked::analyzer(&args.ranking_algorithm);
+                            let excerpt = plan.select_in(path, 1, &source, analyzer, lines);
+                            budget.consume(excerpt.as_ref().map_or(0, |p| p.lines()));
+                            Ok(excerpt.map(|p| PredictedRange {
+                                start: p.start,
+                                end: p.end,
+                                start_byte: p.start_byte,
+                                end_byte: p.end_byte,
+                            }))
+                        })
+                        .collect::<Result<Vec<_>>>()
+                })
+                .collect::<Result<Vec<_>>>()?;
+            json_report.passages = Some(passages);
+            serde_json::to_writer(out, &json_report)?;
+        }
         EvalOutputFormat::Json => {
-            let json = serde_json::to_string_pretty(&evaluation_report)
+            let json = serde_json::to_string_pretty(&json_report)
                 .context("failed to serialize evaluation report")?;
-            println!("{json}");
+            writeln!(out, "{json}")?;
         }
     }
 
     Ok(())
 }
 
-fn print_pretty_evaluation(evaluation: &repo_reaper_core::evaluation::metrics::EvaluationReport) {
-    println!("{}", evaluation.file_retrieval.aggregate);
-    println!("\ngroundedness:");
-    println!("{}", evaluation.evidence.groundedness);
-    println!("\ntoken efficiency:");
-    println!("{}", evaluation.evidence.token_efficiency);
+#[derive(serde::Serialize)]
+struct PredictedRange {
+    start: usize,
+    end: usize,
+    start_byte: usize,
+    end_byte: usize,
+}
+
+#[derive(serde::Serialize)]
+struct CorpusCoverage {
+    indexed_documents: usize,
+    skipped_documents: usize,
+    respect_gitignore: bool,
+}
+
+#[derive(serde::Serialize)]
+struct JsonReport<'a> {
+    #[serde(flatten)]
+    report: &'a EvaluationReport,
+    corpus: CorpusCoverage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    passages: Option<Vec<Vec<Option<PredictedRange>>>>,
+}
+
+fn print_pretty_evaluation(out: &mut impl Write, evaluation: &EvaluationReport) -> io::Result<()> {
+    writeln!(out, "{}", evaluation.file_retrieval.aggregate)?;
+    writeln!(out, "\ngroundedness:")?;
+    writeln!(out, "{}", evaluation.evidence.groundedness)?;
+    writeln!(out, "\ntoken efficiency:")?;
+    writeln!(out, "{}", evaluation.evidence.token_efficiency)?;
 
     if evaluation.file_retrieval.slices.is_empty() {
-        return;
+        return Ok(());
     }
 
-    println!("\nquery-shape slices:");
+    writeln!(out, "\nquery-shape slices:")?;
     for slice in &evaluation.file_retrieval.slices {
-        println!(
+        writeln!(
+            out,
             "  {shape} ({family}, n={count}): MAP@{k}: {map:.4}, MRR@{k}: {mrr:.4}, NDCG@{k}: {ndcg:.4}",
             shape = slice.query_shape,
             family = slice.metric_family,
@@ -280,8 +365,9 @@ fn print_pretty_evaluation(evaluation: &repo_reaper_core::evaluation::metrics::E
             map = slice.metrics.mean_average_precision,
             mrr = slice.metrics.mean_reciprocal_rank,
             ndcg = slice.metrics.normalized_discounted_cumulative_gain,
-        );
+        )?;
     }
+    Ok(())
 }
 
 fn read_evaluation_baseline(path: &Path) -> Result<EvaluationReport> {
@@ -296,40 +382,38 @@ fn read_evaluation_baseline(path: &Path) -> Result<EvaluationReport> {
         .context("failed to parse eval baseline as an evaluation report or legacy aggregate")?;
 
     Ok(EvaluationReport {
-        file_retrieval: repo_reaper_core::evaluation::metrics::FileRetrievalReport {
+        file_retrieval: repo_reaper_evaluation::metrics::FileRetrievalReport {
             aggregate,
             slices: Vec::new(),
             queries: Vec::new(),
         },
-        evidence: repo_reaper_core::evaluation::metrics::EvidenceReport {
-            status: repo_reaper_core::evaluation::metrics::EvidenceReportStatus::NotScored,
+        evidence: repo_reaper_evaluation::metrics::EvidenceReport {
+            status: repo_reaper_evaluation::metrics::EvidenceReportStatus::NotScored,
             queries_with_evidence: 0,
             total_evidence_spans: 0,
-            groundedness: repo_reaper_core::evaluation::metrics::GroundednessEvaluation::default(),
+            groundedness: repo_reaper_evaluation::metrics::GroundednessEvaluation::default(),
             token_efficiency: TokenEfficiencyEvaluation::default(),
         },
     })
 }
 
 fn write_feature_export(
-    path: &Path,
+    writer: impl Write,
     inverted_index: &InvertedIndex,
     ranking_algorithm: &RankingAlgo,
     evaluation_data: &EvaluationData,
     top_n: usize,
 ) -> Result<()> {
-    let file = File::create(path)
-        .with_context(|| format!("failed to create feature export at {}", path.display()))?;
-    let mut sink = JsonlFeatureSink::new(file);
+    let mut output = BufWriter::new(writer);
+    let mut sink = JsonlFeatureSink::new(&mut output);
     export_evaluation_features_to_sink(
         &mut sink,
         inverted_index,
         ranking_algorithm,
         evaluation_data,
         top_n,
-    )
-    .context("failed to write feature export")?;
-    Ok(())
+    )?;
+    output.flush().context("failed to flush feature export")
 }
 
 fn compare_evaluation_reports(
@@ -398,6 +482,9 @@ fn compare_evaluations(baseline: &Evaluation, current: &Evaluation) -> Evaluatio
     EvaluationDelta {
         precision_at_k: metric_delta(baseline.precision_at_k, current.precision_at_k),
         recall_at_k: metric_delta(baseline.recall_at_k, current.recall_at_k),
+        // Legacy reports can have positive precision but no recorded macro F1.
+        f1_at_k: (baseline.f1_at_k > 0.0 || baseline.precision_at_k == 0.0)
+            .then(|| metric_delta(baseline.f1_at_k, current.f1_at_k)),
         mean_average_precision: metric_delta(
             baseline.mean_average_precision,
             current.mean_average_precision,
@@ -452,6 +539,10 @@ fn push_key_metric_regressions(
 ) {
     for (metric, value) in [
         ("recall_at_k", delta.recall_at_k.delta),
+        (
+            "f1_at_k",
+            delta.f1_at_k.as_ref().map_or(0.0, |metric| metric.delta),
+        ),
         ("mean_average_precision", delta.mean_average_precision.delta),
         ("mean_reciprocal_rank", delta.mean_reciprocal_rank.delta),
         (
@@ -469,50 +560,66 @@ fn push_key_metric_regressions(
     }
 }
 
-fn print_evaluation_comparison(comparison: &EvaluationComparison) {
-    println!("file retrieval aggregate deltas:");
-    print_metric_delta("P", &comparison.file_retrieval.aggregate.precision_at_k);
-    print_metric_delta("R", &comparison.file_retrieval.aggregate.recall_at_k);
+fn print_evaluation_comparison(
+    out: &mut impl Write,
+    comparison: &EvaluationComparison,
+) -> io::Result<()> {
+    writeln!(out, "file retrieval aggregate deltas:")?;
     print_metric_delta(
+        out,
+        "P",
+        &comparison.file_retrieval.aggregate.precision_at_k,
+    )?;
+    print_metric_delta(out, "R", &comparison.file_retrieval.aggregate.recall_at_k)?;
+    if let Some(f1) = &comparison.file_retrieval.aggregate.f1_at_k {
+        print_metric_delta(out, "F1", f1)?;
+    }
+    print_metric_delta(
+        out,
         "MAP",
         &comparison.file_retrieval.aggregate.mean_average_precision,
-    );
+    )?;
     print_metric_delta(
+        out,
         "MRR",
         &comparison.file_retrieval.aggregate.mean_reciprocal_rank,
-    );
+    )?;
     print_metric_delta(
+        out,
         "NDCG",
         &comparison
             .file_retrieval
             .aggregate
             .normalized_discounted_cumulative_gain,
-    );
+    )?;
 
     if comparison.file_retrieval.queries.is_empty() {
-        println!("per-query deltas: no comparable query baselines");
+        writeln!(out, "per-query deltas: no comparable query baselines")?;
     } else {
-        println!("per-query deltas:");
+        writeln!(out, "per-query deltas:")?;
         for query in &comparison.file_retrieval.queries {
-            println!("  {}", query.query);
-            print_metric_delta("  MAP", &query.metrics.mean_average_precision);
-            print_metric_delta("  MRR", &query.metrics.mean_reciprocal_rank);
+            writeln!(out, "  {}", query.query)?;
+            print_metric_delta(out, "  MAP", &query.metrics.mean_average_precision)?;
+            print_metric_delta(out, "  MRR", &query.metrics.mean_reciprocal_rank)?;
             print_metric_delta(
+                out,
                 "  NDCG",
                 &query.metrics.normalized_discounted_cumulative_gain,
-            );
+            )?;
         }
     }
 
-    println!(
+    writeln!(
+        out,
         "evidence metrics: {} (queries with evidence: {} -> {}, spans: {} -> {})",
         comparison.evidence.status,
         comparison.evidence.baseline_queries_with_evidence,
         comparison.evidence.current_queries_with_evidence,
         comparison.evidence.baseline_total_evidence_spans,
         comparison.evidence.current_total_evidence_spans
-    );
-    println!(
+    )?;
+    writeln!(
+        out,
         "token efficiency: returned bytes {} -> {}, estimated tokens {} -> {}, evidence density {:.4} -> {:.4}",
         comparison.evidence.token_efficiency.baseline_returned_bytes,
         comparison.evidence.token_efficiency.current_returned_bytes,
@@ -532,16 +639,17 @@ fn print_evaluation_comparison(comparison: &EvaluationComparison) {
             .evidence
             .token_efficiency
             .current_evidence_density
-    );
+    )
 }
 
-fn print_metric_delta(name: &str, delta: &MetricDelta) {
-    println!(
+fn print_metric_delta(out: &mut impl Write, name: &str, delta: &MetricDelta) -> io::Result<()> {
+    writeln!(
+        out,
         "  {name}: {baseline:.4} -> {current:.4} ({delta:+.4})",
         baseline = delta.baseline,
         current = delta.current,
         delta = delta.delta
-    );
+    )
 }
 
 fn prepare_git_eval_workdir(path: &Path, fresh: bool) -> Result<()> {
@@ -588,6 +696,36 @@ fn ensure_command_succeeded(command: &str, output: std::process::Output) -> Resu
 #[cfg(test)]
 mod tests {
     use super::prepare_git_eval_workdir;
+
+    #[test]
+    fn feature_export_reports_delayed_write_errors() {
+        use std::io::{self, Write};
+
+        use super::{EvaluationCorpus, EvaluationData, InvertedIndex, RankingAlgo};
+
+        struct FlushFails;
+
+        impl Write for FlushFails {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::Error::other("delayed failure"))
+            }
+        }
+
+        let data = EvaluationData {
+            corpus: EvaluationCorpus::Tree {
+                root: Default::default(),
+            },
+            examples: Vec::new(),
+        };
+        let index = InvertedIndex::from_parts(Default::default(), Default::default());
+        let error = super::write_feature_export(FlushFails, &index, &RankingAlgo::Code, &data, 10)
+            .unwrap_err();
+        assert_eq!(error.root_cause().to_string(), "delayed failure");
+    }
 
     #[test]
     fn prepare_git_eval_workdir_allows_missing_directory() {

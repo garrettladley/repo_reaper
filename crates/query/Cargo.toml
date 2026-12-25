@@ -1,0 +1,25 @@
+[package]
+name = "repo-reaper-query"
+description = "Query analysis and expansion"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+tracing = ["dep:tracing", "repo-reaper-tokenizer/tracing"]
+
+[dependencies]
+repo-reaper-tokenizer.workspace = true
+repo-reaper-types.workspace = true
+
+serde.workspace = true
+tracing = { workspace = true, optional = true }
+
+[dev-dependencies]
+quickcheck.workspace = true
+rayon.workspace = true
+rust-stemmers.workspace = true
+stop-words.workspace = true
+
+[lints]
+workspace = true

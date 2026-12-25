@@ -1,0 +1,88 @@
+name: Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # One job per dependency of the `verify` recipe.
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      proofs: ${{ steps.plan.outputs.proofs }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - id: plan
+        shell: bash
+        run: |
+          proofs="$(just matrix verify)"
+          echo "proofs=$proofs" | tee -a "$GITHUB_OUTPUT"
+
+  proof:
+    name: just ${{ matrix.check }}
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ${{ fromJSON(needs.plan.outputs.proofs) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - uses: actions/cache@v6
+        with:
+          path: |
+            .tools
+            verification/aeneas/.lake
+          key: ${{ matrix.check }}-${{ runner.os }}-${{ hashFiles('verification/**/*.py', 'verification/*/justfile', 'verification/*/lake-manifest.json', 'verification/*/lean-toolchain') }}
+      - run: just ${{ matrix.check }}
+
+  # Every target in fuzz/Cargo.toml, built once and fuzzed one per core.
+  fuzz:
+    name: just fuzz all
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz,just
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: just fuzz all 120
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts
+
+  # The required check: fails unless every proof and fuzz target passed.
+  verification:
+    name: Verification
+    needs: [plan, proof, fuzz]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.plan.result }} ${{ needs.proof.result }} ${{ needs.fuzz.result }}" = "success success success"

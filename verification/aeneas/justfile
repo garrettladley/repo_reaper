@@ -1,0 +1,17 @@
+set positional-arguments
+set working-directory := '../..'
+
+[private]
+default:
+    @just --list aeneas
+
+# run the proofs, then check that they reject known bugs
+check: proofs mutants
+
+# check the proofs. Pass --update to regenerate the Lean first
+proofs *ARGS:
+    uv run --locked --no-dev -m verification.aeneas.proofs "$@"
+
+# check that the proofs reject known bugs
+mutants:
+    uv run --locked --no-dev -m verification.aeneas.mutants

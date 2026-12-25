@@ -1,48 +1,86 @@
 [package]
 name = "repo-reaper-core"
-version = "0.1.0"
-edition = "2024"
-license = "MIT"
+description = "Re-exports of the search crates, with their benchmarks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 
 [features]
 default = ["tree-sitter"]
+tracing = [
+    "repo-reaper-code-intelligence/tracing",
+    "repo-reaper-corpus/tracing",
+    "repo-reaper-documents/tracing",
+    "repo-reaper-engine/tracing",
+    "repo-reaper-evaluation/tracing",
+    "repo-reaper-event-log/tracing",
+    "repo-reaper-index/tracing",
+    "repo-reaper-inverted-file/tracing",
+    "repo-reaper-passages/tracing",
+    "repo-reaper-query/tracing",
+    "repo-reaper-ranking/tracing",
+    "repo-reaper-reader/tracing",
+    "repo-reaper-regex-search/tracing",
+    "repo-reaper-snapshot/tracing",
+    "repo-reaper-tokenizer/tracing",
+]
 tree-sitter = [
-    "dep:tree-sitter",
-    "dep:tree-sitter-rust",
-    "dep:tree-sitter-python",
-    "dep:tree-sitter-javascript",
-    "dep:tree-sitter-typescript",
-    "dep:tree-sitter-go",
-    "dep:tree-sitter-md-025",
+    "repo-reaper-code-intelligence/tree-sitter",
+    "repo-reaper-index/tree-sitter",
 ]
 
-[lints]
-workspace = true
-
 [dependencies]
-ignore = "^0.4"
-rust-stemmers = "^1.2"
-stop-words = "^0.10"
-serde = { version = "^1.0", features = ["derive"] }
-serde_json = "^1.0"
-rayon = "^1.11"
-url = "^2.5"
-dashmap = "^6"
-thiserror = "^2.0"
-regex = "^1.12"
-memmap2 = "^0.9"
-tree-sitter = { version = "0.25", optional = true }
-tree-sitter-rust = { version = "0.24.2", optional = true }
-tree-sitter-python = { version = "0.25.0", optional = true }
-tree-sitter-javascript = { version = "0.25.0", optional = true }
-tree-sitter-typescript = { version = "0.23.2", optional = true }
-tree-sitter-go = { version = "0.25.0", optional = true }
-tree-sitter-md-025 = { version = "0.5.6", optional = true, features = ["parser"] }
+repo-reaper-code-intelligence.workspace = true
+repo-reaper-corpus.workspace = true
+repo-reaper-documents.workspace = true
+repo-reaper-engine.workspace = true
+repo-reaper-evaluation.workspace = true
+repo-reaper-event-log.workspace = true
+repo-reaper-index.workspace = true
+repo-reaper-inverted-file.workspace = true
+repo-reaper-passages.workspace = true
+repo-reaper-position-kernel.workspace = true
+repo-reaper-postings.workspace = true
+repo-reaper-query.workspace = true
+repo-reaper-ranking.workspace = true
+repo-reaper-reader.workspace = true
+repo-reaper-regex-search.workspace = true
+repo-reaper-snapshot.workspace = true
+repo-reaper-tokenizer.workspace = true
+repo-reaper-types.workspace = true
 
 [dev-dependencies]
-criterion = "^0.5"
-tempfile = "^3"
+repo-reaper-cache.workspace = true
+repo-reaper-rg-input.workspace = true
+repo-reaper-workload.workspace = true
+
+anyhow.workspace = true
+blake3.workspace = true
+clap.workspace = true
+criterion.workspace = true
+rayon.workspace = true
+regex.workspace = true
+rust-stemmers.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+stop-words.workspace = true
+tempfile.workspace = true
+
+[[example]]
+name = "perf_fuzz"
+test = true
 
 [[bench]]
 name = "search_bench"
 harness = false
+
+[[bench]]
+name = "scale"
+harness = false
+
+[[bench]]
+name = "replay"
+harness = false
+
+[lints]
+workspace = true

@@ -1,0 +1,20 @@
+[package]
+name = "repo-reaper-workload"
+description = "Generate seeded source trees and search workloads"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+aho-corasick.workspace = true
+blake3.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+quickcheck.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

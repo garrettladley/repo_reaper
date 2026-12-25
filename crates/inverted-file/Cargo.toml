@@ -1,0 +1,28 @@
+[package]
+name = "repo-reaper-inverted-file"
+description = "Frequency-only export with compressed postings and skip tables"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+tracing = ["repo-reaper-index/tracing"]
+
+[dependencies]
+repo-reaper-index.workspace = true
+repo-reaper-position-kernel.workspace = true
+repo-reaper-postings.workspace = true
+repo-reaper-types.workspace = true
+
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+repo-reaper-index = { workspace = true, features = ["test-support"] }
+
+quickcheck.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

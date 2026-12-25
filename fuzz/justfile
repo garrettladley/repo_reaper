@@ -1,0 +1,56 @@
+set positional-arguments
+
+[private]
+default:
+    @just --list
+
+# fuzz one target with nightly: just fuzz run ranked_files 60
+run target seconds="60" seed="0":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p "corpus/$1" "seeds/$1"
+    args=("-max_total_time=$2")
+    if [[ "$3" != 0 ]]; then args+=("-seed=$3"); fi
+    case "$1" in
+        plan_*) args+=(-dict=regex.dict) ;;
+        generated_search|generated_edits) args+=(-max_len=17) ;;
+        batch_filters) args+=(-max_len=12) ;;
+    esac
+    cargo +nightly fuzz run --target "$(just host)" "$1" "corpus/$1" "seeds/$1" -- "${args[@]}"
+
+# build every target once, fuzz as many at a time as there are cores, then report all failures
+all seconds="60" jobs=`getconf _NPROCESSORS_ONLN`:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    targets="$(just targets)"
+    cargo +nightly fuzz build --target "$(just host)"
+    logs="$(mktemp -d)"
+    trap 'rm -rf -- "$logs"' EXIT
+    xargs -P "$2" -I {} bash -c 'just run "$1" "$2" >"$3/$1.log" 2>&1 || touch "$3/$1.failed"' _ {} "$1" "$logs" <<<"$targets"
+    failed=""
+    for target in $targets; do
+        if [[ -e "$logs/$target.failed" ]]; then
+            failed+=" $target"
+            echo "==> $target failed <==" >&2
+            cat "$logs/$target.log" >&2
+        else
+            echo "$target: $(grep -m1 '^Done ' "$logs/$target.log" || echo ok)"
+        fi
+    done
+    if [[ -n "$failed" ]]; then echo "error: failed fuzz targets:$failed" >&2; exit 1; fi
+
+# list the targets in Cargo.toml
+targets:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    targets="$(cargo fuzz list)"
+    for file in fuzz_targets/*.rs; do
+        name="$(basename "$file" .rs)"
+        grep -qx "$name" <<<"$targets" || { echo "error: $file has no [[bin]] in fuzz/Cargo.toml" >&2; exit 1; }
+    done
+    echo "$targets"
+
+# the nightly host triple, since cargo-fuzz defaults to the one it was built for
+[private]
+@host:
+    rustc +nightly -vV | sed -n 's/^host: //p'

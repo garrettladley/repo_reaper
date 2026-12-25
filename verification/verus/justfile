@@ -1,0 +1,16 @@
+set working-directory := '../..'
+
+[private]
+default:
+    @just --list verus
+
+# run every check
+check: mutants
+
+# check the proofs
+proofs:
+    uv run --locked --no-dev -m verification.verus.proofs
+
+# check the proofs, then that they reject known bugs
+mutants:
+    uv run --locked --no-dev -m verification.verus.mutants

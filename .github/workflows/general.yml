@@ -6,51 +6,76 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
-  RUSTFLAGS: -D warnings
 
 jobs:
-  fmt:
-    name: Format
+  # Each dependency of the `ci` recipe gets its own job.
+  plan:
+    name: Plan
     runs-on: ubuntu-latest
+    outputs:
+      checks: ${{ steps.plan.outputs.checks }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - id: plan
+        shell: bash
+        run: |
+          checks="$(just matrix ci)"
+          echo "checks=$checks" | tee -a "$GITHUB_OUTPUT"
+
+  check:
+    name: just ${{ matrix.check }}
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ${{ fromJSON(needs.plan.outputs.checks) }}
+    steps:
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
+        if: &needs-rust ${{ !startsWith(matrix.check, 'py-') }}
         with:
           components: rustfmt
-      - run: cargo +nightly fmt --all -- --check
-
-  clippy:
-    name: Clippy
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+      # Last, so that stable is the default.
       - uses: dtolnay/rust-toolchain@stable
+        if: *needs-rust
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: taiki-e/install-action@v2
         with:
-          shared-key: ci
+          tool: ${{ matrix.check == 'deny' && 'just,cargo-deny' || 'just' }}
+      - name: Install ripgrep for the integration tests
+        if: matrix.check == 'py-test'
+        run: |
+          if ! command -v rg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ripgrep
+          fi
+      - uses: Swatinem/rust-cache@v2
+        if: *needs-rust
+        with:
+          key: ${{ matrix.check }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: just ${{ matrix.check }}
 
-  test:
-    name: Test
+  # The required check: fails unless every recipe in `ci`, including ones added later, passed.
+  ci:
+    name: CI
+    needs: [plan, check]
+    if: always()
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ci
-          save-if: false
-      - run: cargo test --workspace
-
-  deny:
-    name: Deny
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: taiki-e/install-action@cargo-deny
-      - run: cargo deny check
+      - run: test "${{ needs.plan.result }} ${{ needs.check.result }}" = "success success"
