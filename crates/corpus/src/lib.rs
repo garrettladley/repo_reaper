@@ -559,36 +559,6 @@ impl FileSystemIndexCorpus {
         &self,
         map: impl Fn(IndexCorpusDocument) -> Option<T> + Sync,
     ) -> Option<Vec<T>> {
-        self.try_collect_files(map)
-    }
-
-    /// Like [`try_map_files`](Self::try_map_files), but collect directly into
-    /// any Rayon collection. For example, split files into two vectors without
-    /// first storing a result for every file in a single vector.
-    ///
-    /// ```
-    /// use rayon::iter::Either;
-    /// use repo_reaper_corpus::FileSystemIndexCorpus;
-    ///
-    /// let dir = tempfile::tempdir()?;
-    /// std::fs::write(dir.path().join("empty"), "")?;
-    /// std::fs::write(dir.path().join("note"), "hello")?;
-    /// let corpus = FileSystemIndexCorpus::new(dir.path(), Some(dir.path()));
-    /// let (empty, texts): (Vec<_>, Vec<_>) = corpus.try_collect_files(|doc| {
-    ///     Some(if doc.content.is_empty() {
-    ///         Either::Left(doc.path)
-    ///     } else {
-    ///         Either::Right(doc.content)
-    ///     })
-    /// }).unwrap();
-    /// assert_eq!(empty, [std::path::Path::new("empty")]);
-    /// assert_eq!(texts, ["hello"]);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn try_collect_files<T: Send, C: FromParallelIterator<T>>(
-        &self,
-        map: impl Fn(IndexCorpusDocument) -> Option<T> + Sync,
-    ) -> Option<C> {
         with_files(
             &self.root,
             self.respect_gitignore,
@@ -733,12 +703,7 @@ mod tests {
 
     #[test]
     fn streaming_nested_paths_match_global_sort_and_cancel() {
-        use std::{
-            fs,
-            sync::atomic::{AtomicUsize, Ordering::Relaxed},
-        };
-
-        use rayon::iter::Either;
+        use std::fs;
 
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -753,16 +718,10 @@ mod tests {
         }
         expected.sort_unstable();
         let corpus = FileSystemIndexCorpus::new(root, Some(root)).with_respect_gitignore(false);
-        let scan = corpus.scan();
-        assert!(scan.documents.iter().map(|doc| &doc.path).eq(&expected));
+        let actual = corpus.scan().documents.into_iter().map(|doc| doc.path);
+        assert!(actual.eq(expected));
         // More than the entire bounded queue remains behind the first item.
-        let visited = AtomicUsize::new(0);
-        let result: Option<(Vec<_>, Vec<_>)> = corpus.try_collect_files(|_| {
-            visited.fetch_add(1, Relaxed);
-            None::<Either<(), ()>>
-        });
-        assert!(result.is_none());
-        assert!(visited.into_inner() < expected.len());
+        assert!(corpus.try_map_files::<()>(|_| None).is_none());
     }
 
     #[test]

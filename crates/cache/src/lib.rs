@@ -37,10 +37,10 @@ use std::{
     collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+    sync::mpsc::sync_channel,
+    thread,
 };
 
-use rayon::iter::Either;
 use repo_reaper_corpus::{
     FileSystemIndexCorpus, IndexBuildReport, IndexCorpus, IndexCorpusDocument, IndexCorpusScan,
 };
@@ -56,6 +56,7 @@ const MAX_CHANGED_BYTES: usize = 8 * 1024 * 1024;
 
 type Fingerprints = HashMap<PathBuf, [u8; 32]>;
 type FrozenHashes = Vec<(DocId, [u8; 32])>;
+type Edit = (IndexCorpusDocument, [u8; 32]);
 
 /// Why a snapshot could not be loaded, refreshed or written.
 ///
@@ -522,30 +523,29 @@ impl Delta {
 
 #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.cache.validate", skip_all, fields(files = previous.len())))]
 fn changes(source: &FileSystemIndexCorpus, mut previous: Fingerprints) -> Option<Delta> {
-    let files_left = AtomicUsize::new((previous.len() / 8).clamp(8, MAX_CHANGED_FILES));
-    let bytes_left = AtomicUsize::new(MAX_CHANGED_BYTES);
-    let (unchanged, edits): (Vec<_>, Vec<_>) = source.try_collect_files(|doc| {
-        let hash = fingerprint(&doc);
-        let old = previous.get_key_value(&doc.path);
-        if let Some((path, old_hash)) = old
-            && *old_hash == hash
-        {
-            return Some(Either::Left(path));
-        }
-        // Reserve both limits before returning a source buffer. A failure
-        // cancels the whole scan, so no reservation needs to be returned.
-        reserve(&files_left, 1)?;
-        reserve(&bytes_left, doc.content.len())?;
-        Some(Either::Right((doc, hash, old.is_some())))
+    let limit = (previous.len() / 8).clamp(8, MAX_CHANGED_FILES);
+    let (keys, edits) = thread::scope(|scope| {
+        // Only changed files cross the channel. Rendezvous with a separate
+        // thread so no source buffers queue up, even with a single Rayon worker.
+        let (send, receive) = sync_channel(0);
+        let collector = thread::Builder::new()
+            .spawn_scoped(scope, move || collect_edits(receive, limit))
+            .ok()?;
+        let snapshot = &previous;
+        let keys = source.try_map_files(move |doc| {
+            let hash = fingerprint(&doc);
+            let old = snapshot.get_key_value(&doc.path);
+            if old.is_none_or(|(_, h)| h != &hash) {
+                send.send((doc, hash)).ok()?;
+            }
+            Some(old.map(|(key, _)| key))
+        })?;
+        Some((keys, collector.join().expect("cache collector panicked")?))
     })?;
-    // Only paths already in the snapshot count toward detecting removals.
-    let modified = edits
-        .iter()
-        .filter_map(|(doc, _, existed)| existed.then_some(&doc.path));
-    let removed: Vec<_> = if unchanged.len() + modified.clone().count() == previous.len() {
+    let removed: Vec<_> = if keys.iter().flatten().count() == previous.len() {
         Vec::new()
     } else {
-        let seen: HashSet<_> = unchanged.into_iter().chain(modified).collect();
+        let seen: HashSet<_> = keys.into_iter().flatten().collect();
         previous
             .keys()
             .filter(|p| !seen.contains(*p))
@@ -557,7 +557,7 @@ fn changes(source: &FileSystemIndexCorpus, mut previous: Fingerprints) -> Option
     }
     let changed = edits
         .into_iter()
-        .map(|(doc, hash, _)| {
+        .map(|(doc, hash)| {
             previous.insert(doc.path.clone(), hash);
             doc
         })
@@ -569,12 +569,18 @@ fn changes(source: &FileSystemIndexCorpus, mut previous: Fingerprints) -> Option
     })
 }
 
-// Only the counters are shared. Rayon transfers ownership of the results.
-fn reserve(remaining: &AtomicUsize, amount: usize) -> Option<()> {
-    remaining
-        .try_update(Relaxed, Relaxed, |left| left.checked_sub(amount))
-        .ok()?;
-    Some(())
+// Dropping the receiver on overflow cancels pending sends and forces a rebuild.
+fn collect_edits(input: impl IntoIterator<Item = Edit>, limit: usize) -> Option<Vec<Edit>> {
+    let mut edits = Vec::new();
+    let mut remaining = MAX_CHANGED_BYTES;
+    for (doc, hash) in input {
+        if edits.len() == limit {
+            return None;
+        }
+        remaining = remaining.checked_sub(doc.content.len())?;
+        edits.push((doc, hash));
+    }
+    Some(edits)
 }
 
 fn build(
@@ -798,6 +804,33 @@ pub fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overflowing_a_scan_releases_workers_for_the_next_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let corpus = FileSystemIndexCorpus::new(root, Some(root));
+        // Enough files to exercise cancellation of the directory walk as well.
+        let mut previous = Fingerprints::new();
+        for n in 0..512 {
+            let path = PathBuf::from(n.to_string());
+            fs::write(root.join(&path), "current").unwrap();
+            previous.insert(path, *blake3::hash(b"current").as_bytes());
+        }
+        for workers in [1, 4] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap();
+            pool.install(|| {
+                assert!(changes(&corpus, Fingerprints::new()).is_none());
+                let delta = changes(&corpus, previous.clone()).unwrap();
+                assert!(delta.changed.is_empty());
+                assert!(delta.removed.is_empty());
+                assert_eq!(delta.current, previous);
+            });
+        }
+    }
 
     #[test]
     fn parallel_changes_share_file_and_byte_limits() {
