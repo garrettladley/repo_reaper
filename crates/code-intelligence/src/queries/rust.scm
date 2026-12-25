@@ -23,3 +23,5 @@
 (block_comment) @comment
 
 (string_literal) @string
+
+(raw_string_literal) @string

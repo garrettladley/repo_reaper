@@ -142,6 +142,9 @@ thread_local! {
 /// `content` and cover the text before trimming. Source with syntax errors still
 /// yields the features that could be matched.
 ///
+/// A Rust raw string is recorded from its opening quote to its closing one, without
+/// the `r`, `br` or `cr` prefix and the hashes. Its span covers the same bytes.
+///
 /// In Markdown, `#` headings are symbols and fenced code blocks are strings. A
 /// frontmatter block opened by `---` on the first line is added last, without
 /// its fences. It ends at the next line that is exactly `---`. Both fences may
@@ -266,22 +269,27 @@ impl Worker {
                 let Some(field) = grammar.fields[capture.index as usize] else {
                     continue;
                 };
-                let text = capture
+                let mut start = capture.node.start_byte();
+                let mut text = capture
                     .node
                     .utf8_text(source)
-                    .map_err(|source| CodeIntelligenceError::CaptureText { file_type, source })?
-                    .trim()
-                    .to_string();
+                    .map_err(|source| CodeIntelligenceError::CaptureText { file_type, source })?;
+                if capture.node.kind() == "raw_string_literal" {
+                    // Keep the quotes, as for other strings, but not Rust's `r#`
+                    // and closing hashes. Go's literals start and end at backticks.
+                    let quoted = text.trim_start_matches(['b', 'c', 'r', '#']);
+                    start += text.len() - quoted.len();
+                    text = quoted.trim_end_matches('#');
+                }
+                let end = start + text.len();
+                let text = text.trim().to_string();
                 if text.is_empty() {
                     continue;
                 }
                 fields.push(DocumentFeature {
                     field,
                     text,
-                    span: Some(ByteSpan {
-                        start: capture.node.start_byte(),
-                        end: capture.node.end_byte(),
-                    }),
+                    span: Some(ByteSpan { start, end }),
                 });
             }
         }
@@ -399,6 +407,46 @@ impl Scorer for SearchHit {
         );
         assert!(strings.iter().any(|text| text.contains("BM25 score")));
         assert!(fields.iter().all(|field| field.span.is_some()));
+    }
+
+    #[test]
+    fn rust_raw_strings_drop_their_prefix_and_hashes() {
+        for (literal, expected) in [
+            (r##"r"a b""##, r#""a b""#),
+            (r###"r#"say "hi" now"#"###, r#""say "hi" now""#),
+            (r###"r##"a"# b"##"###, r##""a"# b""##),
+            (r###"r#"#r#"#"###, r##""#r#""##),
+            (r##"br"bytes""##, r#""bytes""#),
+            (r###"br#"bytes"#"###, r#""bytes""#),
+            (r##"cr"nul""##, r#""nul""#),
+            (r###"cr#"nul"#"###, r#""nul""#),
+            ("r\"one\n\u{e9} two\"", "\"one\n\u{e9} two\""),
+            (r##"r"""##, r#""""#),
+            // Other strings are recorded as written.
+            (r##""a b#""##, r##""a b#""##),
+            (r##"b"bytes""##, r#"b"bytes""#),
+        ] {
+            let source = format!("fn f() {{ g({literal}, \"next\") }}");
+            let extracted = extract(FileType::Rust, Path::new("a.rs"), &source)
+                .unwrap()
+                .unwrap();
+            let strings = texts_for(DocumentField::StringLiteral, extracted.features());
+            assert_eq!(strings, [expected, "\"next\""], "{literal}");
+            for feature in extracted.features() {
+                let span = feature.span.unwrap();
+                assert_eq!(source[span.start..span.end], feature.text, "{literal}");
+            }
+        }
+    }
+
+    #[test]
+    fn go_raw_strings_are_recorded_as_written() {
+        let source = "package a\nvar s = `br#x#`\n";
+        let extracted = extract(FileType::Go, Path::new("a.go"), source)
+            .unwrap()
+            .unwrap();
+        let strings = texts_for(DocumentField::StringLiteral, extracted.features());
+        assert_eq!(strings, ["`br#x#`"]);
     }
 
     #[test]
