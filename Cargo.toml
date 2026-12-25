@@ -17,6 +17,7 @@ repo-reaper-engine = { path = "crates/engine", version = "0.1.0" }
 repo-reaper-evaluation = { path = "crates/evaluation", version = "0.1.0" }
 repo-reaper-event-log = { path = "crates/event-log", version = "0.1.0" }
 repo-reaper-fs-walk = { path = "crates/fs-walk", version = "0.1.0" }
+repo-reaper-highlight = { path = "crates/highlight", version = "0.1.0" }
 repo-reaper-index = { path = "crates/index", version = "0.1.0", default-features = false }
 repo-reaper-inverted-file = { path = "crates/inverted-file", version = "0.1.0" }
 repo-reaper-passages = { path = "crates/passages", version = "0.1.0" }
@@ -68,6 +69,7 @@ tracing = { version = "0.1", default-features = false, features = ["std", "attri
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 tree-sitter = "0.25"
 tree-sitter-go = "0.25.0"
+tree-sitter-highlight = "0.25"
 tree-sitter-javascript = "0.25.0"
 tree-sitter-md-025 = { version = "0.5.6", features = ["parser"] }
 tree-sitter-python = "0.25.0"
