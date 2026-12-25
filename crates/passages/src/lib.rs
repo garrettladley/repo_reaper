@@ -10,11 +10,12 @@ mod locations;
 mod windows;
 use lines::Lines;
 use locations::Location;
-use repo_reaper_index::RankedIndexReader;
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::{MAX_PASSAGE_TERMS, passage_terms};
+use repo_reaper_reader::RankedIndexReader;
 pub use repo_reaper_search_kernel::LineBudget;
-use repo_reaper_search_kernel::{QueryTerms, advance_line, display_start};
+use repo_reaper_search_kernel::{QueryTerms, display_start};
+use repo_reaper_text_kernel::advance_line;
 use repo_reaper_tokenizer::{Config, FieldAnalyzer};
 use windows::Windows;
 

@@ -3,9 +3,9 @@
 use std::collections::HashSet;
 
 use libfuzzer_sys::fuzz_target;
-use repo_reaper_index::{
-    IndexCorpus, IndexCorpusDocument, IndexCorpusScan, IndexMode, InvertedIndex,
-};
+use repo_reaper_corpus::{IndexCorpus, IndexCorpusDocument, IndexCorpusScan};
+use repo_reaper_index::InvertedIndex;
+use repo_reaper_reader::IndexMode;
 use repo_reaper_tokenizer::{Config, FieldAnalyzer};
 use repo_reaper_types::DocumentField;
 use rust_stemmers::{Algorithm, Stemmer};

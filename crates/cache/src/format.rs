@@ -16,7 +16,9 @@ use std::{
 use catalog::Decoded;
 use dictionary::Dictionary;
 use repo_reaper_documents::{DocumentMetadata, DocumentRegistry};
-use repo_reaper_index::{IndexMode, InvertedIndex, OwnedPostingList, PostingOverlay};
+use repo_reaper_index::{InvertedIndex, PostingOverlay};
+use repo_reaper_postings::OwnedPostingList;
+use repo_reaper_reader::IndexMode;
 use repo_reaper_tokenizer::Config;
 use repo_reaper_types::Term;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};

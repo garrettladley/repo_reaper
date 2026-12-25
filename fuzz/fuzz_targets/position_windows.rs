@@ -1,7 +1,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use repo_reaper_search_kernel::{
+use repo_reaper_position_kernel::{
     Cursor, PositionList, PositionSlice, minimum_span, pack_run, phrase_and_span,
 };
 

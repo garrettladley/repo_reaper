@@ -5,9 +5,10 @@
 use std::{collections::BTreeMap, path::Path, sync::OnceLock};
 
 use libfuzzer_sys::fuzz_target;
-use repo_reaper_index::{IndexMode, InvertedIndex};
+use repo_reaper_index::InvertedIndex;
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::{RankingAlgo, RankingAlgorithm};
+use repo_reaper_reader::IndexMode;
 use repo_reaper_regex_search::{CorpusDocument, RegexCorpus, TrigramIndex, signature_admits};
 use repo_reaper_tokenizer::Config;
 use repo_reaper_workload::synthetic::{File, MIN_BYTES, agent_task, generate};

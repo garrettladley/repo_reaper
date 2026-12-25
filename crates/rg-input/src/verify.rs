@@ -4,7 +4,7 @@ use std::{io::Read, path::Path};
 
 use anyhow::{Context, Result, ensure};
 use memchr::{memchr, memchr_iter, memrchr};
-use repo_reaper_search_kernel::covered_bytes;
+use repo_reaper_text_kernel::covered_bytes;
 
 use super::{Block, Pending, Scope};
 

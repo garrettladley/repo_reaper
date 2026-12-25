@@ -1,7 +1,7 @@
 //! Differential tests against exhaustive interval enumeration.
 
 use hegel::{Hegel, Settings, TestCase, generators as gs};
-use repo_reaper_search_kernel::{Cursor, PositionList, minimum_span, phrase_and_span};
+use repo_reaper_position_kernel::{Cursor, PositionList, minimum_span, phrase_and_span};
 
 fn check(mut lists: Vec<Vec<u32>>) {
     for row in &mut lists {

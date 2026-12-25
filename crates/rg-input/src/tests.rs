@@ -1,7 +1,7 @@
 use std::{fs, path::Path};
 
 use anyhow::{Context, Result, ensure};
-use repo_reaper_search_kernel::checked_line_range;
+use repo_reaper_text_kernel::checked_line_range;
 use serde_json::json;
 
 use super::{

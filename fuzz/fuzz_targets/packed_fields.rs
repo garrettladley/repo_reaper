@@ -1,10 +1,10 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use repo_reaper_index::TermDocument;
-use repo_reaper_search_kernel::{
+use repo_reaper_position_kernel::{
     count_first, hit_width, pack_run, prepend_hit, short_header, transpose_pair,
 };
+use repo_reaper_postings::TermDocument;
 use repo_reaper_types::DocumentField;
 
 fn check(input: &[u8]) {

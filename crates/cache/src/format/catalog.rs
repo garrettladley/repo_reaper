@@ -59,7 +59,7 @@ impl<K> Decoded<K> {
 #[cfg(test)]
 mod tests {
     use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
-    use repo_reaper_index::IndexMode;
+    use repo_reaper_reader::IndexMode;
 
     use super::*;
 

@@ -1,5 +1,6 @@
-use repo_reaper_index::{PostingList, RankedIndexReader, idf};
+use repo_reaper_postings::PostingList;
 use repo_reaper_query::{AnalyzedQuery, QueryTerm};
+use repo_reaper_reader::{RankedIndexReader, idf};
 use repo_reaper_types::Term;
 
 use crate::{ScoreAccumulator, scorer::Scorer};

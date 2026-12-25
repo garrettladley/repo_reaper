@@ -6,32 +6,19 @@ use std::{
     sync::OnceLock,
 };
 
+use repo_reaper_corpus::{
+    FileSystemIndexCorpus, IndexBuildReport, IndexCorpus, IndexCorpusDocument,
+};
 use repo_reaper_documents::{DocumentCatalog, DocumentMetadata, DocumentRegistry};
-pub use repo_reaper_search_kernel::PositionList;
+use repo_reaper_postings::OwnedPostingList;
+use repo_reaper_reader::{IndexMode, idf};
 use repo_reaper_tokenizer::Config;
 use repo_reaper_types::{DocId, DocumentField, Term};
 
-pub use crate::posting::TermDocument;
 use crate::{
-    OwnedPostingList,
-    corpus::{FileSystemIndexCorpus, IndexCorpus, IndexCorpusDocument, SkippedDocument},
     fields::Selection,
-    idf,
     processed::{DocumentTerms, ProcessedDocument},
 };
-
-/// How to analyze documents independently of the requested vocabulary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum IndexMode {
-    /// Unfielded frequencies from the configured n-gram analyzer.
-    Plain,
-    /// Language-independent hints and lexical fields, without parsing.
-    Lexical,
-    /// Parsed fields and positions, without copies of syntax captures.
-    Ranked,
-    /// Also keep the captured text and source spans for programmatic inspection.
-    Fielded,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CorpusStats {
@@ -53,18 +40,6 @@ pub struct TermFrequencySummary {
 pub struct IndexBuildResult {
     pub index: InvertedIndex,
     pub report: IndexBuildReport,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IndexBuildReport {
-    pub indexed_document_count: usize,
-    pub skipped_documents: Vec<SkippedDocument>,
-}
-
-impl IndexBuildReport {
-    pub fn skipped_document_count(&self) -> usize {
-        self.skipped_documents.len()
-    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -171,10 +146,10 @@ impl InvertedIndex<DocumentRegistry> {
             let doc_id = documents.insert_or_update(path.into(), total_len, file_size_bytes);
 
             for &(term, freq) in terms {
-                postings
-                    .entry(Term(term.to_string()))
-                    .or_default()
-                    .insert(doc_id, TermDocument::unfielded(total_len, freq as usize));
+                postings.entry(Term(term.to_string())).or_default().insert(
+                    doc_id,
+                    repo_reaper_postings::TermDocument::unfielded(total_len, freq as usize),
+                );
             }
         }
 
@@ -254,7 +229,7 @@ impl InvertedIndex<DocumentRegistry> {
         let selected = selected.map(Selection::new);
         let mut documents = DocumentRegistry::new();
         let mut postings = HashMap::new();
-        crate::corpus::try_ordered_map(
+        repo_reaper_corpus::try_ordered_map(
             paths.into_iter(),
             |path| {
                 read(&path).map(|content| {
@@ -521,7 +496,7 @@ where
         path: &Path,
         process: impl FnOnce(IndexCorpusDocument) -> ProcessedDocument,
     ) {
-        let Ok(content) = crate::corpus::read_source(path) else {
+        let Ok(content) = repo_reaper_corpus::read_source(path) else {
             self.remove_document(path);
             return;
         };
@@ -598,7 +573,7 @@ where
                 !list.is_empty()
             });
         }
-        crate::corpus::ordered_map(
+        repo_reaper_corpus::ordered_map(
             changed.into_iter(),
             |doc| ProcessedDocument::analyze(doc, config, mode, None),
             |doc| self.insert_processed(doc),
@@ -625,7 +600,7 @@ where
         }
         self.document_norms.take();
         let selected = selected.map(Selection::new);
-        crate::corpus::ordered_map(
+        repo_reaper_corpus::ordered_map(
             missing.into_iter(),
             |(path, regions)| {
                 ProcessedDocument::fragments(path, regions, config, mode, selected.as_ref())
@@ -696,13 +671,15 @@ mod tests {
     };
 
     use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
+    use repo_reaper_corpus::IndexSkipReason;
     use repo_reaper_documents::DocumentRegistry;
+    use repo_reaper_postings::{OwnedPostingList, TermDocument};
+    use repo_reaper_reader::idf;
     use repo_reaper_tokenizer::Config;
     use repo_reaper_types::{DocId, DocumentField, FileType, Term};
     use rust_stemmers::{Algorithm, Stemmer};
 
     use super::InvertedIndex;
-    use crate::{IndexSkipReason, idf};
 
     mod live;
 
@@ -716,10 +693,10 @@ mod tests {
     }
 
     fn get_term_doc<'a>(
-        result: &'a HashMap<Term, crate::OwnedPostingList>,
+        result: &'a HashMap<Term, OwnedPostingList>,
         term: &str,
         doc_id: DocId,
-    ) -> &'a super::TermDocument {
+    ) -> &'a TermDocument {
         result
             .get(&Term(term.to_string()))
             .unwrap()
@@ -862,8 +839,7 @@ mod tests {
                 .skip(rotation)
                 .take(rows.len())
                 .map(|&(name, count)| {
-                    let list =
-                        keys.map(|id| (id, super::TermDocument::unfielded(1_000_000_152, count)));
+                    let list = keys.map(|id| (id, TermDocument::unfielded(1_000_000_152, count)));
                     (Term(name.into()), list.into_iter().collect())
                 })
                 .collect();

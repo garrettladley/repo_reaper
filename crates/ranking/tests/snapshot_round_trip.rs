@@ -1,11 +1,9 @@
 use std::{collections::HashSet, fs};
 
-use repo_reaper_index::{
-    InvertedIndex,
-    snapshot::{load_snapshot, snapshot_path, write_snapshot},
-};
+use repo_reaper_index::InvertedIndex;
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::{BM25HyperParams, RankingAlgo};
+use repo_reaper_snapshot::{load_snapshot, snapshot_path, write_snapshot};
 use repo_reaper_tokenizer::{Config, n_gram_transform};
 use rust_stemmers::{Algorithm, Stemmer};
 

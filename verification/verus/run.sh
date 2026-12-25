@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verifies the planner and search kernels with a pinned Verus, installing it if missing.
+# Verifies the planner, position, search and text kernels with a pinned Verus, installing it if missing.
 #
 #   verification/verus/run.sh [path/to/lib.rs] [extra verus flags...]
 set -euo pipefail
@@ -45,7 +45,7 @@ if ! rustup run "$toolchain" rustc --version >/dev/null 2>&1; then
 fi
 
 if [[ $# -eq 0 ]]; then
-    for name in plan search; do
+    for name in plan position search text; do
         "$verus" "$root/crates/$name-kernel/src/lib.rs" --crate-type lib --crate-name "repo_reaper_${name}_kernel" \
             --edition 2024 --no-cheating --no-external-by-default --num-threads "${VERUS_THREADS:-3}"
     done

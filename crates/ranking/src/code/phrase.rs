@@ -1,6 +1,6 @@
 //! Keep a capped hit count per score until the top-k cutoff is known.
 
-use repo_reaper_index::PostingList;
+use repo_reaper_postings::PostingList;
 use repo_reaper_types::DocId;
 
 use super::PHRASE_LIMIT;
@@ -55,8 +55,9 @@ pub(super) fn collect<P: PostingList>(
 mod tests {
     use std::{collections::BTreeMap, path::PathBuf};
 
-    use repo_reaper_index::{IndexMode, InvertedIndex};
+    use repo_reaper_index::InvertedIndex;
     use repo_reaper_query::AnalyzedQuery;
+    use repo_reaper_reader::IndexMode;
     use repo_reaper_tokenizer::Config;
     use rust_stemmers::{Algorithm, Stemmer};
 

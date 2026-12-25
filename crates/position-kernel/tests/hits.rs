@@ -1,6 +1,6 @@
 //! Compare slot concatenation with independent mixed-radix arithmetic.
 use hegel::{Hegel, Settings, TestCase, generators as gs};
-use repo_reaper_search_kernel::{hit_width, pop_hit, prepend_hit};
+use repo_reaper_position_kernel::{hit_width, pop_hit, prepend_hit};
 
 #[test]
 fn boundary_rejections() {

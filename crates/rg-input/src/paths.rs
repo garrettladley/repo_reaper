@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
-use repo_reaper_search_kernel::path_size;
+use repo_reaper_text_kernel::path_size;
 
 use crate::Scope;
 

@@ -1,6 +1,6 @@
 //! Compare committed starting positions with a full-width integer model.
 use hegel::{Hegel, Settings, TestCase, generators as gs};
-use repo_reaper_search_kernel::literal_frontier;
+use repo_reaper_text_kernel::literal_frontier;
 
 #[test]
 fn literal_starts_match_unbounded_model() {

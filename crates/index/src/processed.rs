@@ -5,14 +5,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use repo_reaper_corpus::IndexCorpusDocument;
 use repo_reaper_documents::{DocumentMetadataUpdate, FieldSpan, StaticQualitySignals};
+use repo_reaper_postings::TermDocument;
+use repo_reaper_reader::IndexMode;
 use repo_reaper_tokenizer::Config;
 use repo_reaper_types::{DocumentField, FileType, Term};
 
-use crate::{
-    IndexCorpusDocument, IndexMode, TermDocument,
-    fields::{Fields, Selection},
-};
+use crate::fields::{Fields, Selection};
 
 #[derive(Debug)]
 pub(crate) struct ProcessedDocument {

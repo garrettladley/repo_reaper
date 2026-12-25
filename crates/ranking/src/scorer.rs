@@ -1,7 +1,8 @@
 use std::{path::PathBuf, str::FromStr};
 
-use repo_reaper_index::{IndexMode, PostingList, RankedIndexReader};
+use repo_reaper_postings::PostingList;
 use repo_reaper_query::{AnalyzedQuery, QueryTerm};
+use repo_reaper_reader::{IndexMode, RankedIndexReader};
 use repo_reaper_types::Term;
 
 use crate::{
@@ -270,10 +271,10 @@ mod tests {
 
     use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
     use repo_reaper_documents::DocumentMetadata;
-    use repo_reaper_index::{
-        InvertedIndex, OwnedPostingList, PostingList, RankedIndexReader, TermDocument,
-    };
+    use repo_reaper_index::InvertedIndex;
+    use repo_reaper_postings::{OwnedPostingList, PostingList, TermDocument};
     use repo_reaper_query::AnalyzedQuery;
+    use repo_reaper_reader::RankedIndexReader;
     use repo_reaper_tokenizer::Config;
     use repo_reaper_types::{DocId, DocumentField, FileType, Term};
     use rust_stemmers::{Algorithm, Stemmer};
@@ -283,7 +284,7 @@ mod tests {
     quickcheck::quickcheck! {
         fn phrase_score_matches_per_file_explanation(samples: Vec<u8>, variant: u8) -> bool {
             use std::{collections::BTreeMap, sync::OnceLock};
-            use repo_reaper_index::IndexMode;
+            use repo_reaper_reader::IndexMode;
             static CONFIG: OnceLock<Config> = OnceLock::new();
             let config = CONFIG.get_or_init(test_config);
             let phrases: &[&[&str]] = &[
@@ -507,7 +508,7 @@ mod tests {
         index.add_regions(
             &sources,
             &config,
-            repo_reaper_index::IndexMode::Lexical,
+            repo_reaper_reader::IndexMode::Lexical,
             None,
         );
         let rank = |text, complete: bool| {
@@ -540,7 +541,7 @@ mod tests {
     fn nearby_heading_words_use_content_and_respect_source_boundaries() {
         use std::collections::BTreeMap;
 
-        use repo_reaper_index::IndexMode;
+        use repo_reaper_reader::IndexMode;
         let mut config = test_config();
         let mut index = InvertedIndex::from_documents(&[]);
         let mut sources = BTreeMap::from([
@@ -745,7 +746,7 @@ mod tests {
             })
             .collect();
         let mut index = InvertedIndex::from_documents(&[]);
-        index.add_regions(&files, &config, repo_reaper_index::IndexMode::Ranked, None);
+        index.add_regions(&files, &config, repo_reaper_reader::IndexMode::Ranked, None);
         let reader = OwnedPostingsReader {
             reads: AtomicUsize::new(0),
             postings: index

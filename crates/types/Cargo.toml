@@ -1,14 +1,18 @@
 [package]
 name = "repo-reaper-types"
-version = "0.1.0"
-edition = "2024"
-license = "MIT"
+description = "Types shared by the search crates"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 
-[lints]
-workspace = true
+[lib]
+doctest = false
 
 [dependencies]
 serde.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+
+[lints]
+workspace = true

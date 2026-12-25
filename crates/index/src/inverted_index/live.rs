@@ -4,9 +4,10 @@
 
 use std::collections::{HashMap, HashSet};
 
+use repo_reaper_postings::OwnedPostingList;
 use repo_reaper_types::{DocId, Term};
 
-use crate::{OwnedPostingList, processed::DocumentTerms};
+use crate::processed::DocumentTerms;
 
 type Postings = HashMap<Term, OwnedPostingList>;
 

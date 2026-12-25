@@ -4,9 +4,11 @@ mod literal;
 mod phrase;
 
 use repo_reaper_documents::{DocumentMetadata, DocumentRole};
-use repo_reaper_index::{PostingList, RankedIndexReader, TermDocument, idf};
+use repo_reaper_position_kernel::{Cursor, REGION_GAP, minimum_span};
+use repo_reaper_postings::{PostingList, TermDocument};
 use repo_reaper_query::{AnalyzedQuery, CodeHints, Mention, QueryTerm, QueryTermProvenance};
-use repo_reaper_search_kernel::{CodeWeights, Cursor, REGION_GAP, code_weights, minimum_span};
+use repo_reaper_reader::{RankedIndexReader, idf};
+use repo_reaper_search_kernel::{CodeWeights, code_weights};
 use repo_reaper_types::{DocId, DocumentField, Term};
 
 use crate::{FieldContribution, ScoreAccumulator, TermExplanation, selection::Candidate};

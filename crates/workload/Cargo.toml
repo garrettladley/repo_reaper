@@ -1,19 +1,23 @@
 [package]
 name = "repo-reaper-workload"
-version = "0.1.0"
-edition = "2024"
-license = "MIT"
+description = "Generate seeded source trees and search workloads"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 publish = false
 
-[lints]
-workspace = true
+[lib]
+doctest = false
 
 [dependencies]
-aho-corasick = "1.1"
-blake3 = "1"
+aho-corasick.workspace = true
+blake3.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-quickcheck = { version = "^1.1", default-features = false }
+quickcheck.workspace = true
 tempfile.workspace = true
+
+[lints]
+workspace = true

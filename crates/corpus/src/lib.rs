@@ -1,3 +1,5 @@
+//! Enumerate and read the documents that belong in an index.
+
 use std::{
     io,
     path::{Path, PathBuf},
@@ -7,11 +9,9 @@ use rayon::prelude::*;
 pub use repo_reaper_fs_walk::read_source;
 use repo_reaper_fs_walk::{PathOrder, with_files};
 
-use crate::IndexBuildReport;
-
 /// Keep both the queue and the completed documents bounded. The indexed
 /// drain preserves input order so the consumer alone assigns document IDs.
-pub(crate) fn ordered_map<T: Send, U: Send>(
+pub fn ordered_map<T: Send, U: Send>(
     input: impl Iterator<Item = T>,
     map: impl Fn(T) -> U + Sync,
     mut consume: impl FnMut(U),
@@ -23,7 +23,7 @@ pub(crate) fn ordered_map<T: Send, U: Send>(
 }
 
 /// Stop scheduling new batches on the first error in input order.
-pub(crate) fn try_ordered_map<T: Send, U: Send, E>(
+pub fn try_ordered_map<T: Send, U: Send, E>(
     mut input: impl Iterator<Item = T>,
     map: impl Fn(T) -> U + Sync,
     mut consume: impl FnMut(U) -> Result<(), E>,
@@ -84,6 +84,18 @@ pub enum IndexSkipReason {
         kind: io::ErrorKind,
         message: String,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexBuildReport {
+    pub indexed_document_count: usize,
+    pub skipped_documents: Vec<SkippedDocument>,
+}
+
+impl IndexBuildReport {
+    pub fn skipped_document_count(&self) -> usize {
+        self.skipped_documents.len()
+    }
 }
 
 pub trait IndexCorpus {

@@ -1028,10 +1028,14 @@ dependencies = [
  "blake3",
  "postcard",
  "rayon",
+ "repo-reaper-corpus",
  "repo-reaper-documents",
  "repo-reaper-index",
+ "repo-reaper-postings",
  "repo-reaper-query",
  "repo-reaper-ranking",
+ "repo-reaper-reader",
+ "repo-reaper-snapshot",
  "repo-reaper-tokenizer",
  "repo-reaper-types",
  "rust-stemmers",
@@ -1051,6 +1055,7 @@ dependencies = [
  "notify",
  "rayon",
  "repo-reaper-cache",
+ "repo-reaper-corpus",
  "repo-reaper-engine",
  "repo-reaper-evaluation",
  "repo-reaper-index",
@@ -1075,7 +1080,7 @@ dependencies = [
 name = "repo-reaper-code-intelligence"
 version = "0.1.0"
 dependencies = [
- "repo-reaper-search-kernel",
+ "repo-reaper-text-kernel",
  "repo-reaper-tokenizer",
  "repo-reaper-types",
  "serde",
@@ -1102,15 +1107,22 @@ dependencies = [
  "regex",
  "repo-reaper-cache",
  "repo-reaper-code-intelligence",
+ "repo-reaper-corpus",
  "repo-reaper-documents",
  "repo-reaper-engine",
  "repo-reaper-evaluation",
+ "repo-reaper-event-log",
  "repo-reaper-index",
+ "repo-reaper-inverted-file",
  "repo-reaper-passages",
+ "repo-reaper-position-kernel",
+ "repo-reaper-postings",
  "repo-reaper-query",
  "repo-reaper-ranking",
+ "repo-reaper-reader",
  "repo-reaper-regex-search",
  "repo-reaper-rg-input",
+ "repo-reaper-snapshot",
  "repo-reaper-tokenizer",
  "repo-reaper-types",
  "repo-reaper-workload",
@@ -1122,12 +1134,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "repo-reaper-corpus"
+version = "0.1.0"
+dependencies = [
+ "quickcheck",
+ "rayon",
+ "repo-reaper-fs-walk",
+ "tempfile",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "repo-reaper-documents"
 version = "0.1.0"
 dependencies = [
  "memchr",
  "quickcheck",
- "repo-reaper-search-kernel",
+ "repo-reaper-position-kernel",
+ "repo-reaper-text-kernel",
  "repo-reaper-types",
  "serde",
  "serde_json",
@@ -1138,6 +1163,7 @@ dependencies = [
 name = "repo-reaper-engine"
 version = "0.1.0"
 dependencies = [
+ "repo-reaper-event-log",
  "repo-reaper-index",
  "repo-reaper-query",
  "repo-reaper-ranking",
@@ -1155,8 +1181,10 @@ version = "0.1.0"
 dependencies = [
  "rayon",
  "repo-reaper-index",
+ "repo-reaper-postings",
  "repo-reaper-query",
  "repo-reaper-ranking",
+ "repo-reaper-reader",
  "repo-reaper-tokenizer",
  "repo-reaper-types",
  "rust-stemmers",
@@ -1166,6 +1194,20 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tracing",
+]
+
+[[package]]
+name = "repo-reaper-event-log"
+version = "0.1.0"
+dependencies = [
+ "repo-reaper-index",
+ "repo-reaper-tokenizer",
+ "repo-reaper-types",
+ "rust-stemmers",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]
@@ -1187,8 +1229,11 @@ dependencies = [
  "quickcheck",
  "rayon",
  "repo-reaper-code-intelligence",
+ "repo-reaper-corpus",
  "repo-reaper-documents",
- "repo-reaper-fs-walk",
+ "repo-reaper-position-kernel",
+ "repo-reaper-postings",
+ "repo-reaper-reader",
  "repo-reaper-search-kernel",
  "repo-reaper-tokenizer",
  "repo-reaper-types",
@@ -1197,8 +1242,22 @@ dependencies = [
  "serde_json",
  "stop-words",
  "tempfile",
- "thiserror",
  "tracing",
+]
+
+[[package]]
+name = "repo-reaper-inverted-file"
+version = "0.1.0"
+dependencies = [
+ "quickcheck",
+ "repo-reaper-index",
+ "repo-reaper-position-kernel",
+ "repo-reaper-postings",
+ "repo-reaper-types",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]
@@ -1211,7 +1270,9 @@ dependencies = [
  "repo-reaper-index",
  "repo-reaper-query",
  "repo-reaper-ranking",
+ "repo-reaper-reader",
  "repo-reaper-search-kernel",
+ "repo-reaper-text-kernel",
  "repo-reaper-tokenizer",
  "rust-stemmers",
  "serde",
@@ -1221,6 +1282,28 @@ dependencies = [
 [[package]]
 name = "repo-reaper-plan-kernel"
 version = "0.1.0"
+
+[[package]]
+name = "repo-reaper-position-kernel"
+version = "0.1.0"
+dependencies = [
+ "hegeltest",
+ "quickcheck",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "repo-reaper-postings"
+version = "0.1.0"
+dependencies = [
+ "quickcheck",
+ "repo-reaper-position-kernel",
+ "repo-reaper-search-kernel",
+ "repo-reaper-types",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "repo-reaper-postings-kernel"
@@ -1247,10 +1330,15 @@ dependencies = [
  "hegeltest",
  "quickcheck",
  "rayon",
+ "repo-reaper-corpus",
  "repo-reaper-documents",
  "repo-reaper-index",
+ "repo-reaper-position-kernel",
+ "repo-reaper-postings",
  "repo-reaper-query",
+ "repo-reaper-reader",
  "repo-reaper-search-kernel",
+ "repo-reaper-snapshot",
  "repo-reaper-tokenizer",
  "repo-reaper-types",
  "rust-stemmers",
@@ -1258,6 +1346,16 @@ dependencies = [
  "stop-words",
  "tempfile",
  "tracing",
+]
+
+[[package]]
+name = "repo-reaper-reader"
+version = "0.1.0"
+dependencies = [
+ "repo-reaper-documents",
+ "repo-reaper-postings",
+ "repo-reaper-types",
+ "serde",
 ]
 
 [[package]]
@@ -1286,6 +1384,7 @@ dependencies = [
  "repo-reaper-postings-kernel",
  "repo-reaper-regex-plan",
  "repo-reaper-search-kernel",
+ "repo-reaper-text-kernel",
  "repo-reaper-types",
  "tempfile",
  "thiserror",
@@ -1304,7 +1403,7 @@ dependencies = [
  "quickcheck",
  "rayon",
  "repo-reaper-fs-walk",
- "repo-reaper-search-kernel",
+ "repo-reaper-text-kernel",
  "rustix",
  "serde",
  "serde_json",
@@ -1318,8 +1417,31 @@ version = "0.1.0"
 dependencies = [
  "hegeltest",
  "quickcheck",
+]
+
+[[package]]
+name = "repo-reaper-snapshot"
+version = "0.1.0"
+dependencies = [
+ "repo-reaper-documents",
+ "repo-reaper-index",
+ "repo-reaper-postings",
+ "repo-reaper-tokenizer",
+ "repo-reaper-types",
+ "rust-stemmers",
  "serde",
  "serde_json",
+ "tempfile",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
+name = "repo-reaper-text-kernel"
+version = "0.1.0"
+dependencies = [
+ "hegeltest",
+ "quickcheck",
 ]
 
 [[package]]
@@ -1328,7 +1450,7 @@ version = "0.1.0"
 dependencies = [
  "quickcheck",
  "rayon",
- "repo-reaper-search-kernel",
+ "repo-reaper-text-kernel",
  "repo-reaper-types",
  "rust-stemmers",
  "stop-words",

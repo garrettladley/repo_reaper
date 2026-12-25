@@ -4,12 +4,12 @@ use std::{
     path::PathBuf,
 };
 
+use repo_reaper_corpus::{IndexCorpus, IndexCorpusDocument, IndexCorpusScan};
 use repo_reaper_documents::DocumentRegistry;
-use repo_reaper_index::{
-    IndexCorpus, IndexCorpusDocument, IndexCorpusScan, IndexMode, InvertedIndex,
-};
+use repo_reaper_index::InvertedIndex;
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::RankingAlgo;
+use repo_reaper_reader::IndexMode;
 use repo_reaper_tokenizer::{Config, n_gram_transform};
 use rust_stemmers::{Algorithm, Stemmer};
 

@@ -9,7 +9,7 @@
 
 use std::num::NonZeroU32;
 
-use repo_reaper_search_kernel::{
+use repo_reaper_position_kernel::{
     HitWidth, PositionSlice, extend_header, extend_hit, header_parts, hit_width, narrow_counts,
     pack_run, pop_hit, prepend_extended, prepend_hit, short_header, split_count, tag_count,
 };
@@ -415,8 +415,9 @@ fn widen(words: &mut Vec<u32>, at: usize, id: u32, last: u32, gaps: u32) {
     words.splice(at + 1..at + 1, [last, gaps]);
 }
 
+/// Accumulates one term's positions while a document is analyzed.
 #[derive(Default)]
-pub(crate) struct TermBuilder {
+pub struct TermBuilder {
     runs: Runs,
     frequency: usize,
     field: Option<DocumentField>,

@@ -95,7 +95,7 @@ fn unicode_class(c: char) -> u8 {
     let i = (code >> 8) * 2;
     let page = u16::from_le_bytes([PAGES[i], PAGES[i + 1]]);
     let packed = CLASSES[usize::from(page) * 64 + (code & 255) / 4];
-    repo_reaper_search_kernel::unicode_flags(packed, c as u32)
+    repo_reaper_text_kernel::unicode_flags(packed, c as u32)
 }
 
 const BYTE_CLASS: [u8; 256] = {
@@ -122,7 +122,7 @@ pub(crate) struct Word<'a> {
 
 impl Word<'_> {
     pub fn is_compound(&self) -> bool {
-        repo_reaper_search_kernel::may_split(self.classes)
+        repo_reaper_text_kernel::may_split(self.classes)
     }
 
     pub fn unicode_lowercase(&self) -> bool {
@@ -188,7 +188,7 @@ pub(crate) fn component_ranges(word: &str) -> impl Iterator<Item = std::ops::Ran
         if start == bytes.len() {
             return None;
         }
-        let end = repo_reaper_search_kernel::component_end(bytes, start);
+        let end = repo_reaper_text_kernel::component_end(bytes, start);
         let range = start..end;
         start = end;
         Some(range)
@@ -196,7 +196,7 @@ pub(crate) fn component_ranges(word: &str) -> impl Iterator<Item = std::ops::Ran
 }
 
 pub fn has_identifier_shape(word: &str) -> bool {
-    repo_reaper_search_kernel::may_split(
+    repo_reaper_text_kernel::may_split(
         word.bytes()
             .fold(0, |flags, byte| flags | BYTE_CLASS[byte as usize]),
     )

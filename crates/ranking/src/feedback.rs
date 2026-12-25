@@ -1,20 +1,11 @@
 use std::collections::{HashMap, HashSet};
 
-use repo_reaper_index::{PostingList, RankedIndexReader, TermDocument};
+use repo_reaper_postings::{PostingList, TermDocument};
 use repo_reaper_query::AnalyzedQuery;
+pub use repo_reaper_reader::FeedbackTermSource;
 use repo_reaper_types::{DocId, DocumentField, Term};
 
 use crate::Score;
-
-pub trait FeedbackTermSource: RankedIndexReader {
-    fn feedback_terms(&self) -> Vec<&Term>;
-}
-
-impl FeedbackTermSource for repo_reaper_index::InvertedIndex {
-    fn feedback_terms(&self) -> Vec<&Term> {
-        self.postings_iter().map(|(term, _)| term).collect()
-    }
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FeedbackTerm {

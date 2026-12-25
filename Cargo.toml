@@ -1,52 +1,66 @@
 [workspace]
-members = [
-    "crates/cache",
-    "crates/cli",
-    "crates/code-intelligence",
-    "crates/core",
-    "crates/documents",
-    "crates/engine",
-    "crates/evaluation",
-    "crates/fs-walk",
-    "crates/index",
-    "crates/passages",
-    "crates/plan-kernel",
-    "crates/postings-kernel",
-    "crates/query",
-    "crates/ranking",
-    "crates/regex-plan",
-    "crates/regex-search",
-    "crates/rg-input",
-    "crates/search-kernel",
-    "crates/tokenizer",
-    "crates/types",
-    "crates/workload",
-]
+members = ["crates/*"]
 exclude = ["fuzz"]
 resolver = "3"
 
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
 [workspace.dependencies]
 repo-reaper-cache = { path = "crates/cache", version = "0.1.0" }
+repo-reaper-cli = { path = "crates/cli", version = "0.1.0" }
 repo-reaper-code-intelligence = { path = "crates/code-intelligence", version = "0.1.0", default-features = false }
+repo-reaper-core = { path = "crates/core", version = "0.1.0" }
+repo-reaper-corpus = { path = "crates/corpus", version = "0.1.0" }
 repo-reaper-documents = { path = "crates/documents", version = "0.1.0" }
 repo-reaper-engine = { path = "crates/engine", version = "0.1.0" }
 repo-reaper-evaluation = { path = "crates/evaluation", version = "0.1.0" }
+repo-reaper-event-log = { path = "crates/event-log", version = "0.1.0" }
 repo-reaper-fs-walk = { path = "crates/fs-walk", version = "0.1.0" }
 repo-reaper-index = { path = "crates/index", version = "0.1.0", default-features = false }
+repo-reaper-inverted-file = { path = "crates/inverted-file", version = "0.1.0" }
 repo-reaper-passages = { path = "crates/passages", version = "0.1.0" }
+repo-reaper-plan-kernel = { path = "crates/plan-kernel", version = "0.1.0" }
+repo-reaper-position-kernel = { path = "crates/position-kernel", version = "0.1.0" }
+repo-reaper-postings = { path = "crates/postings", version = "0.1.0" }
 repo-reaper-postings-kernel = { path = "crates/postings-kernel", version = "0.1.0" }
 repo-reaper-query = { path = "crates/query", version = "0.1.0" }
 repo-reaper-ranking = { path = "crates/ranking", version = "0.1.0" }
+repo-reaper-reader = { path = "crates/reader", version = "0.1.0" }
 repo-reaper-regex-plan = { path = "crates/regex-plan", version = "0.1.0" }
 repo-reaper-regex-search = { path = "crates/regex-search", version = "0.1.0" }
 repo-reaper-rg-input = { path = "crates/rg-input", version = "0.1.0" }
 repo-reaper-search-kernel = { path = "crates/search-kernel", version = "0.1.0" }
+repo-reaper-snapshot = { path = "crates/snapshot", version = "0.1.0" }
+repo-reaper-text-kernel = { path = "crates/text-kernel", version = "0.1.0" }
 repo-reaper-tokenizer = { path = "crates/tokenizer", version = "0.1.0" }
 repo-reaper-types = { path = "crates/types", version = "0.1.0" }
+repo-reaper-workload = { path = "crates/workload", version = "0.1.0" }
 
+aho-corasick = "1.1"
+anyhow = "^1.0"
+base64 = "0.22"
+blake3 = "1"
+clap = { version = "^4.6", features = ["derive"] }
+criterion = "^0.5"
+foldhash = "0.2"
+hashbrown = { version = "0.17", default-features = false }
+hegeltest = "^0.54"
+ignore = "^0.4"
+jiff = { version = "1", default-features = false, features = ["std"] }
+libc = "0.2"
+memchr = "2.8"
+memmap2 = "^0.9"
+notify = "^8"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+quickcheck = { version = "^1.1", default-features = false }
 rayon = "^1.11"
 regex = "^1.12"
+regex-syntax = "^0.8"
 rust-stemmers = "^1.2"
+rustix = "1.1"
 serde = { version = "^1.0", features = ["derive"] }
 serde_json = "^1.0"
 stop-words = "^0.10"
@@ -54,6 +68,14 @@ tempfile = "^3"
 thiserror = "^2.0"
 tracing = { version = "0.1", default-features = false, features = ["std", "attributes"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+tree-sitter = "0.25"
+tree-sitter-go = "0.25.0"
+tree-sitter-javascript = "0.25.0"
+tree-sitter-md-025 = { version = "0.5.6", features = ["parser"] }
+tree-sitter-python = "0.25.0"
+tree-sitter-rust = "0.24.2"
+tree-sitter-typescript = "0.23.2"
+unicode-ident = "1"
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_only)'] }

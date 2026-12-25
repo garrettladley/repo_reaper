@@ -1,7 +1,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use repo_reaper_index::{
+use repo_reaper_inverted_file::{
     compression::{CompressedPostingList, DecodedPosting, decode_postings},
     skips::SkipTable,
 };

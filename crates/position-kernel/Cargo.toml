@@ -1,0 +1,20 @@
+[package]
+name = "repo-reaper-position-kernel"
+description = "Verified position lists, packed encodings and window queries"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+hegeltest.workspace = true
+quickcheck.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

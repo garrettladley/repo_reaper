@@ -6,7 +6,8 @@ use std::{
 };
 
 use rayon::prelude::*;
-use repo_reaper_index::{InvertedIndex, OwnedPostingList};
+use repo_reaper_index::InvertedIndex;
+use repo_reaper_postings::OwnedPostingList;
 use repo_reaper_types::Term;
 use serde::Serialize;
 
@@ -176,7 +177,7 @@ pub(crate) fn write(
 
 #[cfg(test)]
 mod tests {
-    use repo_reaper_index::TermDocument;
+    use repo_reaper_postings::TermDocument;
     use repo_reaper_types::DocId;
 
     use super::*;

@@ -1,3 +1,5 @@
+//! Versioned JSON snapshots of a complete index.
+
 use std::{
     collections::{HashMap, hash_map::DefaultHasher},
     fs,
@@ -8,10 +10,10 @@ use std::{
 };
 
 use repo_reaper_documents::{DocumentCatalog, DocumentMetadata, DocumentRegistry};
+use repo_reaper_index::{CorpusStats, InvertedIndex};
+use repo_reaper_postings::TermDocument;
 use repo_reaper_tokenizer::Config;
 use repo_reaper_types::{DocId, Term};
-
-use crate::{CorpusStats, InvertedIndex, TermDocument};
 
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 12;
 const SNAPSHOT_FILE: &str = "snapshot.json";
@@ -76,7 +78,7 @@ pub fn config_hash(config: &Config) -> u64 {
     let mut hasher = DefaultHasher::new();
     // The block cache and JSON snapshot must both reject obsolete analyzers.
     SNAPSHOT_SCHEMA_VERSION.hash(&mut hasher);
-    crate::HAS_SYNTAX_PARSER.hash(&mut hasher);
+    repo_reaper_index::HAS_SYNTAX_PARSER.hash(&mut hasher);
     config.n_grams.hash(&mut hasher);
     let mut stop_words = config.stop_words.iter().collect::<Vec<_>>();
     stop_words.sort();
@@ -204,7 +206,7 @@ impl IndexSnapshot {
             DocumentRegistry::from_records(self.documents).ok_or(SnapshotError::Inconsistent)?;
         let mut postings = HashMap::with_capacity(self.postings.len());
         for term in self.postings {
-            let mut list = crate::OwnedPostingList::default();
+            let mut list = repo_reaper_postings::OwnedPostingList::default();
             let mut previous = None;
             for row in term.documents {
                 let id = DocId::from_u32(row.doc_id);
@@ -226,12 +228,12 @@ impl IndexSnapshot {
 mod tests {
     use std::{collections::HashSet, fs, path::Path};
 
+    use repo_reaper_index::InvertedIndex;
     use repo_reaper_tokenizer::{Config, n_gram_transform};
     use repo_reaper_types::DocumentField;
     use rust_stemmers::{Algorithm, Stemmer};
 
     use super::{SnapshotError, load_snapshot, snapshot_path, write_snapshot};
-    use crate::InvertedIndex;
 
     fn config() -> Config {
         Config {
@@ -260,7 +262,7 @@ pub fn bm25_score() {
         let index = InvertedIndex::new_fielded(source.path(), &config, Some(source.path()));
         let doc_id = index.doc_id(Path::new("a.rs")).unwrap();
         let original = index.document(doc_id).unwrap();
-        let (field, text) = if crate::HAS_SYNTAX_PARSER {
+        let (field, text) = if repo_reaper_index::HAS_SYNTAX_PARSER {
             (DocumentField::Symbol, "bm25_score")
         } else {
             (DocumentField::StringLiteral, "BM25 score")

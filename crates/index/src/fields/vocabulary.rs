@@ -4,10 +4,10 @@
 use std::{collections::HashSet, hash::BuildHasher};
 
 use hashbrown::HashTable;
+use repo_reaper_postings::TermBuilder;
 use repo_reaper_search_kernel::{DocumentSlots, MAX_QUERY_TERMS, QueryTerms, TermMask};
 
 use super::TermBuffer;
-use crate::posting::TermBuilder;
 
 pub(crate) struct Selection<'a> {
     words: &'a HashSet<&'a str>,

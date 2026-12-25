@@ -4,10 +4,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use repo_reaper_index::InvertedIndex;
+use repo_reaper_postings::TermDocument;
 use repo_reaper_types::{DocId, Term};
 
 use crate::{
-    InvertedIndex, TermDocument,
     compression::{CompressedPostingList, append_frequencies, decode_postings},
     skips::SkipTable,
 };
@@ -140,7 +141,7 @@ impl InvertedFileLayout {
     }
 
     fn encoded(&self, entry: &LexiconEntry) -> Result<&[u8], InvertedFileError> {
-        let (start, end) = repo_reaper_search_kernel::posting_range(
+        let (start, end) = repo_reaper_position_kernel::posting_range(
             entry.offset,
             entry.byte_len,
             self.postings.len(),
@@ -214,10 +215,10 @@ pub fn materialize_compressed_postings(
 
 #[cfg(test)]
 mod tests {
+    use repo_reaper_index::InvertedIndex;
     use repo_reaper_types::Term;
 
     use super::{InvertedFileLayout, materialize_compressed_postings};
-    use crate::InvertedIndex;
 
     #[test]
     fn compressed_postings_are_smaller_than_plain_doc_frequency_pairs() {

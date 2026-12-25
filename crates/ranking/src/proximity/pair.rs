@@ -4,9 +4,10 @@
 use std::collections::BinaryHeap;
 
 use repo_reaper_documents::StaticQualitySignals;
-use repo_reaper_index::{PostingList, RankedIndexReader, TermDocument, idf};
+use repo_reaper_position_kernel::{Cursor, phrase_and_span};
+use repo_reaper_postings::{PostingList, TermDocument};
 use repo_reaper_query::AnalyzedQuery;
-use repo_reaper_search_kernel::{Cursor, phrase_and_span};
+use repo_reaper_reader::{RankedIndexReader, idf};
 use repo_reaper_types::{DocId, DocumentField};
 
 use super::ProximityConfig;

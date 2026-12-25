@@ -1,8 +1,12 @@
 [package]
 name = "repo-reaper-evaluation"
-version = "0.1.0"
-edition = "2024"
-license = "MIT"
+description = "Evaluation datasets, metrics and feature export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
 
 [features]
 tracing = [
@@ -10,26 +14,31 @@ tracing = [
     "repo-reaper-index/tracing",
     "repo-reaper-query/tracing",
     "repo-reaper-ranking/tracing",
+    "repo-reaper-reader/tracing",
     "repo-reaper-tokenizer/tracing",
 ]
 
-[lints]
-workspace = true
-
 [dependencies]
-tracing = { workspace = true, optional = true }
 repo-reaper-index.workspace = true
+repo-reaper-postings.workspace = true
 repo-reaper-query.workspace = true
 repo-reaper-ranking.workspace = true
+repo-reaper-reader.workspace = true
 repo-reaper-tokenizer.workspace = true
 repo-reaper-types.workspace = true
+
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
 repo-reaper-index = { workspace = true, features = ["test-support"] }
+
 rust-stemmers.workspace = true
 stop-words.workspace = true
 tempfile.workspace = true
+
+[lints]
+workspace = true

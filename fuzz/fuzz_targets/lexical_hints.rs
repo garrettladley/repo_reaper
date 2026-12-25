@@ -5,7 +5,7 @@ use std::path::Path;
 use libfuzzer_sys::fuzz_target;
 use repo_reaper_code_intelligence::Hints;
 use repo_reaper_documents::StaticQualitySignals;
-use repo_reaper_search_kernel::{closing_quote, next_delimiter};
+use repo_reaper_text_kernel::{closing_quote, next_delimiter};
 use repo_reaper_types::DocumentField;
 
 fuzz_target!(|input: &[u8]| {

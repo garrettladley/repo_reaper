@@ -1,7 +1,7 @@
 //! Map line numbers to byte ranges without a pointer per line.
 
 use memchr::memchr_iter;
-use repo_reaper_search_kernel::newline_block;
+use repo_reaper_text_kernel::newline_block;
 
 const BLOCK: usize = 2048;
 

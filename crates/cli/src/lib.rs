@@ -357,7 +357,7 @@ fn live_search_options(args: &Args) -> live_search::LiveSearchOptions {
 
 fn print_directory_stats(directory: &Path, config: &ReaperConfig, respect_gitignore: bool) {
     println!("Indexing files in {}", directory.display());
-    let corpus = repo_reaper_index::FileSystemIndexCorpus::new(directory, None::<&Path>)
+    let corpus = repo_reaper_corpus::FileSystemIndexCorpus::new(directory, None::<&Path>)
         .with_respect_gitignore(respect_gitignore);
     let index =
         InvertedIndex::from_corpus(&corpus, |content: &str| n_gram_transform(content, config))

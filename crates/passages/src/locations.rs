@@ -73,7 +73,7 @@ impl<'a> Location<'a> {
     }
 
     pub(super) fn within(&self, path: &Path, first: usize, count: usize) -> Option<usize> {
-        let local = repo_reaper_search_kernel::line_in_block(self.line, first, count)?;
+        let local = repo_reaper_text_kernel::line_in_block(self.line, first, count)?;
         if path.as_os_str().is_empty() {
             return None;
         }

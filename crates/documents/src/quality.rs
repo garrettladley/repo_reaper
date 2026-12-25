@@ -3,7 +3,7 @@ use std::{
     path::{Component, Path},
 };
 
-use repo_reaper_search_kernel::{dotted_version, header_marker, line_body_end};
+use repo_reaper_text_kernel::{dotted_version, header_marker, line_body_end};
 
 /// Match str::lines, including a lone CR at EOF and CRLF empty lines.
 fn source_lines(content: &str) -> impl Iterator<Item = &str> {

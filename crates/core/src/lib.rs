@@ -26,18 +26,24 @@ pub mod evaluation {
 }
 
 pub mod index {
+    pub use repo_reaper_corpus::{
+        self as corpus, FileSystemIndexCorpus, IndexBuildReport, IndexCorpus, IndexCorpusDocument,
+        IndexCorpusScan, IndexSkipReason, SkippedDocument,
+    };
     pub use repo_reaper_documents::{
         DocumentCatalog, DocumentMetadata, DocumentMetadataUpdate, DocumentRegistry, FieldLengths,
         FieldSpan, StaticQualitySignals, quality,
     };
     pub use repo_reaper_engine::{SearchEngine, SearchEngineError};
+    pub use repo_reaper_event_log::{self as event_log, IndexEvent};
     pub use repo_reaper_index::{
-        CorpusStats, FileSystemIndexCorpus, IndexBuildReport, IndexBuildResult, IndexCorpus,
-        IndexCorpusDocument, IndexCorpusScan, IndexEvent, IndexMode, IndexSkipReason,
-        InvertedIndex, OwnedPostingList, PositionList, PositionSlice, PostingList,
-        RankedIndexReader, SkippedDocument, TermDocument, TermFrequencySummary, compression,
-        corpus, event_log, inverted_file, inverted_index, reader, skips, snapshot,
+        CorpusStats, IndexBuildResult, InvertedIndex, TermFrequencySummary,
     };
+    pub use repo_reaper_inverted_file::{self as inverted_file, compression, skips};
+    pub use repo_reaper_position_kernel::{PositionList, PositionSlice};
+    pub use repo_reaper_postings::{OwnedPostingList, PostingList, TermDocument};
+    pub use repo_reaper_reader::{IndexMode, RankedIndexReader};
+    pub use repo_reaper_snapshot as snapshot;
     pub use repo_reaper_types::{DocId, DocumentField, Term};
 
     pub mod document_registry {
@@ -51,6 +57,23 @@ pub mod index {
 
     pub mod field {
         pub use repo_reaper_types::DocumentField;
+    }
+
+    pub mod inverted_index {
+        pub use repo_reaper_corpus::IndexBuildReport;
+        pub use repo_reaper_index::{
+            CorpusStats, IndexBuildResult, InvertedIndex, PostingOverlay, TermFrequencySummary,
+        };
+        pub use repo_reaper_position_kernel::PositionList;
+        pub use repo_reaper_postings::TermDocument;
+        pub use repo_reaper_reader::IndexMode;
+    }
+
+    pub mod reader {
+        pub use repo_reaper_postings::{
+            BTreePostingIter, OwnedPostingIter, OwnedPostingList, PostingList,
+        };
+        pub use repo_reaper_reader::RankedIndexReader;
     }
 
     pub mod term {

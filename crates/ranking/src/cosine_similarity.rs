@@ -1,5 +1,6 @@
-use repo_reaper_index::{PostingList, RankedIndexReader, idf};
+use repo_reaper_postings::PostingList;
 use repo_reaper_query::{AnalyzedQuery, QueryTerm};
+use repo_reaper_reader::{RankedIndexReader, idf};
 use repo_reaper_types::Term;
 
 use crate::{ScoreAccumulator, scorer::Scorer};
@@ -82,8 +83,9 @@ impl Scorer for PreparedCosine {
 mod tests {
     use std::{collections::HashMap, path::PathBuf};
 
-    use repo_reaper_index::{InvertedIndex, idf};
+    use repo_reaper_index::InvertedIndex;
     use repo_reaper_query::AnalyzedQuery;
+    use repo_reaper_reader::idf;
     use repo_reaper_types::Term;
 
     use super::CosineSimilarity;

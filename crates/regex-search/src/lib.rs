@@ -18,7 +18,7 @@ pub use corpus::{CorpusDocument, FileSystemCorpus, RegexCorpus};
 pub use disk_postings::MmapRegexPostings;
 pub use engine::RegexSearchEngine;
 pub use repo_reaper_regex_plan::{Plan as RegexCandidatePlan, Trigram, plan_pattern};
-use repo_reaper_search_kernel::advance_line;
+use repo_reaper_text_kernel::advance_line;
 #[cfg(feature = "test-support")]
 pub use streamed::{line_matches, literal_offsets};
 pub use trigram_index::{TrigramIndex, trigrams};

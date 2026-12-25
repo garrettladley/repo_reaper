@@ -15,7 +15,7 @@ use anyhow::{Context, Result, ensure};
 use decode::decode;
 pub use paths::{read_paths, try_load_paths};
 use rayon::prelude::*;
-use repo_reaper_search_kernel::adjacent_lines;
+use repo_reaper_text_kernel::adjacent_lines;
 pub use scope::Scope;
 use verify::read_verified;
 

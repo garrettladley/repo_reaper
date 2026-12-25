@@ -112,6 +112,8 @@ impl<'a> QueryTerms<'a> {
         }
         let slot = bucket(word) as usize;
         let next = self.heads[slot];
+        // The new entry must link to the newest one in its bucket.
+        proof! { assert(newest(old(self).entries@, slot as u8, id as int, next)); }
         self.heads[slot] = id as u8;
         self.entries.push(Entry { word, weight, next });
         self.total += i32::from(weight);

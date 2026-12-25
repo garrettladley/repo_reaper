@@ -1,31 +1,39 @@
 [package]
 name = "repo-reaper-engine"
-version = "0.1.0"
-edition = "2024"
-license = "MIT"
+description = "Thread-safe ranked search over a live index"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
 
 [features]
 tracing = [
     "dep:tracing",
+    "repo-reaper-event-log/tracing",
     "repo-reaper-index/tracing",
     "repo-reaper-query/tracing",
     "repo-reaper-ranking/tracing",
     "repo-reaper-tokenizer/tracing",
 ]
 
-[lints]
-workspace = true
-
 [dependencies]
-tracing = { workspace = true, optional = true }
+repo-reaper-event-log.workspace = true
 repo-reaper-index.workspace = true
 repo-reaper-query.workspace = true
 repo-reaper-ranking.workspace = true
 repo-reaper-tokenizer.workspace = true
 repo-reaper-types.workspace = true
+
 thiserror.workspace = true
+tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
 repo-reaper-index = { workspace = true, features = ["test-support"] }
+
 rust-stemmers.workspace = true
 tempfile.workspace = true
+
+[lints]
+workspace = true

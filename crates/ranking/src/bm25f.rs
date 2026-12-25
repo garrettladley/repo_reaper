@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
-use repo_reaper_index::{PostingList, RankedIndexReader, TermDocument, idf};
+use repo_reaper_postings::{PostingList, TermDocument};
 use repo_reaper_query::{AnalyzedQuery, QueryIntent, QueryTerm};
+use repo_reaper_reader::{RankedIndexReader, idf};
 use repo_reaper_types::{DocumentField, Term};
 
 use crate::{ScoreAccumulator, scorer::Scorer};

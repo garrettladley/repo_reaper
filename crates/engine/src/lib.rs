@@ -6,7 +6,8 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-use repo_reaper_index::{InvertedIndex, event_log::IndexEvent};
+use repo_reaper_event_log::IndexEvent;
+use repo_reaper_index::InvertedIndex;
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::{RankingAlgo, Scored};
 use repo_reaper_tokenizer::Config;
@@ -97,7 +98,7 @@ impl SearchEngine {
             .index
             .write()
             .map_err(|_| SearchEngineError::WriteLockPoisoned)?;
-        repo_reaper_index::event_log::apply_event(&mut index, event, transform_fn, config, fielded);
+        repo_reaper_event_log::apply_event(&mut index, event, transform_fn, config, fielded);
         Ok(())
     }
 

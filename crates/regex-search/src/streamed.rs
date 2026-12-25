@@ -10,7 +10,7 @@ use std::{
 use memchr::{memchr_iter, memmem::Finder};
 use regex::Regex;
 use repo_reaper_regex_plan::{line_independent, literal_pattern};
-use repo_reaper_search_kernel::{line_prefix, literal_frontier};
+use repo_reaper_text_kernel::{line_prefix, literal_frontier};
 
 use crate::{RegexMatchRef, engine::MAX_RANGES};
 

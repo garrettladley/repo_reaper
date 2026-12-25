@@ -1,5 +1,6 @@
-use repo_reaper_index::{PostingList, RankedIndexReader, idf};
+use repo_reaper_postings::PostingList;
 use repo_reaper_query::{AnalyzedQuery, QueryTerm};
+use repo_reaper_reader::{RankedIndexReader, idf};
 use repo_reaper_types::Term;
 
 use crate::{ScoreAccumulator, scorer::Scorer};
@@ -10,7 +11,7 @@ impl TFIDF {
     #[inline]
     pub(crate) fn contribution(
         weight: f64,
-        posting: &repo_reaper_index::TermDocument,
+        posting: &repo_reaper_postings::TermDocument,
         idf: f64,
     ) -> f64 {
         let tf = posting.term_freq() as f64 / posting.length() as f64;

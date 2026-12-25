@@ -8,13 +8,14 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 use rayon::iter::{IndexedParallelIterator, IntoParallelRefIterator, ParallelIterator};
+use repo_reaper_corpus::FileSystemIndexCorpus;
 use repo_reaper_evaluation::{
     Evaluation, EvaluationCorpus, EvaluationData, EvaluationReport, RawEvaluationData, TestSet,
     dataset::Relevance,
     features::{JsonlFeatureSink, export_evaluation_features_to_sink},
     metrics::{GroundednessResult, TestQuery, TokenEfficiencyEvaluation},
 };
-use repo_reaper_index::{FileSystemIndexCorpus, InvertedIndex};
+use repo_reaper_index::InvertedIndex;
 use repo_reaper_query::QueryExpansionConfig;
 use repo_reaper_ranking::RankingAlgo;
 use repo_reaper_tokenizer::Config as ReaperConfig;

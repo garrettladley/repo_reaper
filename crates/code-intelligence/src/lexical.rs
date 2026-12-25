@@ -1,7 +1,7 @@
 //! Lightweight, language-independent ranking hints. Only the content
 //! analyzer determines which source tokens can be retrieved.
 
-use repo_reaper_search_kernel::{closing_quote, keyword_end, next_delimiter};
+use repo_reaper_text_kernel::{closing_quote, keyword_end, next_delimiter};
 use repo_reaper_types::DocumentField;
 
 #[derive(Default)]

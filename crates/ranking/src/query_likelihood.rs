@@ -1,5 +1,6 @@
-use repo_reaper_index::{PostingList, RankedIndexReader};
+use repo_reaper_postings::PostingList;
 use repo_reaper_query::AnalyzedQuery;
+use repo_reaper_reader::RankedIndexReader;
 use repo_reaper_types::{DocId, Term};
 
 use crate::{Scored, selection::Candidate};

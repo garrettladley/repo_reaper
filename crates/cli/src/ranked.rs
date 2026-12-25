@@ -7,7 +7,8 @@ use std::{
 
 use anyhow::Result;
 use repo_reaper_cache::{Layout, Loaded, open_frozen, prepare};
-use repo_reaper_index::{FileSystemIndexCorpus, InvertedIndex};
+use repo_reaper_corpus::FileSystemIndexCorpus;
+use repo_reaper_index::InvertedIndex;
 use repo_reaper_passages::{LineBudget, Passage, PassageQuery};
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::{

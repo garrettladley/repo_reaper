@@ -1,0 +1,22 @@
+[package]
+name = "repo-reaper-reader"
+description = "The interface between an index and its rankers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[features]
+tracing = ["repo-reaper-documents/tracing"]
+
+[dependencies]
+repo-reaper-documents.workspace = true
+repo-reaper-postings.workspace = true
+repo-reaper-types.workspace = true
+
+serde.workspace = true
+
+[lints]
+workspace = true

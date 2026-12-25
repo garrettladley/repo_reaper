@@ -3,9 +3,10 @@ mod pair;
 use std::{collections::BTreeMap, iter::repeat_n};
 
 pub(crate) use pair::ranked_pair;
-use repo_reaper_index::{PositionSlice, PostingList, RankedIndexReader, TermDocument};
+use repo_reaper_position_kernel::{Cursor, PositionSlice, minimum_span};
+use repo_reaper_postings::{PostingList, TermDocument};
 use repo_reaper_query::{AnalyzedQuery, QueryPhrase};
-use repo_reaper_search_kernel::{Cursor, minimum_span};
+use repo_reaper_reader::RankedIndexReader;
 use repo_reaper_types::{DocId, DocumentField};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -18,7 +19,7 @@ pub struct ProximityConfig {
 impl Default for ProximityConfig {
     fn default() -> Self {
         Self {
-            window: repo_reaper_search_kernel::REGION_GAP,
+            window: repo_reaper_position_kernel::REGION_GAP,
             phrase_boost: 2.0,
             proximity_boost: 0.75,
         }
@@ -386,9 +387,10 @@ pub fn phrase_match_count(
 mod tests {
     use std::{collections::BTreeMap, path::Path};
 
-    use repo_reaper_index::{IndexMode, InvertedIndex, PositionList};
+    use repo_reaper_index::InvertedIndex;
+    use repo_reaper_position_kernel::{Cursor, PositionList};
     use repo_reaper_query::AnalyzedQuery;
-    use repo_reaper_search_kernel::Cursor;
+    use repo_reaper_reader::IndexMode;
     use repo_reaper_tokenizer::Config;
     use rust_stemmers::{Algorithm, Stemmer};
 

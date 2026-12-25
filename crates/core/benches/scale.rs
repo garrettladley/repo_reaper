@@ -201,7 +201,7 @@ fn source(c: &mut Criterion) {
                 .ok()
                 .filter(|s| !s.as_bytes().contains(&0))
         };
-        let chunks = || repo_reaper_index::corpus::read_source(&path).ok();
+        let chunks = || repo_reaper_corpus::read_source(&path).ok();
         assert_eq!(whole(), chunks());
         group.bench_function(format!("{name}/whole"), |b| b.iter(whole));
         group.bench_function(format!("{name}/chunks"), |b| b.iter(chunks));

@@ -11,24 +11,31 @@ cargo-fuzz = true
 [workspace]
 
 [dependencies]
+repo-reaper-code-intelligence = { path = "../crates/code-intelligence", default-features = false }
+repo-reaper-corpus = { path = "../crates/corpus" }
+repo-reaper-documents = { path = "../crates/documents" }
+repo-reaper-index = { path = "../crates/index", default-features = false, features = ["test-support"] }
+repo-reaper-inverted-file = { path = "../crates/inverted-file" }
+repo-reaper-passages = { path = "../crates/passages" }
+repo-reaper-position-kernel = { path = "../crates/position-kernel" }
+repo-reaper-postings = { path = "../crates/postings" }
+repo-reaper-query = { path = "../crates/query" }
+repo-reaper-ranking = { path = "../crates/ranking" }
+repo-reaper-reader = { path = "../crates/reader" }
+repo-reaper-regex-plan = { path = "../crates/regex-plan" }
+repo-reaper-regex-search = { path = "../crates/regex-search", features = ["test-support"] }
+repo-reaper-rg-input = { path = "../crates/rg-input", features = ["test-support"] }
+repo-reaper-search-kernel = { path = "../crates/search-kernel" }
+repo-reaper-text-kernel = { path = "../crates/text-kernel" }
+repo-reaper-tokenizer = { path = "../crates/tokenizer" }
+repo-reaper-types = { path = "../crates/types" }
+repo-reaper-workload = { path = "../crates/workload" }
+
 arbitrary = { version = "^1.4", features = ["derive"] }
 libfuzzer-sys = "^0.4"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
-repo-reaper-index = { path = "../crates/index", default-features = false, features = ["test-support"] }
-repo-reaper-passages = { path = "../crates/passages" }
-repo-reaper-query = { path = "../crates/query" }
-repo-reaper-ranking = { path = "../crates/ranking" }
-repo-reaper-code-intelligence = { path = "../crates/code-intelligence", default-features = false }
-repo-reaper-documents = { path = "../crates/documents" }
-repo-reaper-types = { path = "../crates/types" }
 regex = "^1.12"
 regex-syntax = "^0.8"
-repo-reaper-regex-search = { path = "../crates/regex-search", features = ["test-support"] }
-repo-reaper-regex-plan = { path = "../crates/regex-plan", version = "0.1.0" }
-repo-reaper-search-kernel = { path = "../crates/search-kernel" }
-repo-reaper-rg-input = { path = "../crates/rg-input", features = ["test-support"] }
-repo-reaper-tokenizer = { path = "../crates/tokenizer" }
-repo-reaper-workload = { path = "../crates/workload" }
 rust-stemmers = "^1.2"
 
 [profile.release]

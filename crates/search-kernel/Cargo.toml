@@ -1,17 +1,16 @@
 [package]
 name = "repo-reaper-search-kernel"
-version = "0.1.0"
-edition = "2024"
-license = "MIT"
-description = "Verified ordered search and position encoding primitives"
+description = "Verified sorted rows, masks and bounded vocabularies"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dev-dependencies]
+hegeltest.workspace = true
+quickcheck.workspace = true
 
 [lints]
 workspace = true
-
-[dependencies]
-serde.workspace = true
-
-[dev-dependencies]
-hegeltest = "^0.54"
-quickcheck = { version = "^1.1", default-features = false }
-serde_json.workspace = true

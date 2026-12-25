@@ -1,7 +1,6 @@
-use repo_reaper_search_kernel::{Word, read_vbyte, vbyte_head};
+use repo_reaper_position_kernel::{Word, read_vbyte, vbyte_head};
+use repo_reaper_postings::OwnedPostingList;
 use repo_reaper_types::DocId;
-
-use crate::OwnedPostingList;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompressedPostingList {
@@ -144,7 +143,7 @@ pub(crate) fn decode_header(
     bytes: &[u8],
     offset: &mut usize,
 ) -> Result<(u32, u32, u32), CompressionError> {
-    if let Some(header) = repo_reaper_search_kernel::short_posting(bytes, *offset) {
+    if let Some(header) = repo_reaper_position_kernel::short_posting(bytes, *offset) {
         *offset += 3;
         return Ok(header);
     }
@@ -206,13 +205,14 @@ pub fn decode_postings(
 
 #[cfg(test)]
 mod tests {
+    use repo_reaper_postings::{OwnedPostingList, TermDocument};
     use repo_reaper_types::DocId;
 
     use super::{
         CompressedPostingList, CompressionError, DecodedPosting, decode_postings, decode_u32,
         encode_u32,
     };
-    use crate::{OwnedPostingList, TermDocument, skips::SkipTable};
+    use crate::skips::SkipTable;
 
     quickcheck::quickcheck! {
         fn frequency_only_has_the_same_wire_format(data: Vec<(u32, u32)>) -> bool {

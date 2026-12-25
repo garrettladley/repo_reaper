@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use repo_reaper_documents::FieldLengths;
-use repo_reaper_index::TermDocument;
+use repo_reaper_postings::TermDocument;
 use repo_reaper_types::DocumentField;
 
 #[test]

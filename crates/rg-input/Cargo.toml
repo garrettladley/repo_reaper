@@ -1,33 +1,37 @@
 [package]
 name = "repo-reaper-rg-input"
-version = "0.1.0"
-edition = "2024"
-license = "MIT"
 description = "Check ripgrep JSON events and extract contiguous source regions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
 
 [features]
 test-support = []
 tracing = ["dep:tracing", "repo-reaper-fs-walk/tracing"]
 
-[lints]
-workspace = true
-
 [dependencies]
 repo-reaper-fs-walk.workspace = true
-repo-reaper-search-kernel.workspace = true
-anyhow = "1"
-base64 = "0.22"
-memchr = "2.8"
+repo-reaper-text-kernel.workspace = true
+
+anyhow.workspace = true
+base64.workspace = true
+memchr.workspace = true
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing = { workspace = true, optional = true }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-libc = "0.2"
-rustix = { version = "1.1", features = ["fs"] }
-
 [dev-dependencies]
-hegeltest = "^0.54"
-quickcheck = { version = "^1.1", default-features = false }
+hegeltest.workspace = true
+quickcheck.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+rustix = { workspace = true, features = ["fs"] }
+
+[lints]
+workspace = true

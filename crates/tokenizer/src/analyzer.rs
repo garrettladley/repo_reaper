@@ -349,7 +349,7 @@ fn emit_short<B>(
     emit: &mut impl FnMut(&str) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     emit(normalized)?;
-    if repo_reaper_search_kernel::join_shortens(
+    if repo_reaper_text_kernel::join_shortens(
         normalized.as_bytes(),
         a.as_bytes(),
         b.as_bytes(),

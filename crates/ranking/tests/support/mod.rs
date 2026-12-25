@@ -1,9 +1,10 @@
 //! Differential inputs shared by the property test and byte-level fuzzer.
 use std::{collections::BTreeMap, path::PathBuf, sync::OnceLock};
 
-use repo_reaper_index::{IndexMode, InvertedIndex};
+use repo_reaper_index::InvertedIndex;
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::{RankingAlgo, RankingAlgorithm};
+use repo_reaper_reader::IndexMode;
 use repo_reaper_tokenizer::Config;
 use rust_stemmers::{Algorithm, Stemmer};
 

@@ -1,19 +1,23 @@
 [package]
 name = "repo-reaper-fs-walk"
-version = "0.1.0"
-edition = "2024"
-license = "MIT"
+description = "Gitignore-aware file walking"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
 
 [features]
 tracing = ["dep:tracing"]
 
-[lints]
-workspace = true
-
 [dependencies]
+ignore.workspace = true
+memchr.workspace = true
 tracing = { workspace = true, optional = true }
-ignore = "^0.4"
-memchr = "2.8"
 
 [dev-dependencies]
-quickcheck = { version = "^1.1", default-features = false }
+quickcheck.workspace = true
+
+[lints]
+workspace = true

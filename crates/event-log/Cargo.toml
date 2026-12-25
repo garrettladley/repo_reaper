@@ -1,0 +1,28 @@
+[package]
+name = "repo-reaper-event-log"
+description = "Append-only log of file changes, replayed into an index"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[features]
+tracing = ["repo-reaper-index/tracing", "repo-reaper-tokenizer/tracing"]
+
+[dependencies]
+repo-reaper-index.workspace = true
+repo-reaper-tokenizer.workspace = true
+repo-reaper-types.workspace = true
+
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+rust-stemmers.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

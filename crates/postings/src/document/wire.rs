@@ -1,7 +1,9 @@
 //! JSON retains explicit counts. Binary postings only need an independent
 //! frequency for unfielded data. Validation counts the field occurrences.
 
-use repo_reaper_search_kernel::{count_first, count_last, hit_width, transpose_pair, valid_slice};
+use repo_reaper_position_kernel::{
+    count_first, count_last, hit_width, transpose_pair, valid_slice,
+};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
 use super::{FieldRows, Record, TermDocument};

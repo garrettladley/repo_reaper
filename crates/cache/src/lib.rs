@@ -11,10 +11,12 @@ use std::{
     sync::Mutex,
 };
 
-use repo_reaper_index::{
+use repo_reaper_corpus::{
     FileSystemIndexCorpus, IndexBuildReport, IndexCorpus, IndexCorpusDocument, IndexCorpusScan,
-    IndexMode, InvertedIndex, snapshot::config_hash,
 };
+use repo_reaper_index::InvertedIndex;
+use repo_reaper_reader::IndexMode;
+use repo_reaper_snapshot::config_hash;
 use repo_reaper_tokenizer::Config;
 use repo_reaper_types::{DocId, Term};
 use serde::{Deserialize, Serialize};

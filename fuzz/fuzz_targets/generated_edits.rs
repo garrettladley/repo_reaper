@@ -6,9 +6,11 @@
 use std::{collections::BTreeMap, convert::Infallible, path::PathBuf, sync::LazyLock};
 
 use libfuzzer_sys::fuzz_target;
-use repo_reaper_index::{IndexCorpusDocument, IndexMode, InvertedIndex};
+use repo_reaper_corpus::IndexCorpusDocument;
+use repo_reaper_index::InvertedIndex;
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::{RankingAlgo, RankingAlgorithm, Scored};
+use repo_reaper_reader::IndexMode;
 use repo_reaper_tokenizer::Config;
 use repo_reaper_workload::synthetic::{MIN_BYTES, generate};
 use rust_stemmers::{Algorithm, Stemmer};

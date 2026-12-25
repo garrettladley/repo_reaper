@@ -1,7 +1,8 @@
 //! A necessary condition for a bounded two-byte ASCII word. Non-ASCII
 //! bytes may act as extra delimiters, so a positive still needs the regex.
 
-use repo_reaper_search_kernel::{mark_key, may_have_key, triple_key, word_ends, word_lanes};
+use repo_reaper_search_kernel::{mark_key, may_have_key, triple_key};
+use repo_reaper_text_kernel::{word_ends, word_lanes};
 
 #[derive(Default, Debug, PartialEq, Eq)]
 pub(super) struct ShortWords([u16; 16]);

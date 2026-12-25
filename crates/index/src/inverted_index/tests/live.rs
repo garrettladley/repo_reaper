@@ -3,10 +3,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use repo_reaper_corpus::IndexCorpusDocument;
+use repo_reaper_postings::{OwnedPostingList, TermDocument};
+use repo_reaper_reader::IndexMode;
 use repo_reaper_types::{DocId, DocumentField, Term};
 
 use super::{TestIndex, identity_transform, test_config};
-use crate::{IndexCorpusDocument, IndexMode, OwnedPostingList, TermDocument};
 
 fn source(path: &str, text: &str) -> IndexCorpusDocument {
     IndexCorpusDocument {

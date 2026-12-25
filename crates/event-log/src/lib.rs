@@ -1,13 +1,14 @@
+//! Append-only log of file changes, replayed into an index.
+
 use std::{
     fs::{self, OpenOptions},
     io::{self, BufRead, Write},
     path::{Path, PathBuf},
 };
 
+use repo_reaper_index::InvertedIndex;
 use repo_reaper_tokenizer::Config;
 use repo_reaper_types::Term;
-
-use crate::InvertedIndex;
 
 const EVENT_LOG_FILE: &str = "events.jsonl";
 
@@ -136,11 +137,11 @@ pub fn apply_event<F>(
 mod tests {
     use std::{collections::HashMap, fs};
 
+    use repo_reaper_index::InvertedIndex;
     use repo_reaper_tokenizer::Config;
     use repo_reaper_types::Term;
 
     use super::{IndexEvent, append_event, clear_events, read_events, replay_events};
-    use crate::InvertedIndex;
 
     fn transform(content: &str) -> HashMap<Term, u32> {
         content

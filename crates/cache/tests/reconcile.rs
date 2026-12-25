@@ -1,9 +1,11 @@
 use std::{collections::HashSet, fs, path::Path};
 
 use repo_reaper_cache::{Layout, Status, open_frozen, prepare};
-use repo_reaper_index::{FileSystemIndexCorpus, IndexMode, InvertedIndex};
+use repo_reaper_corpus::FileSystemIndexCorpus;
+use repo_reaper_index::InvertedIndex;
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::RankingAlgo;
+use repo_reaper_reader::IndexMode;
 use repo_reaper_tokenizer::Config;
 use repo_reaper_types::Term;
 use rust_stemmers::{Algorithm, Stemmer};

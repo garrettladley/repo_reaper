@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, fmt};
 
-use repo_reaper_search_kernel::{decode_length, encode_length};
+use repo_reaper_position_kernel::{decode_length, encode_length};
 use repo_reaper_types::DocumentField;
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,

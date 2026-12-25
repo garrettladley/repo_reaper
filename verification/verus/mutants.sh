@@ -122,31 +122,11 @@ mutant skip-common-key next_common 'a[i].0 < b[j].0' 'a[i].0 <= b[j].0' ordered
 mutant cross-smaller-key next_common 'b[j].0 < a[i].0' 'b[j].0 > a[i].0' ordered
 mutant update-wrong-key upsert 'rows[at] = (key, value)' 'rows[at] = (0, value)' ordered
 mutant remove-first-key remove 'rows.remove(at)' 'rows.remove(0)' ordered
-mutant leave-out-third-component join_shortens 'word.len() != a.len() + b.len() + c.len()' 'word.len() != a.len() + b.len()' segment
-mutant skip-second-byte component_end 'let mut i = start + 1;' 'let mut i = start + 2;' segment
-mutant lowercase-acronym-split component_end 'a_upper && b_upper' 'a_lower && b_upper' segment
-mutant skip-word-separators may_split '0 | 1 | 2 | 4)' '0 | 1 | 2 | 4 | 8)' segment
-mutant wrong-scalar-offset unicode_flags 'let shift = (scalar & 3) << 1;' 'let shift = (scalar & 2) << 1;' segment
-mutant lose-case-change unicode_flags '((packed >> shift) & 3) << 4' '((packed >> shift) & 1) << 4' segment
-mutant skip-a-position advance 'self.offset += 1;' 'self.offset += 2;' window
-mutant seek-misses-equal seek 'while self.current < target' 'while self.current <= target' window
-mutant seek-wrong-extreme extremes 'rows[i].current < rows[first].current' 'rows[i].current > rows[first].current' window
-mutant miss-underscore word_lanes "letters | digits | under" "letters | digits" word
-mutant shift-delimiter word_ends "bits >> 3)" "bits >> 4)" word
-mutant missed-adjacency phrase_and_span 'hits += 1;' 'hits += 0;' window
-mutant widen-cover minimum_span 'best = width;' 'best = u32::MAX;' window
 mutant skip-equal-weight previous_at_least 'weights[p - 1] < weights[i]' 'weights[p - 1] <= weights[i]' neighbors
 mutant discard-previous-link previous_at_least 'p = links[p - 1];' 'p = 0;' neighbors
 mutant drop-old-positions record_bit '    mask | (1u16 << bucket)' '    1u16 << bucket' mask
-mutant count-carriage-return advance_line 'if bytes[i] == 10 {' 'if bytes[i] == 13 {' lines
-mutant accept-one-past-block line_in_block 'if offset >= count {' 'if offset > count {' lines
-mutant discard-last-line checked_line_range 'count > total - lo' 'count >= total - lo' lines
-mutant fold-drops-z header_marker "b'A'..=b'Z' => c + 32" "b'A'..=b'Y' => c + 32" marker
-mutant ignore-marker-suffix header_marker 'if i == s.len()' 'if i <= s.len()' marker
 mutant lose-vocabulary insert 'record_bit(self.rows[i], n)' 'record_bit(0, n)' vocabulary
 mutant wrong-vocabulary-bit location 'word.len() % 16' 'word.len() % 15' vocabulary
-mutant missing-path-delimiter path_size 'record[n] != 0' 'record[n] == 0' record
-mutant reject-longest-path path_size 'n > limit' 'n >= limit' record
 mutant budget-stalls batch_width 'if i == 0 { 1 }' 'if i == 0 { 0 }' batch
 mutant waste-exact-fit batch_width 'sizes[i] > budget - used' 'sizes[i] >= budget - used' batch
 mutant misalign-mask align_starts 'doubled >> offset' 'doubled >> 1' mask
@@ -161,8 +141,6 @@ mutant drop-remainder consume 'self.lines.saturating_sub(used)' '0' context
 mutant classify-single-keyword code_weights 'words, 2 | 3' 'words, 1 | 2 | 3' profile
 mutant allow-structured-list code_weights 'multiline || structured' 'multiline && structured' profile
 mutant overweight-declaration code_weights '{ 140 }' '{ 150 }' profile
-mutant skip-exact-boundary newline_block 'if counts[mid] <= row' 'if counts[mid] < row' lines
-mutant one-based-ordinal newline_block 'row - prior' 'row - prior + 1' lines
 mutant expire-late coverage_event 'previous <= start' 'previous < start' coverage
 mutant drop-next-line coverage_event 'previous == end' 'previous + 1 == end' coverage
 mutant drop-collisions push 'let next = self.heads[slot];' 'let next = NONE;' terms
@@ -173,6 +151,18 @@ mutant reuse-unseen-row assign 'if prior != EMPTY' 'if prior == EMPTY' slots
 mutant include-next-position in_lead 'first < 32' 'first <= 32' profile
 mutant repeated-id assign 'self.used += 1;' 'self.used += 0;' slots
 mutant discard-fresh-id assign 'self.ids[slot] = row;' 'self.ids[slot] = EMPTY;' slots
+mutant clear-neighbor-bit mark_key "record_bit(prior, key" "record_bit(0, key" signature
+mutant ignore-last-triple record_windows "i < bytes.len() - 2" "i < bytes.len() - 3" signature
+mutant wrong-wide-history record_windows 'oldest = middle;' 'oldest = latest;' signature
+mutant wrong-wide-shift six_key 'wide << 5' 'wide << 4' signature
+mutant wrong-triple-byte triple_key "(c as u32)" "(b as u32)" signature
+
+kernel=$here/../../crates/position-kernel/src
+mutant skip-a-position advance 'self.offset += 1;' 'self.offset += 2;' window
+mutant seek-misses-equal seek 'while self.current < target' 'while self.current <= target' window
+mutant seek-wrong-extreme extremes 'rows[i].current < rows[first].current' 'rows[i].current > rows[first].current' window
+mutant missed-adjacency phrase_and_span 'hits += 1;' 'hits += 0;' window
+mutant widen-cover minimum_span 'best = width;' 'best = u32::MAX;' window
 mutant zero-gap-rejected push 'position < self.last' 'position <= self.last'
 mutant wrong-position-gap push 'position - self.last' 'position - self.first'
 mutant pack-field-overlap inline_field 'last * 16 + field' 'last * 15 + field' packed
@@ -181,6 +171,48 @@ mutant include-flag-in-frequency split_count 'code % FLAG' 'code' packed
 mutant accept-zero-count narrow_counts 'frequency == 0' 'frequency == 1' packed
 mutant swapped-counts narrow_counts 'length as u32, frequency as u32' 'frequency as u32, length as u32' packed
 mutant narrow-region-gap next_region 'Some(used + REGION_GAP as usize)' 'Some(used + REGION_GAP as usize - 1)' packed
+mutant miscount-slots hit_width '3 => Some(HitWidth(8))' '3 => Some(HitWidth(13))' hits
+mutant overwrite-field prepend_hit '(u64::from(last) << 4)' '(u64::from(last) << 3)' hits
+mutant decode-shift pop_hit 'word >> (4 + w)' 'word >> (3 + w)' hits
+mutant overwrite-low-position prepend_extended '((position & 255) << 12)' '((position & 255) << 11)' hits
+mutant lose-high-length prepend_extended '(last >> 8)' '(last >> 9)' hits
+mutant mix-extensions extend_hit '((high >> 5) & 31)' '((high >> 4) & 31)' hits
+mutant extend-saturated-counter extend_header 'key / 16 >= 4095' 'key / 16 > 4095' packed
+mutant omit-first-position short_header '16 * (gaps + 1)' '16 * gaps' packed
+mutant swapped-header header_parts 'key % 16, key / 65536' 'key / 65536, key % 16' packed
+mutant strip-one-field-word field_words 'Some(4 + gaps as usize)' 'Some(3 + gaps as usize)' packed
+mutant allow-zero-field-gap valid_slice 'gap == 0 || gap > last - current' 'gap > last - current' packed
+mutant decoder-drops-final-gap positions 'while i < self.gap_count()' 'while i + 1 < self.gap_count()' window
+mutant packed-upper-shift pack_run 'words[at] * 65536' 'words[at] * 65535' packed
+mutant packed-first-omitted from_pairs 'first: words[0] % 65536' 'first: words[0] / 65536' window
+mutant packed-pair-index gap 'self.words[i / 2 + 1]' 'self.words[i / 2]' window
+mutant widen-last-digit read_long_word 'byte >= 16' 'byte >= 17' vbyte
+mutant skip-middle-digit short_posting 'if (a | b | c)' 'if (a | c)' vbyte
+mutant discard-low-bit vbyte_head 'value % 128' 'value % 127' vbyte
+mutant skip-start-offset posting_range 'count > size as u64 - offset' 'count > size as u64' vbyte
+mutant swap-adjacent-byte transpose_pair '0x0000_ff00' '0x0000_7f00' transpose
+mutant displaced-count count_first 'w.rotate_left(4)' 'w.rotate_left(3)' transpose
+mutant overflow-length encode_length 'length >= u16::MAX' 'length > u16::MAX' packed
+mutant count-absent decode_length 'if code == 0' 'if code == 1' packed
+
+kernel=$here/../../crates/text-kernel/src
+mutant leave-out-third-component join_shortens 'word.len() != a.len() + b.len() + c.len()' 'word.len() != a.len() + b.len()' segment
+mutant skip-second-byte component_end 'let mut i = start + 1;' 'let mut i = start + 2;' segment
+mutant lowercase-acronym-split component_end 'a_upper && b_upper' 'a_lower && b_upper' segment
+mutant skip-word-separators may_split '0 | 1 | 2 | 4)' '0 | 1 | 2 | 4 | 8)' segment
+mutant wrong-scalar-offset unicode_flags 'let shift = (scalar & 3) << 1;' 'let shift = (scalar & 2) << 1;' segment
+mutant lose-case-change unicode_flags '((packed >> shift) & 3) << 4' '((packed >> shift) & 1) << 4' segment
+mutant miss-underscore word_lanes "letters | digits | under" "letters | digits" word
+mutant shift-delimiter word_ends "bits >> 3)" "bits >> 4)" word
+mutant count-carriage-return advance_line 'if bytes[i] == 10 {' 'if bytes[i] == 13 {' lines
+mutant accept-one-past-block line_in_block 'if offset >= count {' 'if offset > count {' lines
+mutant discard-last-line checked_line_range 'count > total - lo' 'count >= total - lo' lines
+mutant fold-drops-z header_marker "b'A'..=b'Z' => c + 32" "b'A'..=b'Y' => c + 32" marker
+mutant ignore-marker-suffix header_marker 'if i == s.len()' 'if i <= s.len()' marker
+mutant missing-path-delimiter path_size 'record[n] != 0' 'record[n] == 0' record
+mutant reject-longest-path path_size 'n > limit' 'n >= limit' record
+mutant skip-exact-boundary newline_block 'if counts[mid] <= row' 'if counts[mid] < row' lines
+mutant one-based-ordinal newline_block 'row - prior' 'row - prior + 1' lines
 mutant escape-consumes-one closing_quote 'i += 2;' 'i += 1;' quote
 mutant skip-next-byte next_delimiter 'i += 8;' 'i += 9;' delimiters
 mutant drop-low-hit detect 'hits != 0' 'hits > 0x80' delimiters
@@ -197,36 +229,7 @@ mutant skip-following-byte line_body_end '(end, stop + 1)' '(end, stop + 2)' lin
 mutant remove-lone-carriage-return line_body_end 'return (stop, stop)' 'return (stop.saturating_sub(1), stop)' lines
 mutant divide-at-nonseparator line_prefix 'bytes[end - 1] ==' 'bytes[end - 1] !=' lines
 mutant triple-closed-by-two closing_quote 's[i + 2] == quote' 's[i + 1] == quote' quote
-mutant miscount-slots hit_width '3 => Some(HitWidth(8))' '3 => Some(HitWidth(13))' hits
-mutant overwrite-field prepend_hit '(u64::from(last) << 4)' '(u64::from(last) << 3)' hits
-mutant decode-shift pop_hit 'word >> (4 + w)' 'word >> (3 + w)' hits
-mutant overwrite-low-position prepend_extended '((position & 255) << 12)' '((position & 255) << 11)' hits
-mutant lose-high-length prepend_extended '(last >> 8)' '(last >> 9)' hits
-mutant mix-extensions extend_hit '((high >> 5) & 31)' '((high >> 4) & 31)' hits
-mutant extend-saturated-counter extend_header 'key / 16 >= 4095' 'key / 16 > 4095' packed
-mutant omit-first-position short_header '16 * (gaps + 1)' '16 * gaps' packed
-mutant swapped-header header_parts 'key % 16, key / 65536' 'key / 65536, key % 16' packed
-mutant strip-one-field-word field_words 'Some(4 + gaps as usize)' 'Some(3 + gaps as usize)' packed
-mutant allow-zero-field-gap valid_slice 'gap == 0 || gap > last - current' 'gap > last - current' packed
-mutant decoder-drops-final-gap positions 'while i < self.gap_count()' 'while i + 1 < self.gap_count()' window
-mutant packed-upper-shift pack_run 'words[at] * 65536' 'words[at] * 65535' packed
-mutant packed-first-omitted from_pairs 'first: words[0] % 65536' 'first: words[0] / 65536' window
-mutant packed-pair-index gap 'self.words[i / 2 + 1]' 'self.words[i / 2]' window
-mutant clear-neighbor-bit mark_key "record_bit(prior, key" "record_bit(0, key" signature
-mutant ignore-last-triple record_windows "i < bytes.len() - 2" "i < bytes.len() - 3" signature
-mutant wrong-wide-history record_windows 'oldest = middle;' 'oldest = latest;' signature
-mutant wrong-wide-shift six_key 'wide << 5' 'wide << 4' signature
-mutant wrong-triple-byte triple_key "(c as u32)" "(b as u32)" signature
-
-mutant widen-last-digit read_long_word 'byte >= 16' 'byte >= 17' vbyte
-mutant skip-middle-digit short_posting 'if (a | b | c)' 'if (a | c)' vbyte
-mutant discard-low-bit vbyte_head 'value % 128' 'value % 127' vbyte
-mutant skip-start-offset posting_range 'count > size as u64 - offset' 'count > size as u64' vbyte
 mutant accept-whole-numbers dotted_version '    digit && dot' '    digit || dot' marker
-mutant swap-adjacent-byte transpose_pair '0x0000_ff00' '0x0000_7f00' transpose
-mutant displaced-count count_first 'w.rotate_left(4)' 'w.rotate_left(3)' transpose
-mutant overflow-length encode_length 'length >= u16::MAX' 'length > u16::MAX' packed
-mutant count-absent decode_length 'if code == 0' 'if code == 1' packed
 
 if [[ $failures -gt 0 ]]; then
     echo "$failures mutant checks failed"

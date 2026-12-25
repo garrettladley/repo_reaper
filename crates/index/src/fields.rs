@@ -4,12 +4,12 @@ use std::path::Path;
 
 use repo_reaper_code_intelligence::Hints;
 use repo_reaper_documents::StaticQualitySignals;
+use repo_reaper_postings::TermDocument;
+use repo_reaper_reader::IndexMode;
 use repo_reaper_tokenizer::TokenBuffer;
 #[cfg(test)]
 use repo_reaper_tokenizer::{Config, FieldAnalyzer};
 use repo_reaper_types::{DocumentFeature, DocumentField, FileType};
-
-use crate::{IndexMode, posting::TermDocument};
 
 #[cfg(test)]
 mod comment_tests;
@@ -127,7 +127,7 @@ impl Fields {
                 DocumentField::Content => {
                     for (i, region) in regions.iter().enumerate() {
                         if i > 0 {
-                            *length = repo_reaper_search_kernel::next_region(*length)
+                            *length = repo_reaper_position_kernel::next_region(*length)
                                 .expect("content exceeds the positional index range");
                         }
                         analyzer.code_tokens(region.as_ref(), |term, identifier| {
@@ -420,7 +420,7 @@ mod tests {
             let path = Path::new("file.rs");
             let fields = Fields::fragments(path, &[&left, &right], left.len() + right.len(), None);
             let mut expected: Vec<_> = FieldAnalyzer::Code.analyze(&left, &config).into_iter().map(Some).collect();
-            expected.extend(std::iter::repeat_n(None, repo_reaper_search_kernel::REGION_GAP as usize));
+            expected.extend(std::iter::repeat_n(None, repo_reaper_position_kernel::REGION_GAP as usize));
             expected.extend(FieldAnalyzer::Code.analyze(&right, &config).into_iter().map(Some));
             let mut actual = vec![None; fields.lengths[DocumentField::Content as usize]];
             for (term, row) in fields.terms.iter() {

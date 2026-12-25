@@ -15,8 +15,12 @@ prepare_lake
 setup() {
   mkdir -p "$1/crates" "$1/lean/.lake" "$1/out"
   cp -R "$repo/crates/postings-kernel" "$1/crates/"
-  printf '[workspace]\nmembers = ["crates/postings-kernel"]\nresolver = "3"\n[workspace.lints.clippy]\n' \
-    >"$1/Cargo.toml"
+  {
+    printf '[workspace]\nmembers = ["crates/postings-kernel"]\nresolver = "3"\n'
+    # The crate inherits its version, edition and license.
+    sed -n '/^\[workspace\.package\]$/,/^$/p' "$repo/Cargo.toml"
+    printf '[workspace.lints.clippy]\n'
+  } >"$1/Cargo.toml"
   cp -R "$here/PostingsKernel" "$here/PostingsKernel.lean" "$here/lakefile.toml" \
     "$here/lake-manifest.json" "$here/lean-toolchain" "$1/lean/"
   ln -s "$here/.lake/packages" "$1/lean/.lake/packages"
