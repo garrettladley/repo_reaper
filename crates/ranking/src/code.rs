@@ -13,6 +13,8 @@ use repo_reaper_types::{DocId, DocumentField, Term};
 
 use crate::{FieldContribution, ScoreAccumulator, TermExplanation, selection::Candidate};
 
+/// Most query terms that code ranking and [`passage_terms`] use. Longer queries keep their strongest
+/// terms.
 pub const MAX_TERMS: usize = repo_reaper_search_kernel::MAX_PASSAGE_TERMS;
 
 #[derive(Clone, Copy)]
@@ -41,7 +43,48 @@ const PASSAGE: Weights = Weights {
     file: false,
 };
 
+/// Returns the query terms to look for when picking a passage within a file, each with a weight.
+///
+/// Weights are 64 times a term's importance times its IDF, rounded and clamped to at least 1. Terms are
+/// in ascending order. Those absent from the index are left out, and at most
+/// [`MAX_PASSAGE_TERMS`](crate::MAX_PASSAGE_TERMS) remain.
+///
 /// Integer weights keep window updates exact and independent of summation order.
+///
+/// ```
+/// # use std::{convert::Infallible, path::Path};
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_query::AnalyzedQuery;
+/// # use repo_reaper_reader::IndexMode;
+/// # use repo_reaper_tokenizer::Config;
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: Default::default(),
+/// # };
+/// # let build_index = |files: &[(&str, &str)], mode| {
+/// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+/// #     let read = |path: &Path| {
+/// #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+/// #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+/// #     };
+/// #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+/// #     index
+/// # };
+/// use repo_reaper_ranking::passage_terms;
+///
+/// let index = build_index(
+///     &[("a.txt", "lock token"), ("b.txt", "lock"), ("c.txt", "lock")],
+///     IndexMode::Lexical,
+/// );
+/// let query = AnalyzedQuery::new_code_search("token lock absent", &config);
+/// let terms: Vec<_> = passage_terms(&index, &query).collect();
+/// let [("lock", common), ("token", rare)] = terms[..] else {
+///     panic!("unexpected terms: {terms:?}");
+/// };
+/// assert!(rare > common);
+/// ```
 pub fn passage_terms<'a>(
     index: &impl RankedIndexReader,
     query: &'a AnalyzedQuery,

@@ -1,6 +1,34 @@
 //! Set operations over strictly increasing posting lists.
+//!
+//! A posting list holds `u32` document ids in ascending order without repeats. Both functions
+//! need that order from their inputs and keep it in their output, so calls can be nested. They
+//! don't check it: a list that is out of order or has repeats never panics, but the result is
+//! unspecified.
+//!
+//! The Lean proofs in `verification/aeneas` cover these functions.
+//!
+//! ```
+//! use repo_reaper_postings_kernel::{intersect, union};
+//!
+//! let parse = [1, 4, 7, 9];
+//! let query = [2, 4, 9];
+//! let regex = [3, 7, 9];
+//!
+//! // Documents that contain "parse" and at least one of "query" or "regex".
+//! assert_eq!(intersect(&parse, &union(&query, &regex)), [4, 7, 9]);
+//! ```
 
 /// Returns the values present in both strictly increasing lists.
+///
+/// The result is strictly increasing, and empty when the lists share nothing. It takes at most
+/// `left.len() + right.len()` steps and stops at the end of either list.
+///
+/// ```
+/// use repo_reaper_postings_kernel::intersect;
+///
+/// assert_eq!(intersect(&[1, 3, 5, 9], &[2, 3, 9, 10]), [3, 9]);
+/// assert!(intersect(&[1, 3], &[2, 4]).is_empty());
+/// ```
 pub fn intersect(left: &[u32], right: &[u32]) -> Vec<u32> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -22,6 +50,16 @@ pub fn intersect(left: &[u32], right: &[u32]) -> Vec<u32> {
 }
 
 /// Returns the values present in either strictly increasing list.
+///
+/// The result is strictly increasing: a value in both lists appears once. It takes at most
+/// `left.len() + right.len()` steps.
+///
+/// ```
+/// use repo_reaper_postings_kernel::union;
+///
+/// assert_eq!(union(&[1, 3, 5], &[2, 3, 9]), [1, 2, 3, 5, 9]);
+/// assert_eq!(union(&[], &[4, 8]), [4, 8]);
+/// ```
 pub fn union(left: &[u32], right: &[u32]) -> Vec<u32> {
     let mut out = Vec::new();
     let mut i = 0;

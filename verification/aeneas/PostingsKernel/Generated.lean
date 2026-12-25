@@ -21,7 +21,7 @@ set_option maxRecDepth 2048
 namespace repo_reaper_postings_kernel
 
 /-- [repo_reaper_postings_kernel::intersect]: loop body 0:
-    Source: 'crates/postings-kernel/src/lib.rs', lines 1:0-20:5
+    Source: 'crates/postings-kernel/src/lib.rs', lines 1:0-48:5
     Visibility: public -/
 @[rust_loop_body]
 def intersect_loop.body
@@ -54,7 +54,7 @@ def intersect_loop.body
   else ok (done out)
 
 /-- [repo_reaper_postings_kernel::intersect]: loop 0:
-    Source: 'crates/postings-kernel/src/lib.rs', lines 1:0-20:5
+    Source: 'crates/postings-kernel/src/lib.rs', lines 1:0-48:5
     Visibility: public -/
 @[rust_loop]
 def intersect_loop
@@ -67,7 +67,7 @@ def intersect_loop
     (out, i, j)
 
 /-- [repo_reaper_postings_kernel::intersect]:
-    Source: 'crates/postings-kernel/src/lib.rs', lines 4:0-22:1
+    Source: 'crates/postings-kernel/src/lib.rs', lines 32:0-50:1
     Visibility: public -/
 @[reducible]
 def intersect
@@ -77,7 +77,7 @@ def intersect
   intersect_loop left right (alloc.vec.Vec.new Std.U32) 0#usize 0#usize
 
 /-- [repo_reaper_postings_kernel::append_from]: loop body 0:
-    Source: 'crates/postings-kernel/src/lib.rs', lines 52:4-55:5 -/
+    Source: 'crates/postings-kernel/src/lib.rs', lines 90:4-93:5 -/
 @[rust_loop_body]
 def append_from_loop.body
   (list : Slice Std.U32) (out : alloc.vec.Vec Std.U32) (i : Std.Usize) :
@@ -94,7 +94,7 @@ def append_from_loop.body
   else ok (done out)
 
 /-- [repo_reaper_postings_kernel::append_from]: loop 0:
-    Source: 'crates/postings-kernel/src/lib.rs', lines 52:4-55:5 -/
+    Source: 'crates/postings-kernel/src/lib.rs', lines 90:4-93:5 -/
 @[rust_loop]
 def append_from_loop
   (out : alloc.vec.Vec Std.U32) (list : Slice Std.U32) (i : Std.Usize) :
@@ -105,7 +105,7 @@ def append_from_loop
     (out, i)
 
 /-- [repo_reaper_postings_kernel::append_from]:
-    Source: 'crates/postings-kernel/src/lib.rs', lines 50:0-56:1 -/
+    Source: 'crates/postings-kernel/src/lib.rs', lines 88:0-94:1 -/
 @[reducible]
 def append_from
   (out : alloc.vec.Vec Std.U32) (list : Slice Std.U32) («from» : Std.Usize) :
@@ -114,7 +114,7 @@ def append_from
   append_from_loop out list «from»
 
 /-- [repo_reaper_postings_kernel::union]: loop body 0:
-    Source: 'crates/postings-kernel/src/lib.rs', lines 1:0-43:5
+    Source: 'crates/postings-kernel/src/lib.rs', lines 1:0-81:5
     Visibility: public -/
 @[rust_loop_body]
 def union_loop.body
@@ -151,7 +151,7 @@ def union_loop.body
   else ok (done (out, i, j))
 
 /-- [repo_reaper_postings_kernel::union]: loop 0:
-    Source: 'crates/postings-kernel/src/lib.rs', lines 1:0-43:5
+    Source: 'crates/postings-kernel/src/lib.rs', lines 1:0-81:5
     Visibility: public -/
 @[rust_loop]
 def union_loop
@@ -164,7 +164,7 @@ def union_loop
     (out, i, j)
 
 /-- [repo_reaper_postings_kernel::union]:
-    Source: 'crates/postings-kernel/src/lib.rs', lines 25:0-47:1
+    Source: 'crates/postings-kernel/src/lib.rs', lines 63:0-85:1
     Visibility: public -/
 def union
   (left : Slice Std.U32) (right : Slice Std.U32) :

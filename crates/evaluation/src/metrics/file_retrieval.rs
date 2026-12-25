@@ -5,6 +5,27 @@ use repo_reaper_ranking::Score;
 use super::{Evaluation, EvaluationSlice};
 use crate::dataset::QueryShape;
 
+/// Scores one ranking against its relevant files, looking at the first `k`.
+///
+/// `ranked_docs` must be ordered best first; the scores in it are not read.
+/// Neither the order of `relevant_docs` nor repeats in it matter, and a file
+/// ranked twice is credited only the first time. All metrics are 0.0 when `k` is 0
+/// or `relevant_docs` is empty. See [`Evaluation`] for each definition.
+///
+/// ```
+/// use repo_reaper_evaluation::metrics::evaluate_query_at_k;
+/// use repo_reaper_ranking::Score;
+///
+/// let ranked = ["a.rs", "x.rs", "b.rs"].map(|path| Score { doc_path: path.into(), score: 0.0 });
+/// let relevant = ["a.rs".into(), "b.rs".into(), "missing.rs".into()];
+/// let scores = evaluate_query_at_k(&ranked, &relevant, 4);
+///
+/// assert_eq!(scores.precision_at_k, 2.0 / 4.0);
+/// assert_eq!(scores.recall_at_k, 2.0 / 3.0);
+/// assert_eq!(scores.mean_reciprocal_rank, 1.0);
+/// // Precision is 1/1 at the first hit and 2/3 at the second.
+/// assert_eq!(scores.mean_average_precision, (1.0 + 2.0 / 3.0) / 3.0);
+/// ```
 pub fn evaluate_query_at_k(
     ranked_docs: &[Score],
     relevant_docs: &[PathBuf],
@@ -51,6 +72,20 @@ fn discount(zero_based_rank: usize) -> f64 {
     1.0 / ((zero_based_rank + 2) as f64).log2()
 }
 
+/// Returns the unweighted mean of each metric, with every query counting once.
+///
+/// Queries with no relevant files are included as zeros and lower the mean. `k` is
+/// the largest of the inputs. An empty slice gives all zeros.
+///
+/// ```
+/// use repo_reaper_evaluation::{Evaluation, metrics::average_evaluations};
+///
+/// let found = Evaluation { recall_at_k: 1.0, ..Evaluation::zero(5) };
+/// let missed = Evaluation::zero(10);
+/// let mean = average_evaluations(&[found, missed]);
+/// assert_eq!(mean.recall_at_k, 0.5);
+/// assert_eq!(mean.k, 10);
+/// ```
 pub fn average_evaluations(evaluations: &[Evaluation]) -> Evaluation {
     if evaluations.is_empty() {
         return Evaluation::default();

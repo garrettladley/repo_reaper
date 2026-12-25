@@ -16,44 +16,180 @@ use crate::{
 const LEXICON_FILE: &str = "lexicon.json";
 const POSTINGS_FILE: &str = "postings.bin";
 
+/// Locates one term's postings in `postings.bin` and records its frequencies.
+///
+/// ```
+/// # use std::collections::HashMap;
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_types::Term;
+/// # fn word_counts(text: &str) -> HashMap<Term, u32> {
+/// #     let mut counts = HashMap::new();
+/// #     for word in text.split_whitespace() {
+/// #         *counts.entry(Term(word.to_string())).or_default() += 1;
+/// #     }
+/// #     counts
+/// # }
+/// use repo_reaper_inverted_file::InvertedFileLayout;
+///
+/// let source = tempfile::tempdir()?;
+/// std::fs::write(source.path().join("a.rs"), "rust rust search")?;
+/// std::fs::write(source.path().join("b.rs"), "rust")?;
+/// let index = InvertedIndex::new(source.path(), word_counts, Some(source.path()));
+///
+/// let export = tempfile::tempdir()?;
+/// let entries = InvertedFileLayout::write(&index, export.path())?;
+///
+/// let rust = &entries[0];
+/// assert_eq!(rust.term, "rust");
+/// assert_eq!((rust.document_frequency, rust.collection_frequency), (2, 3));
+/// // Two documents at three bytes each, at the start of the file.
+/// assert_eq!((rust.offset, rust.byte_len), (0, 6));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LexiconEntry {
+    /// The indexed term, exactly as the index stores it.
     pub term: String,
+    /// Byte offset of the first posting in `postings.bin`.
     pub offset: u64,
+    /// Length of the encoded postings in bytes.
     pub byte_len: u64,
+    /// Number of documents that contain the term.
     pub document_frequency: usize,
+    /// Total occurrences of the term across all documents.
     pub collection_frequency: usize,
 }
 
+/// A frequency-only copy of an index, stored in two files.
+///
+/// `lexicon.json` holds the [`LexiconEntry`] list and `postings.bin` holds the
+/// encoded postings of every term, one after another. Paths, document lengths,
+/// fields and positions are not exported.
+///
+/// An open layout keeps both files in memory and decodes postings per lookup.
+///
+/// ```
+/// # use std::collections::HashMap;
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_types::Term;
+/// # fn word_counts(text: &str) -> HashMap<Term, u32> {
+/// #     let mut counts = HashMap::new();
+/// #     for word in text.split_whitespace() {
+/// #         *counts.entry(Term(word.to_string())).or_default() += 1;
+/// #     }
+/// #     counts
+/// # }
+/// use repo_reaper_inverted_file::InvertedFileLayout;
+/// use std::path::Path;
+///
+/// let source = tempfile::tempdir()?;
+/// std::fs::write(source.path().join("a.rs"), "rust rust search")?;
+/// std::fs::write(source.path().join("b.rs"), "rust")?;
+/// let index = InvertedIndex::new(source.path(), word_counts, Some(source.path()));
+///
+/// let export = tempfile::tempdir()?;
+/// InvertedFileLayout::write(&index, export.path())?;
+/// let layout = InvertedFileLayout::open(export.path())?;
+///
+/// let postings = layout.postings_for("rust")?.unwrap();
+/// let a = index.doc_id(Path::new("a.rs")).unwrap();
+/// assert_eq!(postings.len(), 2);
+/// assert_eq!(postings[&a].term_freq(), 2);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Debug)]
 pub struct InvertedFileLayout {
     lexicon: BTreeMap<String, LexiconEntry>,
     postings: Vec<u8>,
 }
 
+/// Why an export could not be written, opened or read.
+///
+/// ```
+/// use repo_reaper_inverted_file::{InvertedFileError, InvertedFileLayout};
+///
+/// let empty = tempfile::tempdir()?;
+/// let error = InvertedFileLayout::open(empty.path()).unwrap_err();
+/// let InvertedFileError::Io { path, source } = error else {
+///     panic!("expected an io error");
+/// };
+/// assert_eq!(path, empty.path().join("lexicon.json"));
+/// assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug, thiserror::Error)]
 pub enum InvertedFileError {
+    /// The export directory or one of its files could not be created, written or read.
     #[error("inverted file io failed for {path}: {source}")]
     Io {
+        /// File or directory that failed.
         path: PathBuf,
         #[source]
+        /// Error from the operating system.
         source: io::Error,
     },
+    /// The lexicon could not be converted to or from JSON.
     #[error("lexicon json failed for {path}: {source}")]
     Json {
+        /// The `lexicon.json` file involved.
         path: PathBuf,
         #[source]
+        /// Error from the JSON library.
         source: serde_json::Error,
     },
+    /// A term's postings could not be encoded or decoded, or a skip block size was zero.
     #[error("compressed posting list for {term} is invalid: {source}")]
     Compression {
+        /// Term whose postings failed.
         term: String,
         #[source]
+        /// What was wrong with the postings.
         source: crate::compression::CompressionError,
     },
 }
 
 impl InvertedFileLayout {
+    /// Exports the term frequencies of `index` into `index_dir`.
+    ///
+    /// Creates the directory if needed and replaces an existing export. Returns
+    /// the entries written to the lexicon, sorted by term.
+    ///
+    /// The two files are written one after the other, not atomically. A failure
+    /// between them can leave new postings next to an old lexicon.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvertedFileError::Io`] if the directory or a file cannot be
+    /// written, and [`InvertedFileError::Compression`] if a frequency exceeds
+    /// `u32::MAX`.
+    ///
+    /// ```
+    /// # use std::collections::HashMap;
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn word_counts(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_string())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// use repo_reaper_inverted_file::InvertedFileLayout;
+    ///
+    /// let source = tempfile::tempdir()?;
+    /// std::fs::write(source.path().join("a.rs"), "rust rust search")?;
+    /// std::fs::write(source.path().join("b.rs"), "rust")?;
+    /// let index = InvertedIndex::new(source.path(), word_counts, Some(source.path()));
+    ///
+    /// let export = tempfile::tempdir()?;
+    /// let entries = InvertedFileLayout::write(&index, export.path())?;
+    ///
+    /// let terms: Vec<_> = entries.iter().map(|entry| entry.term.as_str()).collect();
+    /// assert_eq!(terms, ["rust", "search"]);
+    /// let postings = std::fs::metadata(export.path().join("postings.bin"))?;
+    /// assert_eq!(postings.len(), entries[1].offset + entries[1].byte_len);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn write(
         index: &InvertedIndex,
         index_dir: &Path,
@@ -106,6 +242,41 @@ impl InvertedFileLayout {
         Ok(lexicon)
     }
 
+    /// Reads an export written by [`write`](Self::write) into memory.
+    ///
+    /// Postings are not checked here. Damaged ones are reported by
+    /// [`postings_for`](Self::postings_for) and
+    /// [`skip_table_for`](Self::skip_table_for).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvertedFileError::Io`] if either file cannot be read, and
+    /// [`InvertedFileError::Json`] if the lexicon is malformed.
+    ///
+    /// ```
+    /// # use std::collections::HashMap;
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn word_counts(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_string())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// use repo_reaper_inverted_file::InvertedFileLayout;
+    ///
+    /// # let source = tempfile::tempdir()?;
+    /// # std::fs::write(source.path().join("a.rs"), "rust rust search")?;
+    /// # std::fs::write(source.path().join("b.rs"), "rust")?;
+    /// # let index = InvertedIndex::new(source.path(), word_counts, Some(source.path()));
+    /// let export = tempfile::tempdir()?;
+    /// let entries = InvertedFileLayout::write(&index, export.path())?;
+    ///
+    /// let layout = InvertedFileLayout::open(export.path())?;
+    /// assert_eq!(layout.lexicon_entry("search"), Some(&entries[1]));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn open(index_dir: &Path) -> Result<Self, InvertedFileError> {
         let lexicon_path = index_dir.join(LEXICON_FILE);
         let postings_path = index_dir.join(POSTINGS_FILE);
@@ -132,10 +303,66 @@ impl InvertedFileLayout {
         Ok(Self { lexicon, postings })
     }
 
+    /// Returns the number of distinct terms in the export.
+    ///
+    /// ```
+    /// # use std::collections::HashMap;
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn word_counts(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_string())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// # use repo_reaper_inverted_file::InvertedFileLayout;
+    /// # let source = tempfile::tempdir()?;
+    /// # std::fs::write(source.path().join("a.rs"), "rust rust search")?;
+    /// # std::fs::write(source.path().join("b.rs"), "rust")?;
+    /// # let index = InvertedIndex::new(source.path(), word_counts, Some(source.path()));
+    /// // The indexed files contain "rust rust search" and "rust".
+    /// # let export = tempfile::tempdir()?;
+    /// # InvertedFileLayout::write(&index, export.path())?;
+    /// let layout = InvertedFileLayout::open(export.path())?;
+    /// assert_eq!(layout.lexicon_len(), 2);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn lexicon_len(&self) -> usize {
         self.lexicon.len()
     }
 
+    /// Returns the lexicon entry for an exact, case-sensitive term, or `None` if the
+    /// term is not in the export.
+    ///
+    /// This reads frequencies without decoding any postings.
+    ///
+    /// ```
+    /// # use std::collections::HashMap;
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn word_counts(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_string())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// # use repo_reaper_inverted_file::InvertedFileLayout;
+    /// # let source = tempfile::tempdir()?;
+    /// # std::fs::write(source.path().join("a.rs"), "rust rust search")?;
+    /// # std::fs::write(source.path().join("b.rs"), "rust")?;
+    /// # let index = InvertedIndex::new(source.path(), word_counts, Some(source.path()));
+    /// // The indexed files contain "rust rust search" and "rust".
+    /// # let export = tempfile::tempdir()?;
+    /// # InvertedFileLayout::write(&index, export.path())?;
+    /// let layout = InvertedFileLayout::open(export.path())?;
+    /// let rust = layout.lexicon_entry("rust").unwrap();
+    /// assert_eq!(rust.document_frequency, 2);
+    /// assert_eq!(rust.collection_frequency, 3);
+    /// assert_eq!(layout.lexicon_entry("Rust"), None);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn lexicon_entry(&self, term: &str) -> Option<&LexiconEntry> {
         self.lexicon.get(term)
     }
@@ -153,6 +380,47 @@ impl InvertedFileLayout {
         Ok(&self.postings[start..end])
     }
 
+    /// Decodes the postings of an exact term, keyed by document ID.
+    ///
+    /// Returns `Ok(None)` if the term is not in the export. Only
+    /// [`TermDocument::term_freq`] is meaningful in the result: the export has no
+    /// document lengths, so every length is zero.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvertedFileError::Compression`] if the entry points outside
+    /// `postings.bin` or its postings do not decode.
+    ///
+    /// ```
+    /// # use std::collections::HashMap;
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn word_counts(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_string())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// # use repo_reaper_inverted_file::InvertedFileLayout;
+    /// use std::path::Path;
+    ///
+    /// # let source = tempfile::tempdir()?;
+    /// # std::fs::write(source.path().join("a.rs"), "rust rust search")?;
+    /// # std::fs::write(source.path().join("b.rs"), "rust")?;
+    /// # let index = InvertedIndex::new(source.path(), word_counts, Some(source.path()));
+    /// // "a.rs" contains "rust rust search" and "b.rs" contains "rust".
+    /// # let export = tempfile::tempdir()?;
+    /// # InvertedFileLayout::write(&index, export.path())?;
+    /// let layout = InvertedFileLayout::open(export.path())?;
+    /// let postings = layout.postings_for("rust")?.unwrap();
+    /// let a = index.doc_id(Path::new("a.rs")).unwrap();
+    /// let b = index.doc_id(Path::new("b.rs")).unwrap();
+    /// assert_eq!(postings[&a].term_freq(), 2);
+    /// assert_eq!(postings[&b].term_freq(), 1);
+    /// assert_eq!(layout.postings_for("missing")?, None);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn postings_for(
         &self,
         term: &str,
@@ -180,6 +448,45 @@ impl InvertedFileLayout {
         ))
     }
 
+    /// Builds a skip table over the postings of an exact term, with `block_size`
+    /// documents per block.
+    ///
+    /// Returns `Ok(None)` if the term is not in the export. The table is not
+    /// stored, so each call scans all of the term's postings.
+    /// Byte offsets in the table count from the term's first posting, not from the
+    /// start of `postings.bin`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvertedFileError::Compression`] if `block_size` is zero or the
+    /// postings are damaged.
+    ///
+    /// ```
+    /// # use std::collections::HashMap;
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn word_counts(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_string())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// # use repo_reaper_inverted_file::InvertedFileLayout;
+    /// # let source = tempfile::tempdir()?;
+    /// # std::fs::write(source.path().join("a.rs"), "rust rust search")?;
+    /// # std::fs::write(source.path().join("b.rs"), "rust")?;
+    /// # let index = InvertedIndex::new(source.path(), word_counts, Some(source.path()));
+    /// // "rust" occurs in two files, so blocks of one leave one block to skip to.
+    /// # let export = tempfile::tempdir()?;
+    /// # InvertedFileLayout::write(&index, export.path())?;
+    /// let layout = InvertedFileLayout::open(export.path())?;
+    /// let skips = layout.skip_table_for("rust", 1)?.unwrap();
+    /// assert_eq!(skips.pointers().len(), 1);
+    /// assert_eq!(skips.pointers()[0].ordinal, 1);
+    /// assert_eq!(skips.pointers()[0].byte_offset, 3);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn skip_table_for(
         &self,
         term: &str,
@@ -197,6 +504,41 @@ impl InvertedFileLayout {
     }
 }
 
+/// Compresses the frequencies of every term in memory, without writing files.
+///
+/// Each list has the same bytes that [`InvertedFileLayout::write`] would store for
+/// the term. Positions are omitted.
+///
+/// # Errors
+///
+/// Returns [`InvertedFileError::Compression`] for the first term found with a
+/// frequency, or a total frequency, that is out of range.
+///
+/// ```
+/// # use std::collections::HashMap;
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_types::Term;
+/// # fn word_counts(text: &str) -> HashMap<Term, u32> {
+/// #     let mut counts = HashMap::new();
+/// #     for word in text.split_whitespace() {
+/// #         *counts.entry(Term(word.to_string())).or_default() += 1;
+/// #     }
+/// #     counts
+/// # }
+/// use repo_reaper_inverted_file::materialize_compressed_postings;
+///
+/// let source = tempfile::tempdir()?;
+/// std::fs::write(source.path().join("a.rs"), "rust rust search")?;
+/// std::fs::write(source.path().join("b.rs"), "rust")?;
+/// let index = InvertedIndex::new(source.path(), word_counts, Some(source.path()));
+///
+/// let lists = materialize_compressed_postings(&index)?;
+/// assert_eq!(lists.len(), 2);
+/// let frequencies: Vec<_> =
+///     lists["rust"].decode()?.iter().map(|posting| posting.term_freq).collect();
+/// assert_eq!(frequencies, [2, 1]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub fn materialize_compressed_postings(
     index: &InvertedIndex,
 ) -> Result<HashMap<Term, CompressedPostingList>, InvertedFileError> {

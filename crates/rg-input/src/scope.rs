@@ -7,12 +7,55 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
+/// The one file, or the directory tree, that a search may read.
+///
+/// The root is resolved once, in [`Scope::new`]. Paths are then exchanged
+/// relative to [`Scope::prefix`], and [`Scope::read`] checks them again each time.
+/// Paths with a `.git` component below the prefix are never in scope.
+///
+/// ```
+/// use std::path::Path;
+///
+/// use repo_reaper_rg_input::Scope;
+///
+/// let dir = tempfile::tempdir()?;
+/// std::fs::write(dir.path().join("a.txt"), "alpha")?;
+/// std::fs::write(dir.path().join("b.txt"), "beta")?;
+///
+/// let tree = Scope::new(dir.path())?;
+/// assert_eq!(tree.read(Path::new("b.txt"))?, "beta");
+///
+/// let single = Scope::new(&dir.path().join("a.txt"))?;
+/// assert_eq!(single.read(Path::new("a.txt"))?, "alpha");
+/// assert!(single.read(Path::new("b.txt")).is_err());
+/// # Ok::<(), anyhow::Error>(())
+/// ```
 pub struct Scope {
     root: PathBuf,
     single: bool,
 }
 
 impl Scope {
+    /// Resolve `path`, following symlinks, and use it as the search root.
+    ///
+    /// A relative `path` is resolved against the process working directory.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `path` does not exist or is neither a regular file nor a directory.
+    ///
+    /// ```
+    /// use repo_reaper_rg_input::Scope;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::create_dir(dir.path().join("src"))?;
+    ///
+    /// let scope = Scope::new(&dir.path().join("src/../src"))?;
+    /// assert_eq!(scope.root(), dir.path().canonicalize()?.join("src"));
+    ///
+    /// assert!(Scope::new(&dir.path().join("absent")).is_err());
+    /// # Ok::<(), anyhow::Error>(())
+    /// ```
     pub fn new(path: &Path) -> Result<Self> {
         let root = path.canonicalize().context("invalid search root")?;
         let single = root.is_file();
@@ -20,10 +63,39 @@ impl Scope {
         Ok(Self { root, single })
     }
 
+    /// Return the canonical absolute path of the file or directory searched.
+    ///
+    /// ```
+    /// use repo_reaper_rg_input::Scope;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let file = dir.path().join("a.txt");
+    /// std::fs::write(&file, "alpha")?;
+    ///
+    /// let scope = Scope::new(&file)?;
+    /// assert_eq!(scope.root(), file.canonicalize()?);
+    /// # Ok::<(), anyhow::Error>(())
+    /// ```
     pub fn root(&self) -> &Path {
         &self.root
     }
 
+    /// Return the canonical directory that relative paths start from.
+    ///
+    /// This is the root itself for a directory, and its parent for a single file.
+    ///
+    /// ```
+    /// use repo_reaper_rg_input::Scope;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let file = dir.path().join("a.txt");
+    /// std::fs::write(&file, "alpha")?;
+    ///
+    /// let (tree, single) = (Scope::new(dir.path())?, Scope::new(&file)?);
+    /// assert_eq!(tree.prefix(), tree.root());
+    /// assert_eq!(single.prefix(), tree.root());
+    /// # Ok::<(), anyhow::Error>(())
+    /// ```
     pub fn prefix(&self) -> &Path {
         if self.single {
             self.root.parent().expect("a regular file has a parent")
@@ -32,6 +104,32 @@ impl Scope {
         }
     }
 
+    /// Strip [`Scope::prefix`] from a path that is already canonical.
+    ///
+    /// This only compares path components and never touches the filesystem. A path
+    /// that is not canonical may be rejected, or accepted although it leads outside
+    /// through a symlink. The root directory itself gives an empty path.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the path is outside the scope, or has a `.git` or `..` component
+    /// below the prefix. For a single file, every path but the root is outside.
+    ///
+    /// ```
+    /// use std::path::Path;
+    ///
+    /// use repo_reaper_rg_input::Scope;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let scope = Scope::new(dir.path())?;
+    ///
+    /// let path = scope.root().join("src/lib.rs");
+    /// assert_eq!(scope.relative(&path)?, Path::new("src/lib.rs"));
+    ///
+    /// assert!(scope.relative(&scope.root().join(".git/config")).is_err());
+    /// assert!(scope.relative(Path::new("/elsewhere/lib.rs")).is_err());
+    /// # Ok::<(), anyhow::Error>(())
+    /// ```
     pub fn relative(&self, canonical: &Path) -> Result<PathBuf> {
         self.checked_relative(canonical).map(Path::to_owned)
     }
@@ -55,6 +153,32 @@ impl Scope {
         Ok(relative)
     }
 
+    /// Read a whole source file, given its path relative to [`Scope::prefix`].
+    ///
+    /// The path must be spelled as [`Scope::relative`] returns it for the file's
+    /// canonical path. This is checked on every call, so a file or parent directory
+    /// that has since been replaced by a symlink is rejected.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the path is missing, out of scope or not canonical, or if it is not
+    /// a regular file of UTF-8 text without NUL bytes.
+    ///
+    /// ```
+    /// use std::path::Path;
+    ///
+    /// use repo_reaper_rg_input::Scope;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::create_dir(dir.path().join("src"))?;
+    /// std::fs::write(dir.path().join("src/lib.rs"), "fn f() {}\n")?;
+    /// let scope = Scope::new(dir.path())?;
+    ///
+    /// assert_eq!(scope.read(Path::new("src/lib.rs"))?, "fn f() {}\n");
+    /// // The same file, but not its canonical spelling.
+    /// assert!(scope.read(Path::new("src/../src/lib.rs")).is_err());
+    /// # Ok::<(), anyhow::Error>(())
+    /// ```
     pub fn read(&self, relative: &Path) -> Result<String> {
         let file = self.open(relative)?;
         repo_reaper_fs_walk::read_regular_source(file)

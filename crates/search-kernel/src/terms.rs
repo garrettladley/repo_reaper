@@ -4,7 +4,9 @@
 #[cfg(verus_only)]
 use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 
+/// The most entries a [`QueryTerms`] can hold. Entry IDs are below this limit.
 pub const MAX_QUERY_TERMS: usize = 128;
+/// The most weighted terms used to choose a passage. Equal to [`MAX_QUERY_TERMS`].
 pub const MAX_PASSAGE_TERMS: usize = MAX_QUERY_TERMS;
 const NONE: u8 = u8::MAX;
 
@@ -14,6 +16,21 @@ struct Entry<'a> {
     next: u8,
 }
 
+/// A small dictionary from query terms to IDs and weights.
+///
+/// It borrows its terms and holds at most [`MAX_QUERY_TERMS`]. Lookups compare whole
+/// strings, so a hit is always exact.
+///
+/// ```
+/// use repo_reaper_search_kernel::QueryTerms;
+///
+/// let mut terms = QueryTerms::with_capacity(2);
+/// assert!(terms.push("parse", 30));
+/// assert!(terms.push("token", 12));
+/// assert_eq!(terms.get("token"), Some((1, 12)));
+/// assert_eq!(terms.get("tokens"), None);
+/// assert_eq!(terms.total(), 42);
+/// ```
 pub struct QueryTerms<'a> {
     heads: [u8; 256],
     entries: Vec<Entry<'a>>,
@@ -77,6 +94,19 @@ fn bucket(word: &str) -> u8 {
 
 #[cfg_attr(verus_only, verus_verify)]
 impl<'a> QueryTerms<'a> {
+    /// Creates an empty dictionary with space for `capacity` terms.
+    ///
+    /// The value only sizes the allocation. The dictionary can grow past it, up to
+    /// [`MAX_QUERY_TERMS`], and never reserves more than that.
+    ///
+    /// ```
+    /// use repo_reaper_search_kernel::QueryTerms;
+    ///
+    /// let mut terms = QueryTerms::with_capacity(0);
+    /// assert_eq!(terms.get("parse"), None);
+    /// assert!(terms.push("parse", 1));
+    /// assert_eq!(terms.get("parse"), Some((0, 1)));
+    /// ```
     #[inline]
     #[cfg_attr(verus_only, verus_spec(out =>
         ensures out.valid(), out.length() == 0,
@@ -90,8 +120,22 @@ impl<'a> QueryTerms<'a> {
         }
     }
 
-    /// Add a term and assign it the next zero-based ID. A full table
-    /// rejects new entries without changing any earlier ones.
+    /// Adds a term and assigns it the next zero-based ID.
+    ///
+    /// Returns `false` if the table already holds [`MAX_PASSAGE_TERMS`] entries, leaving them
+    /// unchanged. Repeating a term uses another entry, and [`get`](Self::get) then finds the
+    /// new one.
+    ///
+    /// ```
+    /// use repo_reaper_search_kernel::{MAX_PASSAGE_TERMS, QueryTerms};
+    ///
+    /// let mut terms = QueryTerms::with_capacity(MAX_PASSAGE_TERMS);
+    /// for _ in 0..MAX_PASSAGE_TERMS {
+    ///     assert!(terms.push("parse", 1));
+    /// }
+    /// assert!(!terms.push("token", 1));
+    /// assert_eq!(terms.get("token"), None);
+    /// ```
     #[inline]
     #[cfg_attr(verus_only, verus_spec(ok =>
         requires old(self).valid(),
@@ -138,6 +182,16 @@ impl<'a> QueryTerms<'a> {
         true
     }
 
+    /// Returns the sum of all entry weights, counting repeated terms each time.
+    ///
+    /// ```
+    /// use repo_reaper_search_kernel::QueryTerms;
+    ///
+    /// let mut terms = QueryTerms::with_capacity(2);
+    /// terms.push("parse", 30);
+    /// terms.push("parse", 5);
+    /// assert_eq!(terms.total(), 35);
+    /// ```
     #[inline]
     #[cfg_attr(verus_only, verus_spec(sum =>
         requires self.valid(),
@@ -147,7 +201,18 @@ impl<'a> QueryTerms<'a> {
         self.total
     }
 
-    /// Return the last insertion of this exact term, if any.
+    /// Returns the ID and weight of the last insertion of this exact term, if any.
+    ///
+    /// ```
+    /// use repo_reaper_search_kernel::QueryTerms;
+    ///
+    /// let mut terms = QueryTerms::with_capacity(3);
+    /// terms.push("parse", 30);
+    /// terms.push("token", 12);
+    /// terms.push("parse", 5);
+    /// assert_eq!(terms.get("parse"), Some((2, 5)));
+    /// assert_eq!(terms.get("Parse"), None);
+    /// ```
     #[inline]
     #[cfg_attr(verus_only, verus_spec(out =>
         requires self.valid(),

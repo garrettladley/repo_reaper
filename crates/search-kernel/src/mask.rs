@@ -29,6 +29,17 @@ verus! {
     }
 }
 
+/// Returns `mask` with bit `bucket` set, counting from the low bit.
+///
+/// `bucket` must be below 16. Larger values panic when overflow checks are on and
+/// otherwise set the wrong bit.
+///
+/// ```
+/// use repo_reaper_search_kernel::record_bit;
+///
+/// assert_eq!(record_bit(0b0001, 3), 0b1001);
+/// assert_eq!(record_bit(0b1001, 3), 0b1001);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     requires bucket < 16,
@@ -43,6 +54,21 @@ pub fn record_bit(mask: u16, bucket: u16) -> u16 {
     mask | (1u16 << bucket)
 }
 
+/// Keeps the candidate starts in `mask` that have a matching position `offset` later.
+///
+/// Both masks record positions modulo 16. Bit `i` survives if bit `(i + offset) % 16` of
+/// `positions` is set. True starts are never dropped, but positions that differ by a
+/// multiple of 16 look the same, so survivors still need an exact check. `offset` must be
+/// below 16.
+///
+/// ```
+/// use repo_reaper_search_kernel::align_starts;
+///
+/// let starts = 1 << 2 | 1 << 15;
+/// let positions = 1 << 0 | 1 << 7;
+/// // Start 15 continues at position 16, stored as bit 0. Start 2 would need position 3.
+/// assert_eq!(align_starts(starts, positions, 1), 1 << 15);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     requires offset < 16,

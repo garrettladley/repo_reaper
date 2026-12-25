@@ -1,3 +1,35 @@
+//! Choosing a ranking algorithm, running it and reading its results.
+//!
+//! ```
+//! # use std::{convert::Infallible, path::Path};
+//! # use repo_reaper_index::InvertedIndex;
+//! # use repo_reaper_query::AnalyzedQuery;
+//! # use repo_reaper_reader::IndexMode;
+//! # use repo_reaper_tokenizer::Config;
+//! # use rust_stemmers::{Algorithm, Stemmer};
+//! # let config = Config {
+//! #     n_grams: 1,
+//! #     stemmer: Stemmer::create(Algorithm::English),
+//! #     stop_words: Default::default(),
+//! # };
+//! # let build_index = |files: &[(&str, &str)], mode| {
+//! #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+//! #     let read = |path: &Path| {
+//! #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+//! #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+//! #     };
+//! #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+//! #     index
+//! # };
+//! use repo_reaper_ranking::scorer::RankingAlgo;
+//!
+//! let index = build_index(&[("a.txt", "lock"), ("b.txt", "lock lock lock")], IndexMode::Plain);
+//! let algo: RankingAlgo = "bm25".parse()?;
+//! let hits = algo.rank(&index, &AnalyzedQuery::new("lock", &config), 1).unwrap();
+//! assert_eq!(hits.0[0].doc_path, Path::new("b.txt"));
+//! # Ok::<(), String>(())
+//! ```
+
 use std::{path::PathBuf, str::FromStr};
 
 use repo_reaper_postings::PostingList;
@@ -11,6 +43,20 @@ use crate::{
     selection::{self, Candidate},
 };
 
+/// A list of scored documents.
+///
+/// [`RankingAlgo::rank`] returns it best first. [`RankingAlgorithm::score`] returns it unsorted. Displays
+/// one [`Score`] per line.
+///
+/// ```
+/// use repo_reaper_ranking::{Score, Scored};
+///
+/// let scored = Scored(vec![
+///     Score { doc_path: "src/lock.rs".into(), score: 2.5 },
+///     Score { doc_path: "src/heap.rs".into(), score: 1.0 },
+/// ]);
+/// assert_eq!(scored.to_string(), "Path: src/lock.rs Score: 2.5\nPath: src/heap.rs Score: 1\n");
+/// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scored(pub Vec<Score>);
 
@@ -26,9 +72,20 @@ impl std::fmt::Display for Scored {
     }
 }
 
+/// One document's path and score.
+///
+/// ```
+/// use repo_reaper_ranking::Score;
+///
+/// let score = Score { doc_path: "src/lock.rs".into(), score: 2.5 };
+/// assert_eq!(score.to_string(), "Path: src/lock.rs Score: 2.5");
+/// ```
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Score {
+    /// Path as stored in the index, usually relative to the indexed root.
     pub doc_path: PathBuf,
+    /// Higher is better. Comparable only within one query, algorithm and index. Query likelihood scores are
+    /// usually negative.
     pub score: f64,
 }
 
@@ -38,24 +95,227 @@ impl std::fmt::Display for Score {
     }
 }
 
+/// A ranking algorithm and its settings.
+///
+/// Parses from a name, with default settings: `code`, `cosim`, `bm25`, `bm25f`, `bm25-proximity` (or
+/// `proximity`), `ql` (or `ql-dirichlet`, `query-likelihood`), `ql-jm` (or `jelinek-mercer`) and `tfidf`.
+/// Names are case-sensitive.
+///
+/// ```
+/// use repo_reaper_ranking::RankingAlgo;
+///
+/// let algo: RankingAlgo = "bm25".parse()?;
+/// assert!(matches!(algo, RankingAlgo::BM25(params) if params.k1 == 1.2));
+///
+/// let error = "bm26".parse::<RankingAlgo>().unwrap_err();
+/// assert_eq!(error, "bm26 is not a valid ranking algorithm");
+/// # Ok::<(), String>(())
+/// ```
 #[derive(Debug, Clone)]
 pub enum RankingAlgo {
+    /// Field evidence tuned for code search, from short names to pasted issue descriptions.
     Code,
+    /// Angle between query and document TF-IDF vectors. See [`CosineSimilarity`].
     CosineSimilarity,
+    /// Term frequency, rarity and document length. See [`BM25`].
     BM25(BM25HyperParams),
+    /// BM25 with a weight for each field. See [`BM25F`].
     BM25F(BM25FHyperParams),
+    /// BM25 plus a bonus for phrases and nearby terms. See [`ProximityConfig`].
     BM25Proximity(BM25HyperParams, ProximityConfig),
+    /// Probability of the query under each document's language model. Scores every document, even without a
+    /// match. See [`QueryLikelihood`].
     QueryLikelihood(QueryLikelihoodParams),
+    /// Length-normalized term frequency times rarity. See [`TFIDF`].
     TFIDF,
 }
 
+/// Scores documents for a whole query. Implemented by [`RankingAlgo`].
+///
+/// ```
+/// # use std::{convert::Infallible, path::Path};
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_query::AnalyzedQuery;
+/// # use repo_reaper_reader::IndexMode;
+/// # use repo_reaper_tokenizer::Config;
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: Default::default(),
+/// # };
+/// # let build_index = |files: &[(&str, &str)], mode| {
+/// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+/// #     let read = |path: &Path| {
+/// #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+/// #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+/// #     };
+/// #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+/// #     index
+/// # };
+/// use repo_reaper_ranking::{RankingAlgorithm, Score, Scored};
+/// use repo_reaper_reader::RankedIndexReader;
+///
+/// /// Prefers shorter files, whatever the query.
+/// struct Shortest;
+///
+/// impl RankingAlgorithm for Shortest {
+///     fn score<I: RankedIndexReader + Sync>(&self, index: &I, _: &AnalyzedQuery) -> Scored {
+///         let score = |doc: &repo_reaper_documents::DocumentMetadata| Score {
+///             doc_path: doc.path.clone(),
+///             score: -(doc.token_length as f64),
+///         };
+///         Scored(index.documents().into_iter().map(score).collect())
+///     }
+/// }
+///
+/// let index = build_index(&[("a.txt", "one two three")], IndexMode::Plain);
+/// let scored = Shortest.score(&index, &AnalyzedQuery::new("any", &config));
+/// assert_eq!(scored.0[0].score, -3.0);
+/// ```
 pub trait RankingAlgorithm {
+    /// Returns the score of each candidate document for `query`.
+    ///
+    /// The trait promises no order. [`RankingAlgo`] returns all candidates unsorted and leaves out the static
+    /// file prior that [`RankingAlgo::rank`] adds.
+    ///
+    /// ```
+    /// # use std::{convert::Infallible, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_query::AnalyzedQuery;
+    /// # use repo_reaper_reader::IndexMode;
+    /// # use repo_reaper_tokenizer::Config;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: Default::default(),
+    /// # };
+    /// # let build_index = |files: &[(&str, &str)], mode| {
+    /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+    /// #     let read = |path: &Path| {
+    /// #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+    /// #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+    /// #     };
+    /// #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+    /// #     index
+    /// # };
+    /// use repo_reaper_ranking::{RankingAlgo, RankingAlgorithm};
+    ///
+    /// let index = build_index(&[("a.txt", "token"), ("b.txt", "lock")], IndexMode::Plain);
+    /// let query = AnalyzedQuery::new("token", &config);
+    /// let raw = RankingAlgo::TFIDF.score(&index, &query).0;
+    /// let ranked = RankingAlgo::TFIDF.rank(&index, &query, 10).unwrap().0;
+    ///
+    /// assert_eq!(raw.len(), 1);
+    /// let id = index.doc_id(&raw[0].doc_path).unwrap();
+    /// let prior = index.document(id).unwrap().quality_signals.prior_score();
+    /// assert_eq!(ranked[0].score, raw[0].score + prior);
+    /// ```
     fn score<I>(&self, index: &I, query: &AnalyzedQuery) -> Scored
     where
         I: RankedIndexReader + Sync;
 }
 
+/// Scores documents one query term at a time.
+///
+/// A ranker calls [`score`](Self::score) once for each term with postings, then reads the totals.
+///
+/// ```
+/// # use std::{convert::Infallible, path::Path};
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_query::AnalyzedQuery;
+/// # use repo_reaper_reader::IndexMode;
+/// # use repo_reaper_tokenizer::Config;
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: Default::default(),
+/// # };
+/// # let build_index = |files: &[(&str, &str)], mode| {
+/// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+/// #     let read = |path: &Path| {
+/// #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+/// #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+/// #     };
+/// #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+/// #     index
+/// # };
+/// use repo_reaper_postings::PostingList;
+/// use repo_reaper_query::QueryTerm;
+/// use repo_reaper_ranking::{ScoreAccumulator, Scorer};
+/// use repo_reaper_reader::RankedIndexReader;
+/// use repo_reaper_types::Term;
+///
+/// /// Counts how many distinct query terms a document contains.
+/// struct Coverage;
+///
+/// impl Scorer for Coverage {
+///     fn score<I: RankedIndexReader + Sync, P: PostingList + Sync>(
+///         &self,
+///         _: &I,
+///         _: &AnalyzedQuery,
+///         _: &Term,
+///         _: QueryTerm,
+///         documents: &P,
+///         scores: &mut ScoreAccumulator,
+///     ) {
+///         documents.iter().for_each(|(id, _)| scores.add(id, 1.0));
+///     }
+/// }
+///
+/// let index = build_index(&[("a.txt", "red blue"), ("b.txt", "red red")], IndexMode::Plain);
+/// let query = AnalyzedQuery::new("red blue", &config);
+/// let mut scores = ScoreAccumulator::default();
+/// for (term, info) in query.terms() {
+///     if let Some(postings) = index.get_postings(term) {
+///         Coverage.score(&index, &query, term, *info, postings, &mut scores);
+///     }
+/// }
+/// let score = |path: &str| *scores.get(&index.doc_id(Path::new(path)).unwrap()).unwrap();
+/// assert_eq!((score("a.txt"), score("b.txt")), (2.0, 1.0));
+/// ```
 pub trait Scorer: Send + Sync {
+    /// Adds one term's contribution to `scores` for each document in `documents`.
+    ///
+    /// `documents` must be the postings of `term`, and `query_term` its entry in `query`.
+    ///
+    /// ```
+    /// # use std::{convert::Infallible, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_query::AnalyzedQuery;
+    /// # use repo_reaper_reader::IndexMode;
+    /// # use repo_reaper_tokenizer::Config;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: Default::default(),
+    /// # };
+    /// # let build_index = |files: &[(&str, &str)], mode| {
+    /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+    /// #     let read = |path: &Path| {
+    /// #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+    /// #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+    /// #     };
+    /// #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+    /// #     index
+    /// # };
+    /// use repo_reaper_ranking::{BM25, BM25HyperParams, ScoreAccumulator, Scorer};
+    ///
+    /// let index = build_index(&[("a.txt", "lock lock"), ("b.txt", "lock heap")], IndexMode::Plain);
+    /// let query = AnalyzedQuery::new("lock", &config);
+    /// let (term, info) = query.terms().next().unwrap();
+    /// let postings = index.get_postings(term).unwrap();
+    ///
+    /// let mut scores = ScoreAccumulator::default();
+    /// let bm25 = BM25 { hyper_params: BM25HyperParams::default() };
+    /// bm25.score(&index, &query, term, *info, postings, &mut scores);
+    ///
+    /// let score = |path: &str| scores.get(&index.doc_id(Path::new(path)).unwrap()).unwrap();
+    /// assert!(score("a.txt") > score("b.txt"));
+    /// ```
     fn score<I, P>(
         &self,
         index: &I,
@@ -186,6 +446,48 @@ impl RankingAlgo {
         selection::finish(rows, top_n)
     }
 
+    /// Returns up to `top_n` documents, best first, with equal scores in ascending path order.
+    ///
+    /// Scores include a static prior for file quality, of at most 1.10 and possibly negative. Returns `None`
+    /// rather than an empty list: when the query has no terms, `top_n` is zero or no document qualifies.
+    /// [`QueryLikelihood`](Self::QueryLikelihood) scores every document, so a term without matches still
+    /// returns results.
+    ///
+    /// ```
+    /// # use std::{convert::Infallible, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_query::AnalyzedQuery;
+    /// # use repo_reaper_reader::IndexMode;
+    /// # use repo_reaper_tokenizer::Config;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: Default::default(),
+    /// # };
+    /// # let build_index = |files: &[(&str, &str)], mode| {
+    /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+    /// #     let read = |path: &Path| {
+    /// #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+    /// #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+    /// #     };
+    /// #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+    /// #     index
+    /// # };
+    /// use repo_reaper_ranking::RankingAlgo;
+    ///
+    /// let index = build_index(
+    ///     &[("b.txt", "lock"), ("a.txt", "lock"), ("c.txt", "lock lock"), ("d.txt", "heap")],
+    ///     IndexMode::Plain,
+    /// );
+    /// let algo = RankingAlgo::BM25(Default::default());
+    ///
+    /// let hits = algo.rank(&index, &AnalyzedQuery::new("lock", &config), 2).unwrap().0;
+    /// let paths: Vec<_> = hits.iter().map(|hit| &hit.doc_path).collect();
+    /// assert_eq!(paths, [Path::new("c.txt"), Path::new("a.txt")]); // a.txt ties with b.txt
+    ///
+    /// assert_eq!(algo.rank(&index, &AnalyzedQuery::new("absent", &config), 2), None);
+    /// ```
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.rank", level = "info", skip_all, fields(terms = query.len(), documents = index.num_docs(), top_n = top_n)))]
     pub fn rank<I: RankedIndexReader + Sync>(
         &self,
@@ -205,6 +507,47 @@ impl RankingAlgo {
         ))
     }
 
+    /// Ranks twice, widening the query with terms from the first round's top results.
+    ///
+    /// The first round keeps `feedback_docs` results. Up to `feedback_terms` of their terms join the query for
+    /// the second round, which returns up to `top_n` results. See [`crate::feedback`] for how terms are picked.
+    /// Returns `None` if either round finds nothing, which includes `feedback_docs` being zero.
+    ///
+    /// ```
+    /// # use std::{convert::Infallible, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_query::AnalyzedQuery;
+    /// # use repo_reaper_reader::IndexMode;
+    /// # use repo_reaper_tokenizer::Config;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: Default::default(),
+    /// # };
+    /// # let build_index = |files: &[(&str, &str)], mode| {
+    /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+    /// #     let read = |path: &Path| {
+    /// #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+    /// #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+    /// #     };
+    /// #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+    /// #     index
+    /// # };
+    /// use repo_reaper_ranking::RankingAlgo;
+    ///
+    /// let index = build_index(
+    ///     &[("auth_session.txt", "unrelated"), ("session.txt", "renew")],
+    ///     IndexMode::Lexical,
+    /// );
+    /// let query = AnalyzedQuery::new_code_search("auth", &config);
+    /// assert_eq!(RankingAlgo::Code.rank(&index, &query, 10).unwrap().0.len(), 1);
+    ///
+    /// // "session" comes from the first result's name and finds the second file.
+    /// let hits = RankingAlgo::Code.rank_with_feedback(&index, &query, 10, 1, 5).unwrap().0;
+    /// assert_eq!(hits[0].doc_path, Path::new("auth_session.txt"));
+    /// assert_eq!(hits[1].doc_path, Path::new("session.txt"));
+    /// ```
     pub fn rank_with_feedback<I>(
         &self,
         index: &I,
@@ -223,10 +566,31 @@ impl RankingAlgo {
         self.rank(index, &expanded, top_n)
     }
 
+    /// Returns whether the algorithm uses per-field evidence or positions, which a plain index lacks.
+    ///
+    /// On a plain index such an algorithm still runs, but without that evidence.
+    ///
+    /// ```
+    /// use repo_reaper_ranking::RankingAlgo;
+    ///
+    /// assert!(RankingAlgo::Code.needs_fielded_index());
+    /// assert!(!RankingAlgo::TFIDF.needs_fielded_index());
+    /// ```
     pub fn needs_fielded_index(&self) -> bool {
         self.index_mode() != IndexMode::Plain
     }
 
+    /// Returns the cheapest index mode that supplies everything the algorithm uses.
+    ///
+    /// ```
+    /// use repo_reaper_ranking::{BM25FHyperParams, RankingAlgo};
+    /// use repo_reaper_reader::IndexMode;
+    ///
+    /// let bm25f = RankingAlgo::BM25F(BM25FHyperParams::code_search_defaults());
+    /// assert_eq!(bm25f.index_mode(), IndexMode::Ranked);
+    /// assert_eq!(RankingAlgo::Code.index_mode(), IndexMode::Lexical);
+    /// assert_eq!(RankingAlgo::TFIDF.index_mode(), IndexMode::Plain);
+    /// ```
     pub fn index_mode(&self) -> IndexMode {
         match self {
             Self::Code => IndexMode::Lexical,

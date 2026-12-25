@@ -21,8 +21,27 @@ verus! {
     }
 }
 
+/// Return the index of the first unescaped closing delimiter at or after
+/// `start`, or `None` if the string stays open. With `triple`, the delimiter is
+/// three consecutive `quote` bytes and the index is that of the first one.
+///
 /// A backslash consumes the next byte. A trailing backslash cannot close a
 /// string. An ASCII delimiter starts and ends at UTF-8 character boundaries.
+/// `start` belongs just after the opening delimiter, since an opener at `start`
+/// would itself count as a closer.
+///
+/// ```
+/// use repo_reaper_text_kernel::closing_quote;
+///
+/// let line = br#"print("a \"b\" c")"#;
+/// let end = closing_quote(line, 7, b'"', false);
+/// assert_eq!(end, Some(16));
+/// assert_eq!(&line[7..16], br#"a \"b\" c"#);
+///
+/// let docstring = br#"one "two" three""" + rest"#;
+/// assert_eq!(closing_quote(docstring, 0, b'"', true), Some(15));
+/// assert_eq!(closing_quote(b"unfinished", 0, b'"', false), None);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(result =>
     ensures

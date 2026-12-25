@@ -5,6 +5,20 @@ use vstd::prelude::*;
 
 /// Return the payload length of a nonempty, terminated path within budget.
 /// The reader stops at the first delimiter.
+///
+/// `limit` is the largest payload in bytes, not counting the NUL. Returns
+/// `None` if the final NUL is missing, the payload is empty or it exceeds
+/// `limit`. Only the last byte is checked, so an earlier NUL goes unnoticed.
+///
+/// ```
+/// use repo_reaper_text_kernel::path_size;
+///
+/// let record = b"src/lib.rs\0";
+/// assert_eq!(path_size(record, 10), Some(10));
+/// assert_eq!(path_size(record, 9), None);
+/// assert_eq!(path_size(b"src/lib.rs", 10), None);
+/// assert_eq!(path_size(b"\0", 10), None);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures

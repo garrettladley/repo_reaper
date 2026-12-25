@@ -1,3 +1,5 @@
+//! Checks ranked JSON output, excerpts and frozen indexes on the command line.
+
 use std::{
     fs,
     path::Path,

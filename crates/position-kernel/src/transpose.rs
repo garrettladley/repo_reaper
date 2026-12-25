@@ -10,8 +10,18 @@ verus! {
     }
 }
 
-/// Move the low bytes of two half words together. The permutation is
-/// its own inverse, including for unpaired values and full-width escapes.
+/// Swaps the two middle bytes of a word.
+///
+/// Move the low bytes of two half words together, so two small halves give a small word. The
+/// permutation is its own inverse, including for unpaired values and full-width escapes.
+///
+/// ```
+/// use repo_reaper_position_kernel::transpose_pair;
+///
+/// // The halves 1 and 2 now fit in the low 16 bits.
+/// assert_eq!(transpose_pair(0x0002_0001), 0x0000_0201);
+/// assert_eq!(transpose_pair(0x0000_0201), 0x0002_0001);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures out == transpose(w), transpose(out) == w,
@@ -27,7 +37,17 @@ pub fn transpose_pair(w: u32) -> u32 {
     out
 }
 
-/// Inline hits place the count above all payload slots in memory.
+/// Moves the top four bits of a word to the bottom and shifts the rest up.
+///
+/// Inline hits place the count above all payload slots in memory. With the count at the bottom,
+/// words with small slots become small integers. [`count_last`] reverses this.
+///
+/// ```
+/// use repo_reaper_position_kernel::count_first;
+///
+/// // A count of 3 above the payload 5.
+/// assert_eq!(count_first(0x3000_0000_0000_0005), 0x53);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures out == (w << 4u32) | (w >> 60u32),
@@ -41,6 +61,14 @@ pub fn count_first(w: u64) -> u64 {
     w.rotate_left(4)
 }
 
+/// Moves the bottom four bits of a word back to the top, reversing [`count_first`].
+///
+/// ```
+/// use repo_reaper_position_kernel::{count_first, count_last};
+///
+/// assert_eq!(count_last(0x53), 0x3000_0000_0000_0005);
+/// assert_eq!(count_last(count_first(u64::MAX - 1)), u64::MAX - 1);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures out == (w >> 4u32) | (w << 60u32),

@@ -4,14 +4,65 @@ use std::{
     path::Path,
 };
 
-/// Ranked search accepts UTF-8 text and excludes NUL-containing binary files.
+/// Reads a whole file as text, accepting only UTF-8 without NUL bytes.
+///
+/// Ranked search uses this to exclude binary files. The text is returned
+/// unchanged, including any byte order mark. Large binaries are cheap to reject
+/// when the first 8 KiB already contain a NUL or invalid UTF-8.
+///
+/// # Errors
+///
+/// [`InvalidData`](io::ErrorKind::InvalidData) means the file is binary or not
+/// UTF-8. Any other kind comes from opening or reading the file.
+///
+/// ```
+/// use std::io::ErrorKind;
+///
+/// use repo_reaper_fs_walk::read_source;
+///
+/// let dir = tempfile::tempdir()?;
+/// let text = dir.path().join("notes.md");
+/// std::fs::write(&text, "naïve café")?;
+/// assert_eq!(read_source(&text)?, "naïve café");
+///
+/// let binary = dir.path().join("a.out");
+/// std::fs::write(&binary, b"ELF\0")?;
+/// assert_eq!(read_source(&binary).unwrap_err().kind(), ErrorKind::InvalidData);
+/// # Ok::<(), std::io::Error>(())
+/// ```
 pub fn read_source(path: &Path) -> io::Result<String> {
     read_text(File::open(path)?, |file| {
         file.metadata().map_or(0, |m| m.len())
     })
 }
 
-/// Read the same handle the caller validated, without reopening its path.
+/// Reads the same handle the caller validated, without reopening its path.
+///
+/// Accepts the same text as [`read_source`]. Reading starts at the handle's
+/// current position, so rewind it first if it has already been read from.
+///
+/// # Errors
+///
+/// Returns [`InvalidInput`](io::ErrorKind::InvalidInput) if the handle is not a
+/// regular file, such as a directory or pipe. Otherwise as for [`read_source`].
+///
+/// ```
+/// use std::fs::{self, File};
+///
+/// use repo_reaper_fs_walk::read_regular_source;
+///
+/// let dir = tempfile::tempdir()?;
+/// let path = dir.path().join("lib.rs");
+/// fs::write(&path, "original")?;
+/// let file = File::open(&path)?;
+///
+/// // Another process swaps the path after it was opened.
+/// fs::rename(&path, dir.path().join("old.rs"))?;
+/// fs::write(&path, "replacement")?;
+///
+/// assert_eq!(read_regular_source(file)?, "original");
+/// # Ok::<(), std::io::Error>(())
+/// ```
 pub fn read_regular_source(file: File) -> io::Result<String> {
     let metadata = file.metadata()?;
     if !metadata.is_file() {

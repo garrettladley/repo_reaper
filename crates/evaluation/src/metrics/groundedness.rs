@@ -5,20 +5,67 @@ use repo_reaper_ranking::Score;
 use super::{GroundednessResult, util::ratio};
 use crate::dataset::EvidenceSpan;
 
+/// How much of the judged evidence the top `k` files bring back.
+///
+/// A span is cited when its file is retrieved; the ranking itself does not pick
+/// spans. A cited span matches when its file is judged relevant. Spans are counted
+/// once per distinct path, line range and snippet within a query.
+///
+/// ```
+/// use repo_reaper_evaluation::dataset::EvidenceSpan;
+/// use repo_reaper_evaluation::metrics::{GroundednessResult, evaluate_groundedness_at_k};
+/// use repo_reaper_ranking::Score;
+///
+/// let judged = [("a.rs", true), ("noise.rs", false)].map(|(path, relevant)| GroundednessResult {
+///     path: path.into(),
+///     relevant,
+///     evidence: vec![EvidenceSpan { start_line: 1, end_line: 1, snippet: "x".into() }],
+/// });
+/// let ranked = ["a.rs", "noise.rs"].map(|path| Score { doc_path: path.into(), score: 0.0 });
+/// let scores = evaluate_groundedness_at_k(&ranked, &judged, 2);
+/// assert_eq!((scores.matching_evidence, scores.cited_evidence), (1, 2));
+/// assert_eq!(scores.highlight_recall, 1.0);
+/// assert_eq!(scores.highlight_precision, 0.5);
+/// ```
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize, Default)]
 pub struct GroundednessEvaluation {
+    /// Rank cutoff. In an aggregate, the largest cutoff of its inputs.
     pub k: usize,
+    /// Distinct spans of all relevant files, retrieved or not.
     pub expected_evidence: usize,
+    /// Distinct spans of the retrieved files, relevant or not.
     pub cited_evidence: usize,
+    /// Spans that are both expected and cited, so at most the smaller of the
+    /// two.
     pub matching_evidence: usize,
+    /// Retrieved results with at least one expected span. At most
+    /// `total_citations`.
     pub grounded_citations: usize,
+    /// Retrieved results with at least one judged span. Results without spans
+    /// are left out, so this can be less than `k`.
     pub total_citations: usize,
+    /// `matching_evidence / expected_evidence`, from 0 to 1. 0.0 when nothing is
+    /// expected.
     pub highlight_recall: f64,
+    /// `matching_evidence / cited_evidence`, from 0 to 1. 0.0 when nothing is
+    /// cited.
     pub highlight_precision: f64,
+    /// `grounded_citations / total_citations`, from 0 to 1. 0.0 when no result
+    /// has a judged span. Counts files where `highlight_precision` counts spans.
     pub citation_precision: f64,
 }
 
 impl GroundednessEvaluation {
+    /// Returns an evaluation at cutoff `k` with every count and ratio at zero.
+    ///
+    /// ```
+    /// use repo_reaper_evaluation::metrics::GroundednessEvaluation;
+    ///
+    /// let empty = GroundednessEvaluation::zero(10);
+    /// assert_eq!(empty.k, 10);
+    /// assert_eq!(empty.expected_evidence, 0);
+    /// assert_eq!(empty.highlight_recall, 0.0);
+    /// ```
     pub fn zero(k: usize) -> Self {
         GroundednessEvaluation {
             k,
@@ -48,6 +95,28 @@ impl GroundednessEvaluation {
     }
 }
 
+/// Scores the evidence of the first `k` ranked files for one query.
+///
+/// `results` holds the judgments of the query. Paths must be equal to match. If no
+/// relevant file has evidence, or `k` is 0, everything is zero, including the
+/// counts of cited spans.
+///
+/// ```
+/// use repo_reaper_evaluation::dataset::EvidenceSpan;
+/// use repo_reaper_evaluation::metrics::{GroundednessResult, evaluate_groundedness_at_k};
+/// use repo_reaper_ranking::Score;
+///
+/// let judged = ["a.rs", "b.rs"].map(|path| GroundednessResult {
+///     path: path.into(),
+///     relevant: true,
+///     evidence: vec![EvidenceSpan { start_line: 1, end_line: 1, snippet: "x".into() }],
+/// });
+/// let ranked = [Score { doc_path: "a.rs".into(), score: 1.0 }];
+/// let scores = evaluate_groundedness_at_k(&ranked, &judged, 10);
+/// // The span in b.rs was expected but never retrieved.
+/// assert_eq!(scores.highlight_recall, 0.5);
+/// assert_eq!(scores.citation_precision, 1.0);
+/// ```
 pub fn evaluate_groundedness_at_k(
     ranked_docs: &[Score],
     results: &[GroundednessResult],
@@ -131,6 +200,24 @@ fn cited_evidence(
         .collect()
 }
 
+/// Sums the counts of all queries and recomputes the ratios from the totals.
+///
+/// Queries with more evidence therefore weigh more, unlike in
+/// [`average_evaluations`](super::average_evaluations). `k` is the largest of the
+/// inputs. An empty slice gives all zeros.
+///
+/// ```
+/// use repo_reaper_evaluation::metrics::{GroundednessEvaluation, aggregate_groundedness};
+///
+/// let query = |matching_evidence, expected_evidence| GroundednessEvaluation {
+///     matching_evidence,
+///     expected_evidence,
+///     ..GroundednessEvaluation::zero(10)
+/// };
+/// let total = aggregate_groundedness(&[query(1, 1), query(0, 3)]);
+/// assert_eq!(total.expected_evidence, 4);
+/// assert_eq!(total.highlight_recall, 0.25);
+/// ```
 pub fn aggregate_groundedness(evaluations: &[GroundednessEvaluation]) -> GroundednessEvaluation {
     if evaluations.is_empty() {
         return GroundednessEvaluation::default();

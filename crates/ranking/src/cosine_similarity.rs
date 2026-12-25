@@ -1,3 +1,39 @@
+//! Cosine similarity between TF-IDF vectors of the query and each document.
+//!
+//! ```
+//! # use std::{convert::Infallible, path::Path};
+//! # use repo_reaper_index::InvertedIndex;
+//! # use repo_reaper_query::AnalyzedQuery;
+//! # use repo_reaper_reader::IndexMode;
+//! # use repo_reaper_tokenizer::Config;
+//! # use rust_stemmers::{Algorithm, Stemmer};
+//! # let config = Config {
+//! #     n_grams: 1,
+//! #     stemmer: Stemmer::create(Algorithm::English),
+//! #     stop_words: Default::default(),
+//! # };
+//! # let build_index = |files: &[(&str, &str)], mode| {
+//! #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+//! #     let read = |path: &Path| {
+//! #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+//! #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+//! #     };
+//! #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+//! #     index
+//! # };
+//! use repo_reaper_ranking::RankingAlgo;
+//!
+//! // Direction matters, not length: repeating a whole file does not change its score.
+//! let index = build_index(
+//!     &[("once.txt", "token lock"), ("twice.txt", "token lock token lock"), ("z.txt", "heap")],
+//!     IndexMode::Plain,
+//! );
+//! let query = AnalyzedQuery::new("token", &config);
+//! let hits = RankingAlgo::CosineSimilarity.rank(&index, &query, 10).unwrap().0;
+//! assert_eq!(hits.len(), 2);
+//! assert!((hits[0].score - hits[1].score).abs() < 1e-12);
+//! ```
+
 use repo_reaper_postings::PostingList;
 use repo_reaper_query::{AnalyzedQuery, QueryTerm};
 use repo_reaper_reader::{RankedIndexReader, idf};
@@ -5,6 +41,48 @@ use repo_reaper_types::Term;
 
 use crate::{ScoreAccumulator, scorer::Scorer};
 
+/// Scores documents by the cosine of the angle between query and document TF-IDF vectors.
+///
+/// Scores lie between 0.0 and 1.0 when query weights are positive, before any static file prior. Needs
+/// [`document_norm`](RankedIndexReader::document_norm) and skips documents without one. Each direct call
+/// to [`Scorer::score`] recomputes the query's norm, so prefer
+/// [`RankingAlgo::CosineSimilarity`](crate::RankingAlgo::CosineSimilarity) for queries of several terms.
+///
+/// ```
+/// # use std::{convert::Infallible, path::Path};
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_query::AnalyzedQuery;
+/// # use repo_reaper_reader::IndexMode;
+/// # use repo_reaper_tokenizer::Config;
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: Default::default(),
+/// # };
+/// # let build_index = |files: &[(&str, &str)], mode| {
+/// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+/// #     let read = |path: &Path| {
+/// #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+/// #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+/// #     };
+/// #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+/// #     index
+/// # };
+/// use repo_reaper_ranking::{CosineSimilarity, ScoreAccumulator, Scorer};
+///
+/// let index = build_index(&[("a.txt", "token"), ("b.txt", "lock")], IndexMode::Plain);
+/// let query = AnalyzedQuery::new("token", &config);
+/// let mut scores = ScoreAccumulator::default();
+/// for (term, info) in query.terms() {
+///     let postings = index.get_postings(term).unwrap();
+///     CosineSimilarity.score(&index, &query, term, *info, postings, &mut scores);
+/// }
+///
+/// // a.txt has the same single term as the query, so the vectors are parallel.
+/// let id = index.doc_id(Path::new("a.txt")).unwrap();
+/// assert!((scores.get(&id).unwrap() - 1.0).abs() < 1e-12);
+/// ```
 pub struct CosineSimilarity;
 
 impl CosineSimilarity {

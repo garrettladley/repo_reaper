@@ -1,3 +1,43 @@
+//! Bonuses for query terms that occur close together or as a quoted phrase.
+//!
+//! Only positions in [`DocumentField::Content`] count, so the index must store fields. An index built in
+//! [`IndexMode::Plain`](repo_reaper_reader::IndexMode::Plain) never earns a bonus.
+//!
+//! ```
+//! # use std::{convert::Infallible, path::Path};
+//! # use repo_reaper_index::InvertedIndex;
+//! # use repo_reaper_query::AnalyzedQuery;
+//! # use repo_reaper_reader::IndexMode;
+//! # use repo_reaper_tokenizer::Config;
+//! # use rust_stemmers::{Algorithm, Stemmer};
+//! # let config = Config {
+//! #     n_grams: 1,
+//! #     stemmer: Stemmer::create(Algorithm::English),
+//! #     stop_words: Default::default(),
+//! # };
+//! # let build_index = |files: &[(&str, &str)], mode| {
+//! #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+//! #     let read = |path: &Path| {
+//! #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+//! #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+//! #     };
+//! #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+//! #     index
+//! # };
+//! use repo_reaper_ranking::proximity::{ProximityConfig, positional_bonus};
+//!
+//! let index = build_index(
+//!     &[("near.txt", "red blue"), ("far.txt", "red one two three blue")],
+//!     IndexMode::Ranked,
+//! );
+//! let query = AnalyzedQuery::new_code_search("red blue", &config);
+//! let bonus = |path: &str| {
+//!     let id = index.doc_id(Path::new(path)).unwrap();
+//!     positional_bonus(&index, &query, id, &ProximityConfig::default())
+//! };
+//! assert!(bonus("near.txt") > bonus("far.txt"));
+//! ```
+
 mod pair;
 
 use std::{collections::BTreeMap, iter::repeat_n};
@@ -9,10 +49,27 @@ use repo_reaper_query::{AnalyzedQuery, QueryPhrase};
 use repo_reaper_reader::RankedIndexReader;
 use repo_reaper_types::{DocId, DocumentField};
 
+/// Bonuses for query terms that occur near each other in a document's content.
+///
+/// Defaults to a window of 8 tokens, a phrase boost of 2.0 and a proximity boost of 0.75.
+///
+/// ```
+/// use repo_reaper_ranking::ProximityConfig;
+///
+/// // Reward quoted phrases only.
+/// let config = ProximityConfig { proximity_boost: 0.0, ..Default::default() };
+/// assert_eq!(config.window, 8);
+/// assert_eq!(config.phrase_boost, 2.0);
+/// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProximityConfig {
+    /// Greatest distance in tokens between the first and last term that still earns a proximity bonus.
+    /// Adjacent words are 1 apart. Zero turns the proximity bonus off.
     pub window: u32,
+    /// Bonus for each occurrence of a quoted phrase.
     pub phrase_boost: f64,
+    /// Bonus when two different terms are adjacent. It falls linearly to `proximity_boost / window` at the
+    /// edge of the window.
     pub proximity_boost: f64,
 }
 
@@ -358,6 +415,48 @@ fn count_aligned<const LIMIT: usize>(cursors: &mut [Cursor<'_>]) -> usize {
     }
 }
 
+/// Returns the bonus one document earns from quoted phrases and nearby query terms.
+///
+/// Each occurrence of a quoted phrase adds `phrase_boost`. If the query has at least two distinct terms
+/// and the document contains all of them, the narrowest span covering them adds up to `proximity_boost`
+/// once. Returns 0.0 if nothing qualifies or the index stores no positions.
+///
+/// ```
+/// # use std::{convert::Infallible, path::Path};
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_query::AnalyzedQuery;
+/// # use repo_reaper_reader::IndexMode;
+/// # use repo_reaper_tokenizer::Config;
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: Default::default(),
+/// # };
+/// # let build_index = |files: &[(&str, &str)], mode| {
+/// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+/// #     let read = |path: &Path| {
+/// #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+/// #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+/// #     };
+/// #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+/// #     index
+/// # };
+/// use repo_reaper_ranking::{ProximityConfig, proximity::positional_bonus};
+///
+/// let index = build_index(
+///     &[("near.txt", "red blue"), ("far.txt", "red one two three blue")],
+///     IndexMode::Ranked,
+/// );
+/// let bonus = |query: &str, path: &str| {
+///     let query = AnalyzedQuery::new_code_search(query, &config);
+///     let id = index.doc_id(Path::new(path)).unwrap();
+///     positional_bonus(&index, &query, id, &ProximityConfig::default())
+/// };
+/// assert_eq!(bonus("red blue", "near.txt"), 0.75);
+/// assert_eq!(bonus("red blue", "far.txt"), 0.75 * 5.0 / 8.0); // 4 apart in a window of 8
+/// assert_eq!(bonus("\"red blue\"", "near.txt"), 2.0 + 0.75);
+/// ```
 pub fn positional_bonus(
     index: &impl RankedIndexReader,
     query: &AnalyzedQuery,
@@ -367,6 +466,42 @@ pub fn positional_bonus(
     prepare(index, query, config).bonus(doc_id, config, &mut Scratch::default())
 }
 
+/// Returns how often the phrase's terms occur consecutively and in order in the document's content.
+///
+/// Occurrences may overlap. Returns 0 for a phrase of fewer than two terms, or if the index stores no
+/// positions.
+///
+/// ```
+/// # use std::{convert::Infallible, path::Path};
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_query::AnalyzedQuery;
+/// # use repo_reaper_reader::IndexMode;
+/// # use repo_reaper_tokenizer::Config;
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: Default::default(),
+/// # };
+/// # let build_index = |files: &[(&str, &str)], mode| {
+/// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+/// #     let read = |path: &Path| {
+/// #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+/// #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+/// #     };
+/// #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+/// #     index
+/// # };
+/// use repo_reaper_ranking::proximity::phrase_match_count;
+///
+/// let index = build_index(&[("a.txt", "red blue red blue"), ("b.txt", "blue red")], IndexMode::Ranked);
+/// let query = AnalyzedQuery::new_code_search("\"red blue\"", &config);
+/// let count = |path: &str| {
+///     phrase_match_count(&index, index.doc_id(Path::new(path)).unwrap(), &query.phrases()[0])
+/// };
+/// assert_eq!(count("a.txt"), 2);
+/// assert_eq!(count("b.txt"), 0); // wrong order
+/// ```
 pub fn phrase_match_count(
     index: &impl RankedIndexReader,
     doc_id: DocId,

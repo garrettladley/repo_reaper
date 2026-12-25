@@ -4,8 +4,18 @@
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
-/// Constructed only by `hit_width`. A field extent and its position use
+/// Number of bits given to each position in a word of inline hits: 28, 13 or 8.
+///
+/// Constructed only by [`hit_width`]. A field extent and its position use
 /// the same number of bits.
+///
+/// ```
+/// use repo_reaper_position_kernel::{hit_width, pop_hit, prepend_hit};
+///
+/// let width = hit_width(1).unwrap();
+/// let word = prepend_hit(width, 5, 1_000, 40, 1).unwrap();
+/// assert_eq!(pop_hit(word, width), (5, 1_000, 40, 1));
+/// ```
 #[derive(Copy, Clone)]
 pub struct HitWidth(u8);
 
@@ -16,6 +26,20 @@ verus! {
     }
 }
 
+/// Returns the slot width for a word holding `count` hits, or `None` unless `count` is 1, 2 or 3.
+///
+/// One hit gets 28 bits per position, two get 13 and three get 8. The slots then always fill
+/// the low 60 bits, leaving the top four for the count.
+///
+/// ```
+/// use repo_reaper_position_kernel::{hit_width, prepend_hit};
+///
+/// let width = hit_width(2).unwrap();
+/// assert!(prepend_hit(width, 0, 8_191, 0, 2).is_some());
+/// assert_eq!(prepend_hit(width, 0, 8_192, 0, 2), None);
+///
+/// assert!(hit_width(4).is_none());
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures
@@ -68,7 +92,25 @@ verus! {
     }
 }
 
-/// Prepend a slot. Returning `None` requests the wide, lossless format.
+/// Prepends a slot of field, last possible position and hit position to the slots in `tail`.
+///
+/// Start with the hit count as `tail` and prepend that many hits, so the count ends up in the
+/// top four bits. The hit prepended last is the first that [`pop_hit`] returns.
+///
+/// Returning `None` requests the wide, lossless format. It happens if `field >= 16`,
+/// `pos > last`, `last` does not fit the width, or `tail` has no room for another slot.
+///
+/// ```
+/// use repo_reaper_position_kernel::{hit_width, pop_hit, prepend_hit};
+///
+/// let width = hit_width(2).unwrap();
+/// let tail = prepend_hit(width, 4, 99, 20, 2).unwrap();
+/// let word = prepend_hit(width, 1, 9, 3, tail).unwrap();
+/// assert_eq!(word >> 60, 2);
+/// assert_eq!(pop_hit(word, width), (1, 9, 3, tail));
+///
+/// assert_eq!(prepend_hit(width, 1, 9, 10, tail), None);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     requires width(size.bits()),
@@ -89,7 +131,22 @@ pub fn prepend_hit(size: HitWidth, field: u32, last: u32, pos: u32, tail: u64) -
     Some(word)
 }
 
-/// Return the field, its last possible position, the hit and the suffix.
+/// Returns the field, its last possible position, the hit and the suffix.
+///
+/// The suffix is the `tail` given to [`prepend_hit`]: the remaining slots, then the count.
+/// `size` must be the width the word was built with. A different one gives meaningless values.
+///
+/// ```
+/// use repo_reaper_position_kernel::{hit_width, pop_hit, prepend_hit};
+///
+/// let width = hit_width(2).unwrap();
+/// let tail = prepend_hit(width, 4, 99, 20, 2).unwrap();
+/// let word = prepend_hit(width, 1, 9, 3, tail).unwrap();
+///
+/// let (field, last, position, rest) = pop_hit(word, width);
+/// assert_eq!((field, last, position), (1, 9, 3));
+/// assert_eq!(pop_hit(rest, width), (4, 99, 20, 2));
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     requires width(size.bits()),
@@ -107,8 +164,24 @@ pub fn pop_hit(word: u64, size: HitWidth) -> (u32, u32, u32, u64) {
     )
 }
 
+/// Prepends one of three hits whose positions need up to 13 bits, returning the new `(word, high)`.
+///
 /// Extend the three 20-bit slots with five high bits per quantity.
-/// `word` starts at 3 and `high` at zero. Both grow from the right.
+/// `word` starts at 3 and `high` at zero. Both grow from the right. Read each hit back with
+/// [`pop_hit`] at the three-hit width, then [`extend_hit`].
+///
+/// Returns `None` if `field >= 16`, `position > last`, `last >= 8192`, or either word is full.
+///
+/// ```
+/// use repo_reaper_position_kernel::{extend_hit, hit_width, pop_hit, prepend_extended};
+///
+/// let (word, high) = prepend_extended(6, 1_000, 300, 3, 0).unwrap();
+/// let (field, last, position, rest) = pop_hit(word, hit_width(3).unwrap());
+/// assert_eq!((field, rest), (6, 3));
+/// assert_eq!(extend_hit(last, position, high), (1_000, 300, 0));
+///
+/// assert_eq!(prepend_extended(6, 8_192, 300, 3, 0), None);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(result =>
     ensures
@@ -149,7 +222,20 @@ pub fn prepend_extended(
     Some((lo, hi))
 }
 
-/// Old inline rows have no upper bits.
+/// Restores the upper five bits of `last` and `position`, returning them with the rest of `high`.
+///
+/// `last` and `position` are the low eight bits from [`pop_hit`]. `high` comes from
+/// [`prepend_extended`]; pass the returned remainder in when reading the next hit.
+///
+/// Old inline rows have no upper bits. For them `high` is zero and the values are unchanged.
+///
+/// ```
+/// use repo_reaper_position_kernel::extend_hit;
+///
+/// // 1000 = 3 * 256 + 232 and 300 = 1 * 256 + 44.
+/// assert_eq!(extend_hit(232, 44, 3 | (1 << 5)), (1_000, 300, 0));
+/// assert_eq!(extend_hit(232, 44, 0), (232, 44, 0));
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures out.0 == last | ((high & 31) << 8u32),

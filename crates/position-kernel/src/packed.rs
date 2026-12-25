@@ -3,8 +3,18 @@
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
+/// Narrows a field length and term frequency to `u32`, or returns `None` if either does not fit.
+///
 /// Common posting counts fit in two words. Zero frequency is reserved
-/// for the out-of-line representation, including empty synthetic rows.
+/// for the out-of-line representation, including empty synthetic rows, so it also gives `None`.
+///
+/// ```
+/// use repo_reaper_position_kernel::narrow_counts;
+///
+/// assert_eq!(narrow_counts(120, 3), Some((120, 3)));
+/// assert_eq!(narrow_counts(0, 1), Some((0, 1)));
+/// assert_eq!(narrow_counts(120, 0), None);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures
@@ -19,10 +29,26 @@ pub fn narrow_counts(length: usize, frequency: usize) -> Option<(u32, u32)> {
     }
 }
 
+/// Bit 31, which holds the flag in a tagged count.
 pub const FLAG: u32 = 2_147_483_648;
 
+/// Stores `flag` in bit 31 of `count`, or returns `None` unless `count` is in `1..2^31`.
+///
 /// Keep a one-bit field summary alongside a positive occurrence count.
 /// Counts that need all 32 bits retain their separate wide representation.
+/// The result is never zero. [`split_count`] reverses it.
+///
+/// ```
+/// use repo_reaper_position_kernel::{split_count, tag_count};
+///
+/// let code = tag_count(5, true).unwrap();
+/// assert_eq!(code, 0x8000_0005);
+/// assert_eq!(split_count(code), (5, true));
+///
+/// assert_eq!(tag_count(5, false), Some(5));
+/// assert_eq!(tag_count(0, true), None);
+/// assert_eq!(tag_count(1 << 31, false), None);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures
@@ -38,6 +64,16 @@ pub fn tag_count(count: u32, flag: bool) -> Option<u32> {
     Some(if flag { count + FLAG } else { count })
 }
 
+/// Splits a code from [`tag_count`] into its count (the low 31 bits) and flag (bit 31).
+///
+/// Accepts any word. A count of zero means the code did not come from [`tag_count`].
+///
+/// ```
+/// use repo_reaper_position_kernel::split_count;
+///
+/// assert_eq!(split_count(7), (7, false));
+/// assert_eq!(split_count(0x8000_0007), (7, true));
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(pair =>
     ensures pair.0 == code % FLAG, pair.1 == (code >= FLAG),
@@ -46,7 +82,17 @@ pub fn split_count(code: u32) -> (u32, bool) {
     (code % FLAG, code >= FLAG)
 }
 
+/// Encodes a length as `length + 1`, or returns `None` for lengths of 65,535 and above.
+///
 /// Preserve zero as a distinct length. A zero code means absent.
+///
+/// ```
+/// use repo_reaper_position_kernel::encode_length;
+///
+/// assert_eq!(encode_length(0), Some(1));
+/// assert_eq!(encode_length(65_534), Some(u16::MAX));
+/// assert_eq!(encode_length(65_535), None);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(code =>
     ensures
@@ -61,6 +107,15 @@ pub fn encode_length(length: usize) -> Option<u16> {
     }
 }
 
+/// Decodes a length from [`encode_length`], or returns `None` for the zero code meaning absent.
+///
+/// ```
+/// use repo_reaper_position_kernel::{decode_length, encode_length};
+///
+/// assert_eq!(encode_length(42).and_then(decode_length), Some(42));
+/// assert_eq!(decode_length(1), Some(0));
+/// assert_eq!(decode_length(0), None);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(length =>
     ensures
@@ -75,7 +130,7 @@ pub fn decode_length(code: u16) -> Option<usize> {
     }
 }
 
-/// Leave unindexed positions between disconnected source regions. A
+/// Number of unindexed positions between disconnected source regions. A
 /// proximity window up to this width cannot span an omitted interval.
 pub const REGION_GAP: u32 = 8;
 
@@ -84,6 +139,21 @@ verus! {
     pub open spec fn separation(left: int, right: int) -> int { right - left }
 }
 
+/// Returns the first position of a new region, given the end (exclusive) of the previous one.
+///
+/// That is `used + REGION_GAP`, so every earlier position is more than [`REGION_GAP`] away.
+/// Returns `None` if the result would exceed `u32::MAX`.
+///
+/// ```
+/// use repo_reaper_position_kernel::{REGION_GAP, next_region};
+///
+/// // Positions 0..100 are taken.
+/// let start = next_region(100).unwrap();
+/// assert_eq!(start, 108);
+/// assert!(start - 99 > REGION_GAP as usize);
+///
+/// assert_eq!(next_region(u32::MAX as usize), None);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures
@@ -118,8 +188,20 @@ verus! {
     }
 }
 
-/// Pack a field number and its last possible position into one word. Larger
+/// Packs a field number and its last possible position into one word, as `last * 16 + field`.
+///
+/// Returns `None` unless `field < 16` and `last < 2^28`. Larger
 /// fields stay in the ordinary multiword format without rounding or clamping.
+///
+/// ```
+/// use repo_reaper_position_kernel::inline_field;
+///
+/// let key = inline_field(3, 200).unwrap();
+/// assert_eq!((key % 16, key / 16), (3, 200));
+///
+/// assert_eq!(inline_field(16, 200), None);
+/// assert_eq!(inline_field(3, 1 << 28), None);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures
@@ -133,8 +215,23 @@ pub fn inline_field(field: u32, last: u32) -> Option<u32> {
     Some(last * 16 + field)
 }
 
+/// Packs a field number, its last possible position and a gap count into one word.
+///
+/// From the low end: four bits of `field`, 12 bits of occurrences (`gaps + 1`) and 16 bits of
+/// `last`. Returns `None` if `field >= 16`, `last >= 65536` or `gaps >= 4095`.
+///
 /// The low four bits always name the field. Zero occurrences are
-/// reserved to distinguish an uncompressed header.
+/// reserved to distinguish an uncompressed header. [`header_parts`] reverses the packing.
+///
+/// ```
+/// use repo_reaper_position_kernel::{header_parts, short_header};
+///
+/// let key = short_header(2, 500, 3).unwrap();
+/// assert_eq!(key, 2 + 16 * 4 + 65536 * 500);
+/// assert_eq!(header_parts(key), Some((2, 500, 3)));
+///
+/// assert_eq!(short_header(2, 65536, 3), None);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures
@@ -149,6 +246,17 @@ pub fn short_header(field: u32, last: u32, gaps: u32) -> Option<u32> {
     Some(field + 16 * (gaps + 1) + 65536 * last)
 }
 
+/// Splits a [`short_header`] word into its field, last possible position and gap count.
+///
+/// Returns `None` if the occurrence bits are zero, which marks an uncompressed header.
+///
+/// ```
+/// use repo_reaper_position_kernel::{header_parts, short_header};
+///
+/// let key = short_header(7, 90, 0).unwrap();
+/// assert_eq!(header_parts(key), Some((7, 90, 0)));
+/// assert_eq!(header_parts(7), None);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures
@@ -164,8 +272,22 @@ pub fn header_parts(key: u32) -> Option<(u32, u32, u32)> {
     Some((key % 16, key / 65536, n - 1))
 }
 
+/// Adds one occurrence to a pending [`short_header`] word whose last position is still zero.
+///
 /// Grow a pending key (the extent has not been filled in yet).
-/// At 4095 occurrences, spill before recording another delta.
+/// At 4095 occurrences, spill before recording another delta: this returns `None`. It also
+/// returns `None` if the key has no occurrences or its extent is already set.
+///
+/// ```
+/// use repo_reaper_position_kernel::{extend_header, header_parts, short_header};
+///
+/// let one = short_header(2, 0, 0).unwrap();
+/// let two = extend_header(one).unwrap();
+/// assert_eq!(header_parts(two), Some((2, 0, 1)));
+///
+/// let full = short_header(2, 0, 4094).unwrap();
+/// assert_eq!(extend_header(full), None);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures
@@ -181,9 +303,29 @@ pub fn extend_header(key: u32) -> Option<u32> {
     Some(key + 16)
 }
 
-/// Compact the suffix starting at `from` into the front of this slice.
-/// The source may overlap its destination. Every input fits in 16 bits
-/// because each position is bounded by the field's last token.
+/// Packs `words[from..]` two values per word into the front of `words`, returning the words used.
+///
+/// Compact the suffix starting at `from` into the front of this slice, low half first.
+/// The source may overlap its destination. An odd run leaves the last high half zero. Words
+/// after the returned count keep stale contents.
+///
+/// Every input must fit in 16 bits. This is not checked: a larger value corrupts its pair, or
+/// panics when overflow checks are on. In field runs
+/// each position is bounded by the field's last token, so the limit always holds.
+///
+/// [`PositionSlice::from_pairs`](crate::PositionSlice::from_pairs) reads the result.
+///
+/// ```
+/// use repo_reaper_position_kernel::{PositionSlice, pack_run};
+///
+/// // One header word, then the first position 3 and the gaps 4 and 2.
+/// let mut words = [99, 3, 4, 2];
+/// let used = pack_run(&mut words, 1);
+/// assert_eq!(words[..used], [3 + 4 * 65536, 2]);
+///
+/// let view = PositionSlice::from_pairs(&words[..used], 3).unwrap();
+/// assert_eq!(view.positions(), [3, 7, 9]);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(n =>
     requires
@@ -228,8 +370,18 @@ pub fn pack_run(words: &mut [u32], from: usize) -> usize {
     dst
 }
 
-/// Four header words followed by exactly `gaps` deltas. Never add an
+/// Returns the size in words of an uncompressed field entry, or `None` if it exceeds `available`.
+///
+/// An entry is four header words followed by exactly `gaps` deltas. Never add an
 /// untrusted count to an offset before validating the remaining space.
+///
+/// ```
+/// use repo_reaper_position_kernel::field_words;
+///
+/// assert_eq!(field_words(10, 3), Some(7));
+/// assert_eq!(field_words(6, 3), None);
+/// assert_eq!(field_words(10, u32::MAX), None);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures
@@ -243,6 +395,19 @@ pub fn field_words(available: usize, gaps: u32) -> Option<usize> {
     Some(4 + gaps as usize)
 }
 
+/// Returns whether the decoded positions strictly increase and none exceeds `last`.
+///
+/// A zero gap (a duplicate) is invalid. Gaps whose sum overflows `u32` are rejected, not wrapped.
+/// [`valid_slice`] does the same for a borrowed or packed list.
+///
+/// ```
+/// use repo_reaper_position_kernel::valid_positions;
+///
+/// // Positions 2, 5 and 9.
+/// assert!(valid_positions(2, &[3, 4], 9));
+/// assert!(!valid_positions(2, &[3, 4], 8));
+/// assert!(!valid_positions(2, &[0], 9));
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(ok =>
     ensures ok == valid_run(first, gaps@, last),
@@ -251,8 +416,20 @@ pub fn valid_positions(first: u32, gaps: &[u32], last: u32) -> bool {
     valid_slice(crate::PositionSlice::from_gaps(first, gaps), last)
 }
 
+/// Returns whether the positions in `list` strictly increase and none exceeds `last`.
+///
 /// Check the strictly increasing positions used by fielded indexes. The
 /// final position may be on the very last token in the field.
+///
+/// ```
+/// use repo_reaper_position_kernel::{PositionSlice, valid_slice};
+///
+/// // Positions 3, 7 and 9, packed two values to a word.
+/// let words = [3 + 4 * 65536, 2];
+/// let list = PositionSlice::from_pairs(&words, 3).unwrap();
+/// assert!(valid_slice(list, 9));
+/// assert!(!valid_slice(list, 8));
+/// ```
 #[cfg_attr(verus_only, verus_spec(ok =>
     requires list.well_formed(),
     ensures ok == valid_run(list.start(), list.deltas(), last),

@@ -1,4 +1,27 @@
 //! Sorted rows, masks and bounded vocabularies shared by the index and rankers.
+//!
+//! Verus checks the functions here against their specifications. Conditions a caller must
+//! meet, such as sorted input, are not checked at run time unless the item says it panics.
+//!
+//! ```
+//! use repo_reaper_search_kernel::{TermMask, next_common, upsert};
+//!
+//! // Posting rows stay ordered by document ID, whatever order they arrive in.
+//! let (mut parse, mut query) = (Vec::new(), Vec::new());
+//! for id in [7, 2, 5] {
+//!     upsert(&mut parse, id, ());
+//! }
+//! for id in [5, 3] {
+//!     upsert(&mut query, id, ());
+//! }
+//! let (i, j) = next_common(&parse, &query, 0, 0);
+//! assert_eq!((parse[i].0, query[j].0), (5, 5));
+//!
+//! // Masks reject cheaply. A positive answer still needs an exact comparison.
+//! let words: TermMask = ["parse", "query"].into_iter().collect();
+//! assert!(words.may_contain(b"parse"));
+//! assert!(!words.may_contain(b"index"));
+//! ```
 #![cfg_attr(verus_only, feature(proc_macro_hygiene))]
 
 #[cfg(verus_only)]

@@ -12,6 +12,23 @@ use repo_reaper_search_kernel::batch_width;
 
 use super::{RegexMatchRef, RegexSearchError, RegexSearchMatch, matches_from_ranges};
 
+/// Searches a directory by scanning every file, with no index.
+///
+/// Results come in path order, then by position in the file. Files that are not
+/// UTF-8 or cannot be read are skipped, and a root that does not exist simply
+/// has no matches. Hidden files are searched and `.git` is not.
+///
+/// ```
+/// use repo_reaper_regex_search::RegexSearchEngine;
+///
+/// # let dir = tempfile::tempdir()?;
+/// std::fs::write(dir.path().join("b.rs"), "todo two")?;
+/// std::fs::write(dir.path().join("a.rs"), "todo one")?;
+/// let matches = RegexSearchEngine::new(dir.path()).search(r"todo \w+")?;
+/// let texts: Vec<_> = matches.iter().map(|m| m.matched_text.as_str()).collect();
+/// assert_eq!(texts, ["todo one", "todo two"]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Debug, Clone)]
 pub struct RegexSearchEngine {
     root: PathBuf,
@@ -19,6 +36,21 @@ pub struct RegexSearchEngine {
 }
 
 impl RegexSearchEngine {
+    /// Searches the files under `root`, honoring gitignore rules. Reads nothing yet.
+    ///
+    /// Each search walks the directory again, so it sees the current files.
+    ///
+    /// ```
+    /// use repo_reaper_regex_search::RegexSearchEngine;
+    ///
+    /// # let dir = tempfile::tempdir()?;
+    /// let engine = RegexSearchEngine::new(dir.path());
+    /// assert!(engine.search("needle")?.is_empty());
+    ///
+    /// std::fs::write(dir.path().join("a.txt"), "needle")?;
+    /// assert_eq!(engine.search("needle")?.len(), 1);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
@@ -26,6 +58,22 @@ impl RegexSearchEngine {
         }
     }
 
+    /// Sets whether gitignore rules exclude files. They do by default, but only
+    /// inside a Git repository.
+    ///
+    /// ```
+    /// use repo_reaper_regex_search::RegexSearchEngine;
+    ///
+    /// # let dir = tempfile::tempdir()?;
+    /// std::fs::create_dir(dir.path().join(".git"))?;
+    /// std::fs::write(dir.path().join(".gitignore"), "*.log\n")?;
+    /// std::fs::write(dir.path().join("a.log"), "needle")?;
+    ///
+    /// let engine = RegexSearchEngine::new(dir.path());
+    /// assert!(engine.search("needle")?.is_empty());
+    /// assert_eq!(engine.with_respect_gitignore(false).search("needle")?.len(), 1);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn with_respect_gitignore(mut self, respect_gitignore: bool) -> Self {
         self.respect_gitignore = respect_gitignore;
         self
@@ -33,10 +81,36 @@ impl RegexSearchEngine {
 
     /// Start a stream of requests over this fixed checkout. Nothing is read
     /// until the first valid pattern arrives.
+    ///
+    /// ```
+    /// use repo_reaper_regex_search::RegexSearchEngine;
+    ///
+    /// # let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "alpha beta")?;
+    /// let mut batch = RegexSearchEngine::new(dir.path()).into_batch();
+    /// assert_eq!(batch.visit_borrowed("alpha", |_| Ok(()))?, 1);
+    /// assert_eq!(batch.visit_borrowed("gamma", |_| Ok(()))?, 0);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn into_batch(self) -> crate::RegexBatch {
         crate::RegexBatch::new(self.root, self.respect_gitignore)
     }
 
+    /// Collects every match in path order, then by position in the file.
+    ///
+    /// Fails only if the pattern is invalid.
+    ///
+    /// ```
+    /// use repo_reaper_regex_search::RegexSearchEngine;
+    ///
+    /// # let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "alpha\nbeta\n")?;
+    /// let matches = RegexSearchEngine::new(dir.path()).search(r"(?m)^beta$")?;
+    /// assert_eq!(matches.len(), 1);
+    /// assert_eq!(matches[0].byte_range, 6..10);
+    /// assert_eq!(matches[0].line_range, 2..=2);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn search(&self, pattern: &str) -> Result<Vec<RegexSearchMatch>, RegexSearchError> {
         let mut matches = Vec::new();
         self.visit(pattern, |row| {
@@ -48,6 +122,24 @@ impl RegexSearchEngine {
 
     /// Inspect files concurrently, then emit results in path and byte order.
     /// Use [Self::visit_borrowed] when the output does not outlive the visit.
+    ///
+    /// Returns the number of matches emitted. An error from `emit` stops the scan
+    /// and comes back as [`RegexSearchError::Output`].
+    ///
+    /// ```
+    /// use repo_reaper_regex_search::RegexSearchEngine;
+    ///
+    /// # let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "id=7 id=42")?;
+    /// let mut kept = Vec::new();
+    /// let count = RegexSearchEngine::new(dir.path()).visit(r"id=\d+", |hit| {
+    ///     kept.push(hit.matched_text);
+    ///     Ok(())
+    /// })?;
+    /// assert_eq!(count, 2);
+    /// assert_eq!(kept, ["id=7", "id=42"]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn visit(
         &self,
         pattern: &str,
@@ -58,6 +150,23 @@ impl RegexSearchEngine {
 
     /// Emit borrowed hits in order. Large files and dense matches are
     /// streamed by the output thread. Output errors stop the scan.
+    ///
+    /// Returns the number of matches emitted.
+    ///
+    /// ```
+    /// use std::io::Write;
+    /// use repo_reaper_regex_search::RegexSearchEngine;
+    ///
+    /// # let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "id=7\nid=42\n")?;
+    /// let mut out = Vec::new();
+    /// let count = RegexSearchEngine::new(dir.path()).visit_borrowed(r"id=\d+", |hit| {
+    ///     writeln!(out, "{}:{}", hit.line_range.start(), hit.matched_text)
+    /// })?;
+    /// assert_eq!(count, 2);
+    /// assert_eq!(out, b"1:id=7\n2:id=42\n");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.regex.scan", level = "info", skip_all, fields(bytes = pattern.len())))]
     pub fn visit_borrowed(
         &self,

@@ -3,17 +3,46 @@
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
+/// Outcome of reading one variable-length integer with [`read_vbyte`].
+///
+/// ```
+/// use repo_reaper_position_kernel::{Word, read_vbyte};
+///
+/// let describe = |bytes: &[u8]| match read_vbyte(bytes, 0).1 {
+///     Word::Value(value) => format!("read {value}"),
+///     Word::Truncated => "need more bytes".to_owned(),
+///     Word::Overflow => "corrupt".to_owned(),
+/// };
+/// assert_eq!(describe(&[0xac, 0x02]), "read 300");
+/// assert_eq!(describe(&[0xac]), "need more bytes");
+/// assert_eq!(describe(&[0xff; 5]), "corrupt");
+/// ```
 #[cfg_attr(not(verus_only), derive(Debug, Copy, Clone, PartialEq, Eq))]
 pub enum Word {
+    /// A complete integer.
     Value(u32),
+    /// The input ended before the integer did.
     Truncated,
+    /// The integer does not fit in a `u32`.
     Overflow,
 }
 
 /// Only four payload bits remain after four base-128 digits.
 pub const LAST: u32 = 268_435_456;
 
+/// Returns the `(start, end)` byte range of a posting list, with `end` exclusive.
+///
+/// Returns `None` if the range runs past `size`, the byte length of the postings. Offsets that
+/// would overflow are rejected too.
 /// The dictionary stores byte counts as u64, including on 32-bit hosts.
+///
+/// ```
+/// use repo_reaper_position_kernel::posting_range;
+///
+/// assert_eq!(posting_range(4, 6, 10), Some((4, 10)));
+/// assert_eq!(posting_range(4, 7, 10), None);
+/// assert_eq!(posting_range(4, u64::MAX, 10), None);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures
@@ -49,8 +78,21 @@ verus! {
     }
 }
 
+/// Reads three one-byte integers starting at offset `i`, the common case for a posting header.
+///
+/// Returns `None` if fewer than three bytes remain or any of them starts a longer integer. Fall
+/// back to [`read_vbyte`] then.
 /// Three one-byte integers are a complete posting header. The payload
 /// (if any) follows immediately after these digits.
+///
+/// ```
+/// use repo_reaper_position_kernel::short_posting;
+///
+/// let bytes = [9, 5, 2, 1, 0x80];
+/// assert_eq!(short_posting(&bytes, 1), Some((5, 2, 1)));
+/// assert_eq!(short_posting(&bytes, 2), None);
+/// assert_eq!(short_posting(&bytes, 3), None);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures
@@ -75,7 +117,25 @@ pub fn short_posting(bytes: &[u8], i: usize) -> Option<(u32, u32, u32)> {
     }
 }
 
-/// Emit one low digit and return the remaining high digits.
+/// Emits one low digit and returns the remaining high digits.
+///
+/// The byte holds the low seven bits of `value`, with its top bit set if more bytes follow.
+/// Encoding is finished when the remainder is zero. [`read_vbyte`] decodes the bytes.
+///
+/// ```
+/// use repo_reaper_position_kernel::vbyte_head;
+///
+/// let (mut value, mut bytes) = (300, Vec::new());
+/// loop {
+///     let (byte, rest) = vbyte_head(value);
+///     bytes.push(byte);
+///     value = rest;
+///     if rest == 0 {
+///         break;
+///     }
+/// }
+/// assert_eq!(bytes, [0xac, 0x02]);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures
@@ -91,8 +151,25 @@ pub fn vbyte_head(value: u32) -> (u8, u32) {
     }
 }
 
+/// Reads one integer at offset `start`, returning the offset after it and the outcome.
+///
 /// Return the next offset, including consumed bytes on failure. Never
 /// shift away high payload bits or consume a sixth byte on overflow.
+///
+/// A `start` at or past the end is [`Word::Truncated`] and consumes nothing. Overlong encodings
+/// such as `[0x80, 0x00]` for zero are accepted.
+///
+/// ```
+/// use repo_reaper_position_kernel::{Word, read_vbyte};
+///
+/// let bytes = [0xac, 0x02, 7];
+/// assert_eq!(read_vbyte(&bytes, 0), (2, Word::Value(300)));
+/// assert_eq!(read_vbyte(&bytes, 2), (3, Word::Value(7)));
+/// assert_eq!(read_vbyte(&bytes, 3), (3, Word::Truncated));
+///
+/// // The fifth byte may only hold the top four bits of a `u32`.
+/// assert_eq!(read_vbyte(&[0xff; 6], 0), (5, Word::Overflow));
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures

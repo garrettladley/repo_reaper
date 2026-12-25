@@ -1,3 +1,11 @@
+//! Benchmarks of indexing, ranking, passages, regex search and the index cache
+//! as a generated corpus grows.
+
+#![expect(
+    missing_docs,
+    reason = "`criterion_group!` expands to an undocumented function"
+)]
+
 use std::{env, fs, hint::black_box, path::Path, time::Duration};
 
 use criterion::{Criterion, SamplingMode, Throughput, criterion_group, criterion_main};

@@ -1,5 +1,10 @@
 //! Replay a local evaluation fixture against one in-memory index. Score
 //! each input once per iteration, preserving fixture order within a slice.
+
+#![expect(
+    missing_docs,
+    reason = "`criterion_group!` expands to an undocumented function"
+)]
 use std::{collections::HashSet, env, fs, hint::black_box, time::Duration};
 
 use criterion::{Criterion, SamplingMode, Throughput, criterion_group, criterion_main};

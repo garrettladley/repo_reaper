@@ -1,4 +1,40 @@
 //! Versioned JSON snapshots of a complete index.
+//!
+//! [`write_snapshot`] saves an index to one file, and [`load_snapshot`] rebuilds it
+//! without reading the source tree. Loading fails if the snapshot was written with
+//! another schema version, analyzer configuration or source root. It doesn't check
+//! whether source files have changed since the snapshot was written.
+//!
+//! ```
+//! use std::path::Path;
+//!
+//! use repo_reaper_snapshot::{load_snapshot, write_snapshot};
+//! # use std::{collections::HashSet, fs};
+//! # use repo_reaper_index::InvertedIndex;
+//! # use repo_reaper_tokenizer::{Config, n_gram_transform};
+//! # use rust_stemmers::{Algorithm, Stemmer};
+//! # let config = Config {
+//! #     n_grams: 1,
+//! #     stemmer: Stemmer::create(Algorithm::English),
+//! #     stop_words: HashSet::new(),
+//! # };
+//! # let source = tempfile::tempdir()?;
+//! # let cache = tempfile::tempdir()?;
+//!
+//! fs::write(source.path().join("a.rs"), "ranked search")?;
+//! let index = InvertedIndex::new(
+//!     source.path(),
+//!     |text| n_gram_transform(text, &config),
+//!     Some(source.path()),
+//! );
+//!
+//! write_snapshot(&index, cache.path(), source.path(), &config)?;
+//! let loaded = load_snapshot(cache.path(), source.path(), &config)?;
+//!
+//! assert_eq!(loaded.num_docs(), 1);
+//! assert_eq!(loaded.doc_id(Path::new("a.rs")), index.doc_id(Path::new("a.rs")));
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 use std::{
     collections::{HashMap, hash_map::DefaultHasher},
@@ -15,15 +51,56 @@ use repo_reaper_postings::TermDocument;
 use repo_reaper_tokenizer::Config;
 use repo_reaper_types::{DocId, Term};
 
+/// Version of the file layout and analyzers. A snapshot with any other version is
+/// rejected, and the value also feeds [`config_hash`].
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 12;
 const SNAPSHOT_FILE: &str = "snapshot.json";
 
+/// Describes a snapshot: what it was built from, and when.
+///
+/// [`write_snapshot`] returns this and stores it in the file.
+/// [`load_snapshot`] checks the schema version, configuration hash and source root.
+///
+/// ```
+/// use repo_reaper_snapshot::{SNAPSHOT_SCHEMA_VERSION, config_hash, write_snapshot};
+/// # use std::{collections::HashSet, fs};
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_tokenizer::{Config, n_gram_transform};
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: HashSet::new(),
+/// # };
+/// # let source = tempfile::tempdir()?;
+/// # let cache = tempfile::tempdir()?;
+///
+/// fs::write(source.path().join("a.rs"), "ranked search")?;
+/// let index = InvertedIndex::new(
+///     source.path(),
+///     |text| n_gram_transform(text, &config),
+///     Some(source.path()),
+/// );
+///
+/// let metadata = write_snapshot(&index, cache.path(), source.path(), &config)?;
+///
+/// assert_eq!(metadata.schema_version, SNAPSHOT_SCHEMA_VERSION);
+/// assert_eq!(metadata.config_hash, config_hash(&config));
+/// assert_eq!(metadata.source_root, source.path());
+/// assert_eq!(metadata.corpus_stats.document_count, 1);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SnapshotMetadata {
+    /// [`SNAPSHOT_SCHEMA_VERSION`] at the time of writing.
     pub schema_version: u32,
+    /// [`config_hash`] of the configuration passed to [`write_snapshot`].
     pub config_hash: u64,
+    /// Source root exactly as the caller passed it, without canonicalization.
     pub source_root: PathBuf,
+    /// Index statistics, with at most 10 high-frequency terms.
     pub corpus_stats: CorpusStats,
+    /// Write time in whole seconds since the Unix epoch, or 0 if the clock is before it.
     pub created_unix_secs: u64,
 }
 
@@ -46,34 +123,123 @@ struct TermDocumentSnapshot {
     term_document: TermDocument,
 }
 
+/// Reasons a snapshot can't be written or loaded.
+///
+/// [`Schema`](Self::Schema), [`ConfigHash`](Self::ConfigHash) and
+/// [`SourceRoot`](Self::SourceRoot) mean the file is readable but doesn't match the
+/// caller, so the index must be rebuilt.
+///
+/// ```
+/// use repo_reaper_snapshot::{SnapshotError, load_snapshot, write_snapshot};
+/// # use std::{collections::HashSet, fs};
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_tokenizer::{Config, n_gram_transform};
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: HashSet::new(),
+/// # };
+/// # let source = tempfile::tempdir()?;
+/// # let cache = tempfile::tempdir()?;
+///
+/// let index = InvertedIndex::new_fielded(source.path(), &config, None);
+/// write_snapshot(&index, cache.path(), source.path(), &config)?;
+///
+/// let bigrams = Config { n_grams: 2, ..config };
+/// let error = load_snapshot(cache.path(), source.path(), &bigrams).unwrap_err();
+/// assert!(matches!(error, SnapshotError::ConfigHash { .. }));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Debug, thiserror::Error)]
 pub enum SnapshotError {
+    /// Document or term records are duplicated, a term has no documents, a term's
+    /// document IDs aren't strictly increasing, or a posting names an unknown document.
     #[error("snapshot has inconsistent or duplicate document or term records")]
     Inconsistent,
+    /// The snapshot file can't be read or written, or its directory can't be created.
+    /// A missing snapshot is reported here with [`io::ErrorKind::NotFound`].
     #[error("snapshot io failed for {path}: {source}")]
     Io {
+        /// File or directory the operation failed on.
         path: PathBuf,
+        /// Underlying filesystem error.
         #[source]
         source: io::Error,
     },
+    /// The index can't be serialized, or the file isn't JSON of the current layout.
+    /// A file from another schema version gives this error if its layout differs.
     #[error("snapshot serialization failed for {path}: {source}")]
     Json {
+        /// Snapshot file being read or written.
         path: PathBuf,
+        /// Underlying JSON error.
         #[source]
         source: serde_json::Error,
     },
+    /// The file parses, but its version isn't [`SNAPSHOT_SCHEMA_VERSION`].
     #[error("snapshot schema version {found} is incompatible with {expected}")]
-    Schema { found: u32, expected: u32 },
+    Schema {
+        /// Version stored in the file.
+        found: u32,
+        /// Version this build supports.
+        expected: u32,
+    },
+    /// The snapshot was written with a different [`config_hash`].
     #[error("snapshot config hash {found} does not match current config hash {expected}")]
-    ConfigHash { found: u64, expected: u64 },
+    ConfigHash {
+        /// Hash stored in the file.
+        found: u64,
+        /// Hash of the configuration passed by the caller.
+        expected: u64,
+    },
+    /// The snapshot was written for a different source root.
     #[error("snapshot source root {found} does not match current source root {expected}")]
-    SourceRoot { found: PathBuf, expected: PathBuf },
+    SourceRoot {
+        /// Root stored in the file.
+        found: PathBuf,
+        /// Root passed by the caller.
+        expected: PathBuf,
+    },
 }
 
+/// Returns the path of the snapshot file in `index_dir`, without touching the filesystem.
+///
+/// ```
+/// use std::path::Path;
+///
+/// use repo_reaper_snapshot::snapshot_path;
+///
+/// assert_eq!(snapshot_path(Path::new("cache")), Path::new("cache/snapshot.json"));
+/// ```
 pub fn snapshot_path(index_dir: &Path) -> PathBuf {
     index_dir.join(SNAPSHOT_FILE)
 }
 
+/// Hashes the settings that decide whether a saved index can be reused.
+///
+/// The hash covers the n-gram size, the stop words in any order,
+/// [`SNAPSHOT_SCHEMA_VERSION`] and whether the syntax parser is compiled in.
+/// It doesn't cover the stemmer, so configurations that differ only in stemming
+/// language hash the same. The value may change between Rust releases.
+///
+/// ```
+/// use std::collections::HashSet;
+///
+/// use repo_reaper_snapshot::config_hash;
+/// use repo_reaper_tokenizer::Config;
+/// use rust_stemmers::{Algorithm, Stemmer};
+///
+/// let config = |n_grams, stop_words: [&str; 2]| Config {
+///     n_grams,
+///     stemmer: Stemmer::create(Algorithm::English),
+///     stop_words: HashSet::from(stop_words.map(String::from)),
+/// };
+///
+/// let hash = config_hash(&config(1, ["the", "a"]));
+/// assert_eq!(hash, config_hash(&config(1, ["a", "the"])));
+/// assert_ne!(hash, config_hash(&config(2, ["the", "a"])));
+/// ```
 pub fn config_hash(config: &Config) -> u64 {
     let mut hasher = DefaultHasher::new();
     // The block cache and JSON snapshot must both reject obsolete analyzers.
@@ -88,6 +254,47 @@ pub fn config_hash(config: &Config) -> u64 {
     hasher.finish()
 }
 
+/// Writes `index` to [`snapshot_path`] and returns the metadata stored with it.
+///
+/// Creates `index_dir` if needed and replaces any existing snapshot. The write isn't
+/// atomic, so an interrupted call can leave a file that won't load.
+///
+/// `source_root` and `config` are recorded, not checked against `index`. Pass the
+/// values the index was built with, since [`load_snapshot`] must be given the same ones.
+///
+/// # Errors
+///
+/// Returns [`SnapshotError::Io`] if the directory or file can't be written, and
+/// [`SnapshotError::Json`] if the index can't be serialized.
+///
+/// ```
+/// use repo_reaper_snapshot::{snapshot_path, write_snapshot};
+/// # use std::{collections::HashSet, fs};
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_tokenizer::{Config, n_gram_transform};
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: HashSet::new(),
+/// # };
+/// # let source = tempfile::tempdir()?;
+/// # let cache = tempfile::tempdir()?;
+///
+/// fs::write(source.path().join("a.rs"), "ranked search")?;
+/// let index = InvertedIndex::new(
+///     source.path(),
+///     |text| n_gram_transform(text, &config),
+///     Some(source.path()),
+/// );
+///
+/// let index_dir = cache.path().join("new");
+/// let metadata = write_snapshot(&index, &index_dir, source.path(), &config)?;
+///
+/// assert!(snapshot_path(&index_dir).is_file());
+/// assert_eq!(metadata.corpus_stats, index.corpus_stats(10));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.snapshot.write", level = "info", skip_all, fields(documents = index.num_docs())))]
 pub fn write_snapshot(
     index: &InvertedIndex,
@@ -122,6 +329,48 @@ pub fn write_snapshot(
     Ok(metadata)
 }
 
+/// Reads the snapshot in `index_dir` and rebuilds the index, keeping its document IDs.
+///
+/// `source_root` must equal the path given to [`write_snapshot`]. Paths are compared
+/// as written, so a relative and an absolute path to one directory don't match.
+/// The whole file is read and parsed before anything is checked.
+///
+/// # Errors
+///
+/// Returns [`SnapshotError::Io`] if the file can't be read and [`SnapshotError::Json`]
+/// if it can't be parsed. It then checks the schema version, configuration hash and
+/// source root in that order and returns the first mismatch. Contradictory records
+/// give [`SnapshotError::Inconsistent`].
+///
+/// ```
+/// use repo_reaper_snapshot::{SnapshotError, load_snapshot, write_snapshot};
+/// # use std::{collections::HashSet, fs};
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_tokenizer::{Config, n_gram_transform};
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: HashSet::new(),
+/// # };
+/// # let source = tempfile::tempdir()?;
+/// # let cache = tempfile::tempdir()?;
+///
+/// fs::write(source.path().join("a.rs"), "ranked search")?;
+/// let index = InvertedIndex::new(
+///     source.path(),
+///     |text| n_gram_transform(text, &config),
+///     Some(source.path()),
+/// );
+/// write_snapshot(&index, cache.path(), source.path(), &config)?;
+///
+/// let loaded = load_snapshot(cache.path(), source.path(), &config)?;
+/// assert_eq!(loaded.corpus_stats(10), index.corpus_stats(10));
+///
+/// let other_root = load_snapshot(cache.path(), cache.path(), &config);
+/// assert!(matches!(other_root, Err(SnapshotError::SourceRoot { .. })));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[cfg_attr(
     feature = "tracing",
     tracing::instrument(name = "rr.snapshot.load", level = "info", skip_all)

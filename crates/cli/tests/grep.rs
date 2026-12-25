@@ -1,3 +1,5 @@
+//! Checks ranking of ripgrep JSON piped to the command line.
+
 mod common;
 use std::{fs, process::Output};
 

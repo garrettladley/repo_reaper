@@ -13,6 +13,22 @@ verus! {
 /// Return the first start still eligible after searching `available` bytes.
 /// An earlier start either overlaps a reported match or had a complete
 /// window in this block. The returned suffix is shorter than one needle.
+///
+/// `through` is the exclusive end of the last reported match, or zero, and
+/// `width` is the needle length in bytes. Requires `through <= available` and
+/// `width > 0`.
+///
+/// ```
+/// use repo_reaper_text_kernel::literal_frontier;
+///
+/// // Searching for "needle" found nothing, but a match may begin in the last five bytes.
+/// let block = b"hay hay need";
+/// let keep = literal_frontier(block.len(), 0, 6);
+/// assert_eq!(&block[keep..], b" need");
+///
+/// // A match that ended at byte 10 rules out every start before it.
+/// assert_eq!(literal_frontier(12, 10, 6), 10);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     requires through <= available, width > 0,

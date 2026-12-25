@@ -3,41 +3,99 @@ use std::collections::{HashMap, HashSet};
 
 use repo_reaper_tokenizer::{lexemes, tokenize_identifier};
 
+/// Returns whether `name` ends in a dot and a suffix holding at least one letter.
+///
 /// A plausible source basename for path and line hints. This includes
 /// dotfiles and avoids interpreting a numeric version as an extension.
+/// Pass a basename: a dot in a directory name would count too.
+///
+/// ```
+/// use repo_reaper_query::has_file_suffix;
+///
+/// assert!(has_file_suffix("lexer.rs"));
+/// assert!(has_file_suffix(".env"));
+/// assert!(!has_file_suffix("3.12"));
+/// assert!(!has_file_suffix("Makefile"));
+/// ```
 pub fn has_file_suffix(name: &str) -> bool {
     name.rsplit_once('.')
         .is_some_and(|(_, suffix)| suffix.chars().any(char::is_alphabetic))
 }
 
 /// How an exact normalized word occurs in the query.
+///
+/// Flags combine every occurrence of the word, whatever its case.
+///
+/// ```
+/// use repo_reaper_query::CodeHints;
+///
+/// let hints = CodeHints::parse("Fix readPacket\nThe packet is lost");
+/// let name = &hints.exact["readpacket"];
+/// assert!(name.in_title && name.symbol && name.anchor);
+/// assert!(!hints.exact["packet"].in_title);
+/// ```
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct Mention {
+    /// The word occurs in the heading. A query without a body is all heading.
     pub in_title: bool,
+    /// Some spelling looks like a code name: it has an underscore, a lowercase
+    /// ASCII letter before an uppercase one, or an ASCII letter before a digit.
     pub symbol: bool,
     /// Code search also emitted this standalone word from a named symbol.
+    /// Set only by the code search constructors, for queries with a body.
     pub component: bool,
     /// A heading word eligible for positional evidence.
+    /// It has at least three characters and is not a stop word.
+    /// [`CodeHints::parse`] has no stop word list, so it skips that check.
     pub anchor: bool,
 }
 
 /// Original spelling, title, path and document intent evidence.
+///
+/// The heading is the first nonblank line, after skipping introductory lines
+/// such as `Details:`, `## Tests` or `<context>`. The body is everything else.
+/// Words are lowercased. File names and paths keep their case.
+///
+/// ```
+/// use repo_reaper_query::CodeHints;
+///
+/// let hints = CodeHints::parse("Update docs for readPacket\nSee `next_token` in src/net.rs:80");
+/// assert!(hints.wants_docs);
+/// assert!(hints.title.contains("packet"));
+/// assert!(hints.quoted.contains("next_token"));
+/// assert_eq!(hints.paths["net.rs"], ["src/net.rs"]);
+/// ```
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct CodeHints {
+    /// Heading words with the joined form and parts of each compound name.
+    /// Empty when the query has no body.
     pub title: HashSet<String>,
+    /// Every word of the query, lowercased but not split into parts.
     pub exact: HashMap<String, Mention>,
+    /// Words between backticks. Spans longer than 96 bytes are skipped.
     pub quoted: HashSet<String>,
+    /// The text has at least two nonblank lines.
     pub multiline: bool,
     inline_body: bool,
+    /// Some word has an underscore, or a lowercase ASCII letter directly before
+    /// an uppercase one.
     pub named_symbol: bool,
     /// A declaration keyword followed by a single name.
+    /// Never set for a query with a body.
     pub declaration: bool,
+    /// The heading names documentation, for example `docs`, `readme` or `changelog`.
     pub wants_docs: bool,
+    /// The heading names tests, for example `test`, `specs` or `fixtures`.
     pub wants_tests: bool,
+    /// The heading names configuration, for example `config`, `settings` or `manifest`.
     pub wants_config: bool,
+    /// The heading names data files, for example `translations`, `locale` or `lockfile`.
     pub wants_resources: bool,
+    /// Paths mentioned in the text, grouped by file name, in text order with repeats.
+    /// Separators become `/` and leading ones are removed. Only the first 128
+    /// dotted references are considered.
     pub paths: HashMap<String, Vec<String>>,
 }
 
@@ -137,10 +195,37 @@ fn inline_sections(line: &str) -> Option<(&str, &str)> {
 
 impl CodeHints {
     /// True for a physical or inferred section following the heading.
+    ///
+    /// A single line of at least 24 words gets an inferred body when a Markdown
+    /// heading, comment or code fence follows its opening words.
+    ///
+    /// ```
+    /// use repo_reaper_query::CodeHints;
+    ///
+    /// assert!(!CodeHints::parse("packet lost").has_body());
+    /// assert!(CodeHints::parse("packet lost\nafter a restart").has_body());
+    ///
+    /// let pasted = format!("packet lost ## Steps {}", "word ".repeat(20));
+    /// let hints = CodeHints::parse(&pasted);
+    /// assert!(hints.has_body() && !hints.multiline);
+    /// ```
     pub fn has_body(&self) -> bool {
         self.multiline || self.inline_body
     }
 
+    /// Collects evidence from raw query text without a stop word list.
+    ///
+    /// [`Mention::component`] stays false. Use
+    /// [`AnalyzedQuery::new_code_search`](crate::AnalyzedQuery::new_code_search) to fill it in.
+    ///
+    /// ```
+    /// use repo_reaper_query::CodeHints;
+    ///
+    /// let hints = CodeHints::parse("class Widget");
+    /// assert!(hints.declaration);
+    /// assert!(hints.exact["widget"].in_title);
+    /// assert!(!hints.has_body());
+    /// ```
     pub fn parse(text: &str) -> Self {
         Self::with_stop_words(text, None)
     }

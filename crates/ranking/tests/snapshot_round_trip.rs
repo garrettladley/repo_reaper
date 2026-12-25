@@ -1,3 +1,5 @@
+//! Checks that a saved index ranks the same after loading.
+
 use std::{collections::HashSet, fs};
 
 use repo_reaper_index::InvertedIndex;

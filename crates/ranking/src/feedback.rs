@@ -1,3 +1,41 @@
+//! Pseudo-relevance feedback: widen a query with terms from its own top results.
+//!
+//! New terms come from high-signal fields such as file names, paths and symbols, never from body text or
+//! comments. The index must therefore store fields.
+//! [`RankingAlgo::rank_with_feedback`](crate::RankingAlgo::rank_with_feedback) runs the whole loop.
+//!
+//! ```
+//! # use std::{convert::Infallible, path::Path};
+//! # use repo_reaper_index::InvertedIndex;
+//! # use repo_reaper_query::AnalyzedQuery;
+//! # use repo_reaper_reader::IndexMode;
+//! # use repo_reaper_tokenizer::Config;
+//! # use rust_stemmers::{Algorithm, Stemmer};
+//! # let config = Config {
+//! #     n_grams: 1,
+//! #     stemmer: Stemmer::create(Algorithm::English),
+//! #     stop_words: Default::default(),
+//! # };
+//! # let build_index = |files: &[(&str, &str)], mode| {
+//! #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+//! #     let read = |path: &Path| {
+//! #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+//! #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+//! #     };
+//! #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+//! #     index
+//! # };
+//! use repo_reaper_ranking::{RankingAlgo, feedback::expand_query_with_feedback};
+//!
+//! let index = build_index(&[("auth_session.txt", "unrelated")], IndexMode::Lexical);
+//! let query = AnalyzedQuery::new_code_search("auth", &config);
+//! let seeds = RankingAlgo::Code.rank(&index, &query, 5).unwrap().0;
+//!
+//! let expanded = expand_query_with_feedback(&index, &query, &seeds, 5);
+//! assert!(!query.terms().any(|(term, _)| term.0 == "session"));
+//! assert!(expanded.terms().any(|(term, _)| term.0 == "session"));
+//! ```
+
 use std::collections::{HashMap, HashSet};
 
 use repo_reaper_postings::{PostingList, TermDocument};
@@ -7,14 +45,95 @@ use repo_reaper_types::{DocId, DocumentField, Term};
 
 use crate::Score;
 
+/// A candidate expansion term, with the evidence for it.
+///
+/// ```
+/// # use std::{convert::Infallible, path::Path};
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_query::AnalyzedQuery;
+/// # use repo_reaper_reader::IndexMode;
+/// # use repo_reaper_tokenizer::Config;
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: Default::default(),
+/// # };
+/// # let build_index = |files: &[(&str, &str)], mode| {
+/// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+/// #     let read = |path: &Path| {
+/// #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+/// #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+/// #     };
+/// #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+/// #     index
+/// # };
+/// use repo_reaper_ranking::{Score, feedback::collect_feedback_terms};
+/// use repo_reaper_types::DocumentField;
+///
+/// let index = build_index(&[("auth_session.txt", "session")], IndexMode::Lexical);
+/// let query = AnalyzedQuery::new_code_search("auth", &config);
+/// let seed = Score { doc_path: "auth_session.txt".into(), score: 1.0 };
+///
+/// let terms = collect_feedback_terms(&index, &query, &[seed], 10);
+/// let session = terms.iter().find(|found| found.term.0 == "session").unwrap();
+/// assert_eq!(session.source_documents, [index.doc_id(Path::new("auth_session.txt")).unwrap()]);
+/// assert!(session.source_fields.contains(&DocumentField::FileName));
+/// assert!(!session.source_fields.contains(&DocumentField::Content)); // body text never counts
+/// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct FeedbackTerm {
+    /// Term as indexed. Never one of the original query terms.
     pub term: Term,
+    /// Query weight to give the term: above 0.0 and at most 0.45. An original query term weighs 1.0 per use.
     pub weight: f64,
+    /// Seed documents that contain the term in a high-signal field, in ascending ID order.
     pub source_documents: Vec<DocId>,
+    /// High-signal fields in which the term was found, in [`DocumentField`] order without duplicates.
     pub source_fields: Vec<DocumentField>,
 }
 
+/// Returns a copy of `query` with up to `max_terms` weighted terms added from `seed_results`.
+///
+/// Original terms and phrases keep their weights. Added terms are the strongest from
+/// [`collect_feedback_terms`] and are marked
+/// [`QueryTermProvenance::Feedback`](repo_reaper_query::QueryTermProvenance::Feedback).
+///
+/// ```
+/// # use std::{convert::Infallible, path::Path};
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_query::AnalyzedQuery;
+/// # use repo_reaper_reader::IndexMode;
+/// # use repo_reaper_tokenizer::Config;
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: Default::default(),
+/// # };
+/// # let build_index = |files: &[(&str, &str)], mode| {
+/// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+/// #     let read = |path: &Path| {
+/// #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+/// #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+/// #     };
+/// #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+/// #     index
+/// # };
+/// use repo_reaper_query::QueryTermProvenance;
+/// use repo_reaper_ranking::{Score, feedback::expand_query_with_feedback};
+///
+/// let index = build_index(&[("auth_session.txt", "unrelated")], IndexMode::Lexical);
+/// let query = AnalyzedQuery::new_code_search("auth", &config);
+/// let seed = Score { doc_path: "auth_session.txt".into(), score: 1.0 };
+///
+/// let expanded = expand_query_with_feedback(&index, &query, &[seed], 10);
+/// let provenance = |name: &str| {
+///     expanded.terms().find(|(term, _)| term.0 == name).unwrap().1.provenance
+/// };
+/// assert_eq!(provenance("auth"), QueryTermProvenance::Original);
+/// assert_eq!(provenance("session"), QueryTermProvenance::Feedback);
+/// ```
 pub fn expand_query_with_feedback<I>(
     index: &I,
     query: &AnalyzedQuery,
@@ -43,6 +162,48 @@ where
     expanded
 }
 
+/// Returns the strongest terms found in the seed documents but not in the query, heaviest first.
+///
+/// At most `max_terms` are returned, with ties in ascending term order. Terms score only for matches in
+/// file names, paths, identifiers, symbols, imports and string literals. A weight is the average over all
+/// indexed seeds, capped at 0.45. Seeds whose path is not in the index are ignored. The search scans the
+/// index's whole vocabulary.
+///
+/// ```
+/// # use std::{convert::Infallible, path::Path};
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_query::AnalyzedQuery;
+/// # use repo_reaper_reader::IndexMode;
+/// # use repo_reaper_tokenizer::Config;
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: Default::default(),
+/// # };
+/// # let build_index = |files: &[(&str, &str)], mode| {
+/// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+/// #     let read = |path: &Path| {
+/// #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+/// #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+/// #     };
+/// #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+/// #     index
+/// # };
+/// use repo_reaper_ranking::{Score, feedback::collect_feedback_terms};
+///
+/// let index = build_index(
+///     &[("auth_session.txt", "ordinary words"), ("other.txt", "")],
+///     IndexMode::Lexical,
+/// );
+/// let query = AnalyzedQuery::new_code_search("auth", &config);
+/// let seed = Score { doc_path: "auth_session.txt".into(), score: 1.0 };
+///
+/// let terms = collect_feedback_terms(&index, &query, &[seed], 10);
+/// assert!(terms.iter().any(|found| found.term.0 == "session"));
+/// assert!(terms.iter().all(|found| found.term.0 != "auth")); // already in the query
+/// assert!(terms.iter().all(|found| found.term.0 != "other")); // not in a seed
+/// ```
 pub fn collect_feedback_terms<I>(
     index: &I,
     query: &AnalyzedQuery,

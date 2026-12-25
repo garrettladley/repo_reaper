@@ -20,6 +20,17 @@ verus! {
 
 /// Given the next LF or the EOF sentinel, return the end of the line
 /// body and the next start. Only a CR immediately before an LF is folded.
+///
+/// `stop` is the index of that LF, or `bytes.len()` for a final line without
+/// one. Requires `start <= stop <= bytes.len()`. The body is `start..end`.
+///
+/// ```
+/// use repo_reaper_text_kernel::line_body_end;
+///
+/// let text = b"one\r\ntwo\r";
+/// assert_eq!(line_body_end(text, 0, 4), (3, 5)); // the CR belongs to the line break
+/// assert_eq!(line_body_end(text, 5, 9), (9, 9)); // at EOF it belongs to the body
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     requires start <= stop <= bytes.len(),
@@ -42,8 +53,19 @@ pub fn line_body_end(bytes: &[u8], start: usize, stop: usize) -> (usize, usize) 
     (end, stop + 1)
 }
 
-/// Commit whole lines. At EOF the final line needs no delimiter. A zero
-/// result before EOF calls for more bytes or a whole-file fallback.
+/// Return the length of the prefix that holds only whole lines, including the
+/// last LF. At EOF the final line needs no delimiter, so this is the whole
+/// input. A zero result before EOF calls for more bytes or a whole-file
+/// fallback.
+///
+/// ```
+/// use repo_reaper_text_kernel::line_prefix;
+///
+/// let buffer = b"first\nsecond\npart";
+/// assert_eq!(line_prefix(buffer, false), 13);
+/// assert_eq!(line_prefix(buffer, true), 17);
+/// assert_eq!(line_prefix(b"no newline yet", false), 0);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(end =>
     ensures
@@ -75,6 +97,20 @@ pub fn line_prefix(bytes: &[u8], eof: bool) -> usize {
 /// Locate a zero-based newline in cumulative block counts. Return the
 /// first block containing it and the zero-based ordinal within that block.
 /// A trailing partial block occupies index `counts.len()`.
+///
+/// `counts[i]` is the number of newlines in blocks `0..=i`, so `counts` must be
+/// nondecreasing. A `row` past the last count always lands in the trailing
+/// block, whether or not that block has enough newlines. Takes O(log n) time.
+///
+/// ```
+/// use repo_reaper_text_kernel::newline_block;
+///
+/// // The three blocks hold 2, 0 and 3 newlines.
+/// let counts = [2, 2, 5];
+/// assert_eq!(newline_block(&counts, 1), (0, 1));
+/// assert_eq!(newline_block(&counts, 2), (2, 0));
+/// assert_eq!(newline_block(&counts, 6), (3, 1));
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     requires cumulative(counts),
@@ -109,6 +145,22 @@ pub fn newline_block(counts: &[usize], row: usize) -> (usize, usize) {
 
 /// Starting at the known one-based line of `from`, find the line of `to`.
 /// Both offsets are exclusive prefix lengths, including for an empty match.
+///
+/// Only `bytes[from..to]` is scanned, so ascending offsets cost one pass in
+/// total. An LF belongs to the line it ends. Requires `from <= to`.
+///
+/// # Panics
+///
+/// Panics if `from < to` and `to > bytes.len()`.
+///
+/// ```
+/// use repo_reaper_text_kernel::advance_line;
+///
+/// let text = b"one\ntwo\nthree";
+/// let line = advance_line(text, 0, 5, 1);
+/// assert_eq!(line, 2); // offset 5 is the `w` of `two`
+/// assert_eq!(advance_line(text, 5, 8, line), 3);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     requires
@@ -143,6 +195,19 @@ pub fn advance_line(bytes: &[u8], from: usize, to: usize, line: usize) -> usize 
 
 /// Map a positive 1-based starting line and nonempty extent to two boundary
 /// indices. Validate untrusted coordinates before adding them.
+///
+/// The result is the zero-based, half-open row range `(first - 1, first - 1 + count)`.
+/// Returns `None` if `first` or `count` is zero, or if the range runs past
+/// `total` lines.
+///
+/// ```
+/// use repo_reaper_text_kernel::checked_line_range;
+///
+/// // Lines 3 and 4 of a five-line file.
+/// assert_eq!(checked_line_range(3, 2, 5), Some((2, 4)));
+/// assert_eq!(checked_line_range(5, 2, 5), None);
+/// assert_eq!(checked_line_range(0, 1, 5), None);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures
@@ -162,8 +227,24 @@ pub fn checked_line_range(first: usize, count: usize, total: usize) -> Option<(u
     Some((lo, lo + count))
 }
 
-/// Two nonempty buffers may share a line-range check after a newline.
-/// A supplied byte coordinate must be implied by the preceding start.
+/// Return whether a buffer at line `next` directly continues one of `lines`
+/// lines that starts at `first`. Two such nonempty buffers may share a
+/// line-range check after a newline.
+///
+/// `offset` and `at` are the optional byte offsets where the two buffers
+/// start, and `bytes` is the length of the earlier one. If `at` is given, it
+/// must equal `offset + bytes`, and a missing `offset` fails. If `at` is
+/// `None`, only the line numbers are compared.
+///
+/// ```
+/// use repo_reaper_text_kernel::adjacent_lines;
+///
+/// // Lines 4 and 5 span bytes 100..130, so the next buffer starts at line 6, byte 130.
+/// assert!(adjacent_lines(4, 2, Some(100), 30, 6, Some(130)));
+/// assert!(adjacent_lines(4, 2, Some(100), 30, 6, None));
+/// assert!(!adjacent_lines(4, 2, Some(100), 30, 6, Some(131)));
+/// assert!(!adjacent_lines(4, 2, Some(100), 30, 7, None));
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(ok =>
     ensures ok == (
@@ -191,6 +272,25 @@ pub fn adjacent_lines(
 
 /// Number of bytes of the next piece already present at the current end.
 /// The two starts are source offsets. A gap starts a fresh group.
+///
+/// The current piece spans `first..first + length` and the next one holds
+/// `incoming` bytes from `next`. The result is at most `incoming`. Pieces that
+/// only touch share zero bytes. Returns `None` if `next` is before `first` or
+/// leaves a gap after the current end.
+///
+/// ```
+/// use repo_reaper_text_kernel::covered_bytes;
+///
+/// let mut block = String::from("one\ntwo\n"); // source bytes 10..18
+/// let next = "two\nthree\n"; // starts at source byte 14
+/// let shared = covered_bytes(10, block.len(), 14, next.len());
+/// assert_eq!(shared, Some(4));
+/// block.push_str(&next[4..]);
+/// assert_eq!(block, "one\ntwo\nthree\n");
+///
+/// assert_eq!(covered_bytes(10, 8, 18, 5), Some(0));
+/// assert_eq!(covered_bytes(10, 8, 19, 5), None);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures
@@ -212,6 +312,18 @@ pub fn covered_bytes(first: usize, length: usize, next: usize, incoming: usize) 
 
 /// Rebase a one-based source line without forming a potentially overflowing
 /// exclusive block end. A zero start and an empty block are always invalid.
+///
+/// The block holds `count` lines from the one-based line `first`. The result
+/// is one-based within the block, or `None` if `line` is outside it.
+///
+/// ```
+/// use repo_reaper_text_kernel::line_in_block;
+///
+/// // A block of lines 10 through 14.
+/// assert_eq!(line_in_block(10, 10, 5), Some(1));
+/// assert_eq!(line_in_block(14, 10, 5), Some(5));
+/// assert_eq!(line_in_block(15, 10, 5), None);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures

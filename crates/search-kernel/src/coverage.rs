@@ -17,8 +17,21 @@ verus! {
     }
 }
 
-/// An occurrence on line `end - 1` contributes to windows starting in
-/// `start..end`. The previous occurrence has already covered earlier starts.
+/// Returns the first window that gains a term from its occurrence on line `end - 1`.
+///
+/// Lines and window starts are 0-based, and a window covers `width` lines. The occurrence
+/// newly contributes to windows starting in `start..end`. `previous` is the `end` of the
+/// term's prior occurrence, or zero if there is none: earlier starts are already covered.
+/// Requires `previous <= end`.
+///
+/// ```
+/// use repo_reaper_search_kernel::new_coverage_start;
+///
+/// // A first occurrence on line 4 is visible to three-line windows starting at 2, 3 and 4.
+/// assert_eq!(new_coverage_start(0, 5, 3), 2);
+/// // If line 3 also had the term, only the window starting at line 4 is new.
+/// assert_eq!(new_coverage_start(4, 5, 3), 4);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(start =>
     requires previous <= end,
@@ -31,9 +44,23 @@ pub fn new_coverage_start(previous: usize, end: usize, width: usize) -> usize {
     if previous > left { previous } else { left }
 }
 
-/// Advance a term's latest occurrence. Each new line supplies the first
-/// window that can end there and whether the term was absent from it.
-/// Additional occurrences on that same line cannot change coverage.
+/// Advances a term's latest occurrence to line `end - 1`.
+///
+/// Returns the first window that can end there and whether the term was absent from that
+/// window until now. Returns `None` if `previous == end`, because more occurrences on the
+/// same line cannot change coverage. Lines and window starts are 0-based. `previous` is
+/// the `end` of the prior occurrence, or zero if there is none. Requires
+/// `previous <= end`, `end > 0` and `width > 0`.
+///
+/// ```
+/// use repo_reaper_search_kernel::coverage_event;
+///
+/// // Three-line windows. Line 4 completes the window starting at line 2.
+/// assert_eq!(coverage_event(0, 5, 3), Some((2, true)));
+/// // Line 3 is inside that window, so the term was already present.
+/// assert_eq!(coverage_event(4, 5, 3), Some((2, false)));
+/// assert_eq!(coverage_event(5, 5, 3), None);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     requires 0 < end, previous <= end, width > 0,
@@ -54,8 +81,22 @@ pub fn coverage_event(previous: usize, end: usize, width: usize) -> Option<(usiz
     Some((start, previous <= start))
 }
 
-/// Center a high-scoring region one quarter of the way down the display.
-/// At either edge, shift the excerpt just enough to use the full budget.
+/// Returns the 0-based first line of a `lines`-long excerpt around a high-scoring region.
+///
+/// The region is the `width` lines starting at `best`, in a file of `count` lines. Its
+/// center goes one quarter of the way down the display. At either edge, the excerpt
+/// shifts just enough to use the full budget. The whole region stays visible. Requires
+/// `width <= lines <= count` and `best + width <= count`.
+///
+/// ```
+/// use repo_reaper_search_kernel::display_start;
+///
+/// // The region's center, line 52, is five lines into a twenty-line excerpt.
+/// assert_eq!(display_start(100, 20, 50, 4), 47);
+/// // Near the edges the excerpt stays inside the file.
+/// assert_eq!(display_start(100, 20, 1, 4), 0);
+/// assert_eq!(display_start(100, 20, 96, 4), 80);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(start =>
     requires width <= lines <= count, best + width <= count,
@@ -73,8 +114,18 @@ pub fn display_start(count: usize, lines: usize, best: usize, width: usize) -> u
     if first > last { last } else { first }
 }
 
-/// Return the earliest maximizer of the inclusive prefix sum. Returns zero
-/// for an empty input. The accumulator holds every possible slice sum.
+/// Returns the index at which the running sum of `deltas` first reaches its maximum.
+///
+/// The sum includes the element at the returned index. Returns zero for an empty input.
+/// The accumulator holds every possible slice sum, so it cannot overflow.
+///
+/// ```
+/// use repo_reaper_search_kernel::best_prefix;
+///
+/// // The running sums are 2, 1, 4, 0 and 4. The earlier peak wins.
+/// assert_eq!(best_prefix(&[2, -1, 3, -4, 4]), 2);
+/// assert_eq!(best_prefix(&[]), 0);
+/// ```
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures
         deltas.len() == 0 ==> out == 0,

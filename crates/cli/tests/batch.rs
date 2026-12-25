@@ -1,3 +1,5 @@
+//! Runs batch searches and compares each response with a separate search.
+
 mod common;
 
 use std::fs;

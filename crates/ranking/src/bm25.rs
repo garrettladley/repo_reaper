@@ -1,3 +1,16 @@
+//! Okapi BM25 over whole documents, without field weights.
+//!
+//! ```
+//! use repo_reaper_ranking::bm25::{BM25, BM25HyperParams};
+//!
+//! let bm25 = BM25 { hyper_params: BM25HyperParams::default() };
+//! let score = |tf| bm25.score_term(1.0, 1.0, tf, 10.0, 10.0);
+//!
+//! // Repeating a term helps less each time.
+//! assert!(score(2.0) > score(1.0));
+//! assert!(score(2.0) - score(1.0) > score(3.0) - score(2.0));
+//! ```
+
 use repo_reaper_postings::PostingList;
 use repo_reaper_query::{AnalyzedQuery, QueryTerm};
 use repo_reaper_reader::{RankedIndexReader, idf};
@@ -5,9 +18,19 @@ use repo_reaper_types::Term;
 
 use crate::{ScoreAccumulator, scorer::Scorer};
 
+/// Tuning constants for BM25. Defaults to `k1 = 1.2` and `b = 0.75`.
+///
+/// ```
+/// use repo_reaper_ranking::BM25HyperParams;
+///
+/// let params = BM25HyperParams { b: 0.0, ..Default::default() }; // ignore document length
+/// assert_eq!(params.k1, 1.2);
+/// ```
 #[derive(Debug, Clone)]
 pub struct BM25HyperParams {
+    /// How slowly repeated occurrences saturate. A term's score approaches `k1 + 1` times its weight.
     pub k1: f64,
+    /// Strength of length normalization, from 0.0 (none) to 1.0 (fully proportional to length).
     pub b: f64,
 }
 
@@ -17,7 +40,19 @@ impl Default for BM25HyperParams {
     }
 }
 
+/// Scores each term by its frequency in a document, its rarity and the document's length.
+///
+/// ```
+/// use repo_reaper_ranking::{BM25, BM25HyperParams};
+///
+/// let bm25 = BM25 { hyper_params: BM25HyperParams::default() };
+/// let score = |doc_length| bm25.score_term(1.0, 1.0, 1.0, doc_length, 100.0);
+///
+/// // The same single match is stronger evidence in a shorter document.
+/// assert!(score(50.0) > score(200.0));
+/// ```
 pub struct BM25 {
+    /// Constants used for every term.
     pub hyper_params: BM25HyperParams,
 }
 
@@ -50,6 +85,20 @@ impl Scorer for BM25 {
 }
 
 impl BM25 {
+    /// Returns one query term's contribution to one document's score.
+    ///
+    /// `tf` counts the term in the document. `doc_length` and the collection average `avgdl` are in tokens.
+    /// Returns 0.0 if `tf` or `avgdl` is zero.
+    ///
+    /// ```
+    /// use repo_reaper_ranking::{BM25, BM25HyperParams};
+    ///
+    /// let bm25 = BM25 { hyper_params: BM25HyperParams::default() };
+    ///
+    /// // One occurrence in a document of average length scores exactly weight * idf.
+    /// assert_eq!(bm25.score_term(1.0, 2.0, 1.0, 40.0, 40.0), 2.0);
+    /// assert_eq!(bm25.score_term(1.0, 2.0, 0.0, 40.0, 40.0), 0.0);
+    /// ```
     pub fn score_term(
         &self,
         query_weight: f64,

@@ -7,6 +7,26 @@ use crate::MAX_QUERY_TERMS;
 
 const EMPTY: u8 = u8::MAX;
 
+/// Consecutive row numbers for the query terms seen in one document.
+///
+/// Use a new value for each document. Its fixed size covers every ID below
+/// [`MAX_QUERY_TERMS`].
+///
+/// ```
+/// use repo_reaper_search_kernel::DocumentSlots;
+///
+/// // Count only the query terms that occur, with no empty rows.
+/// let mut slots = DocumentSlots::new();
+/// let mut counts = Vec::new();
+/// for id in [90, 4, 90] {
+///     let (row, new) = slots.assign(id);
+///     if new {
+///         counts.push(0);
+///     }
+///     counts[row] += 1;
+/// }
+/// assert_eq!(counts, [2, 1]);
+/// ```
 pub struct DocumentSlots {
     ids: [u8; MAX_QUERY_TERMS],
     used: u8,
@@ -70,6 +90,14 @@ impl Default for DocumentSlots {
 
 #[cfg_attr(verus_only, verus_verify)]
 impl DocumentSlots {
+    /// Creates a map with no rows assigned.
+    ///
+    /// ```
+    /// use repo_reaper_search_kernel::DocumentSlots;
+    ///
+    /// let mut slots = DocumentSlots::new();
+    /// assert_eq!(slots.assign(127), (0, true));
+    /// ```
     #[inline]
     #[cfg_attr(verus_only, verus_spec(out =>
         ensures out.valid(), out.count() == 0,
@@ -88,7 +116,22 @@ impl DocumentSlots {
     }
 
     /// Returns the local row and whether it must be appended to the document.
-    /// The query ID must come from the same bounded query dictionary.
+    ///
+    /// Rows are 0-based and follow the order in which IDs are first seen. The query ID must
+    /// come from the same bounded query dictionary.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `slot` is at least [`MAX_QUERY_TERMS`].
+    ///
+    /// ```
+    /// use repo_reaper_search_kernel::DocumentSlots;
+    ///
+    /// let mut slots = DocumentSlots::new();
+    /// assert_eq!(slots.assign(9), (0, true));
+    /// assert_eq!(slots.assign(4), (1, true));
+    /// assert_eq!(slots.assign(9), (0, false));
+    /// ```
     #[inline]
     #[cfg_attr(verus_only, verus_spec(out =>
         requires old(self).valid(), slot < MAX_QUERY_TERMS,

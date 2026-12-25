@@ -81,9 +81,21 @@ fn possible(bytes: &[u8], i: usize) -> bool {
     hit
 }
 
-/// Return the first potential opener at or after `from`, or the input
-/// length. The caller distinguishes actual delimiters from operators,
+/// Return the index of the first potential opener at or after `from`, or the
+/// input length if there is none. The openers are `"`, `'`, `` ` ``, `#`, `-`
+/// and `/`. The caller distinguishes actual delimiters from operators,
 /// apostrophes and attributes.
+///
+/// A `from` past the end also returns the input length.
+///
+/// ```
+/// use repo_reaper_text_kernel::next_delimiter;
+///
+/// let line = b"let x = a - b; // difference";
+/// assert_eq!(next_delimiter(line, 0), 10); // a minus sign, which the caller rejects
+/// assert_eq!(next_delimiter(line, 11), 15); // the comment
+/// assert_eq!(next_delimiter(line, 17), line.len());
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures
@@ -126,6 +138,17 @@ pub fn next_delimiter(bytes: &[u8], from: usize) -> usize {
 
 /// Length of a space- or tab-terminated candidate keyword. An assignment
 /// before that boundary rules out a declaration or import keyword.
+///
+/// Returns `None` if a `=` comes first or no space or tab follows. Leading
+/// whitespace gives `Some(0)`, so trim the line first.
+///
+/// ```
+/// use repo_reaper_text_kernel::keyword_end;
+///
+/// assert_eq!(keyword_end(b"import os"), Some(6));
+/// assert_eq!(keyword_end(b"count=1 + 2"), None);
+/// assert_eq!(keyword_end(b"return"), None);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures

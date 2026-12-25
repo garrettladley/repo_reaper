@@ -1,4 +1,23 @@
 //! Position lists, their packed encodings and the queries over them.
+//!
+//! Positions are zero-based token offsets within a document or field. A [`PositionList`] owns
+//! them, a [`PositionSlice`] borrows them, and a [`Cursor`] walks them for phrase and proximity
+//! queries. The remaining functions pack positions and counts into machine words. They return
+//! `None` when a value does not fit, so the caller can use a wider format.
+//!
+//! The non-test code is verified with Verus, except for serialization and a few iterator
+//! helpers.
+//!
+//! ```
+//! use repo_reaper_position_kernel::{Cursor, PositionList, phrase_and_span};
+//!
+//! // "error handling" in a file with "error" at 3 and 10, and "handling" at 11.
+//! let error = PositionList::from_positions(&[3, 10]).unwrap();
+//! let handling = PositionList::from_positions(&[11]).unwrap();
+//!
+//! let (matches, distance) = phrase_and_span(Cursor::new(&error), Cursor::new(&handling));
+//! assert_eq!((matches, distance), (1, 1));
+//! ```
 #![cfg_attr(verus_only, feature(proc_macro_hygiene))]
 
 #[cfg(verus_only)]
@@ -27,7 +46,24 @@ pub use transpose::{count_first, count_last, transpose_pair};
 pub use vbyte::{Word, posting_range, read_vbyte, short_posting, vbyte_head};
 pub use window::{Cursor, PositionSlice, minimum_span, phrase_and_span};
 
+/// Non-decreasing `u32` token positions, stored as a first position and the gaps after it.
+///
+/// A list always holds at least one position. Duplicates are allowed and stored as zero gaps.
 /// A singleton needs no heap allocation. The most recent position makes append constant-time.
+///
+/// Serializes as `first` and `gaps`. Deserializing fails if a position would exceed `u32::MAX`.
+///
+/// ```
+/// use repo_reaper_position_kernel::PositionList;
+///
+/// let list = PositionList::from_positions(&[3, 7, 7, 12]).unwrap();
+/// let json = serde_json::to_string(&list)?;
+/// assert_eq!(json, r#"{"first":3,"gaps":[4,0,5]}"#);
+///
+/// let decoded: PositionList = serde_json::from_str(&json)?;
+/// assert_eq!(decoded.positions(), [3, 7, 7, 12]);
+/// # Ok::<(), serde_json::Error>(())
+/// ```
 #[cfg_attr(not(verus_only), derive(Debug, Clone, PartialEq, Eq, serde::Serialize))]
 pub struct PositionList {
     first: u32,
@@ -54,6 +90,15 @@ verus! {
 
 #[cfg_attr(verus_only, verus_verify)]
 impl PositionList {
+    /// Creates a list holding one position, without allocating.
+    ///
+    /// ```
+    /// use repo_reaper_position_kernel::PositionList;
+    ///
+    /// let list = PositionList::single(5);
+    /// assert_eq!(list.positions(), [5]);
+    /// assert!(list.gaps().is_empty());
+    /// ```
     #[inline]
     #[cfg_attr(verus_only, verus_spec(result =>
         ensures result.represents(seq![position]),
@@ -66,7 +111,19 @@ impl PositionList {
         }
     }
 
-    /// Reject out-of-order positions without mutating the list.
+    /// Appends a position and returns `true`, or returns `false` if it is below the last one.
+    ///
+    /// Rejects out-of-order positions without mutating the list. Repeating the last position is
+    /// accepted.
+    ///
+    /// ```
+    /// use repo_reaper_position_kernel::PositionList;
+    ///
+    /// let mut list = PositionList::single(4);
+    /// assert!(list.push(9));
+    /// assert!(!list.push(8));
+    /// assert_eq!(list.positions(), [4, 9]);
+    /// ```
     #[inline]
     #[cfg_attr(verus_only, verus_spec(accepted =>
         requires old(self).deltas().len() < usize::MAX,
@@ -99,6 +156,19 @@ impl PositionList {
         true
     }
 
+    /// Encodes positions that are already in non-decreasing order.
+    ///
+    /// Returns `None` if the slice is empty or any position is below the one before it.
+    ///
+    /// ```
+    /// use repo_reaper_position_kernel::PositionList;
+    ///
+    /// let list = PositionList::from_positions(&[2, 6, 7]).unwrap();
+    /// assert_eq!((list.first(), list.gaps()), (2, &[4, 1][..]));
+    ///
+    /// assert_eq!(PositionList::from_positions(&[6, 2]), None);
+    /// assert_eq!(PositionList::from_positions(&[]), None);
+    /// ```
     #[cfg_attr(verus_only, verus_spec(result =>
         ensures
             result matches Some(list) ==> list.represents(positions@),
@@ -132,6 +202,16 @@ impl PositionList {
         Some(list)
     }
 
+    /// Returns the difference between each position and the one before it.
+    ///
+    /// There is one gap fewer than there are positions, so a singleton has none.
+    ///
+    /// ```
+    /// use repo_reaper_position_kernel::PositionList;
+    ///
+    /// let list = PositionList::from_positions(&[10, 11, 11, 20]).unwrap();
+    /// assert_eq!(list.gaps(), [1, 0, 9]);
+    /// ```
     #[cfg_attr(verus_only, verus_spec(result =>
         ensures result@ == self.deltas(),
     ))]
@@ -139,6 +219,14 @@ impl PositionList {
         &self.gaps
     }
 
+    /// Returns the smallest position, the base that the gaps add up from.
+    ///
+    /// ```
+    /// use repo_reaper_position_kernel::PositionList;
+    ///
+    /// let list = PositionList::from_positions(&[10, 11, 20]).unwrap();
+    /// assert_eq!(list.first(), 10);
+    /// ```
     #[cfg_attr(verus_only, verus_spec(result =>
         ensures result == self.start(),
     ))]
@@ -146,6 +234,18 @@ impl PositionList {
         self.first
     }
 
+    /// Decodes every position into a new vector, in order and including duplicates.
+    ///
+    /// Use a [`Cursor`] to read positions without allocating.
+    ///
+    /// ```
+    /// use repo_reaper_position_kernel::PositionList;
+    ///
+    /// let mut list = PositionList::single(1);
+    /// list.push(1);
+    /// list.push(8);
+    /// assert_eq!(list.positions(), [1, 1, 8]);
+    /// ```
     #[cfg_attr(verus_only, verus_spec(result =>
         requires exists|xs: Seq<u32>| #[trigger] self.represents(xs),
         ensures forall|xs: Seq<u32>| #[trigger] self.represents(xs) ==> result@ == xs,

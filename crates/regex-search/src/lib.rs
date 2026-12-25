@@ -1,4 +1,30 @@
 //! Regex search with trigram candidate filtering.
+//!
+//! [`RegexSearchEngine`] scans every file under a root and needs no setup.
+//! [`RegexBatch`] also scans, but remembers a small filter per file so later
+//! patterns can skip files. [`TrigramIndex`] reads the whole corpus up front,
+//! then opens only the files that could match. All three run the real matcher
+//! before reporting a hit, so filtering changes the cost and not the matches.
+//!
+//! Patterns use the syntax of the [`regex`] crate. Byte offsets are 0-based
+//! and line numbers are 1-based.
+//!
+//! ```
+//! use repo_reaper_regex_search::{RegexSearchEngine, TrigramIndex};
+//!
+//! # let dir = tempfile::tempdir()?;
+//! std::fs::write(dir.path().join("a.rs"), "fn main() {\n    let answer = 42;\n}\n")?;
+//! std::fs::write(dir.path().join("b.rs"), "fn helper() {}\n")?;
+//!
+//! let scanned = RegexSearchEngine::new(dir.path()).search(r"answer = \d+")?;
+//! assert_eq!(scanned[0].matched_text, "answer = 42");
+//! assert_eq!(scanned[0].line_range, 2..=2);
+//!
+//! let indexed = TrigramIndex::new(dir.path()).search_regex(r"answer = \d+")?;
+//! assert_eq!(indexed.matches, scanned);
+//! assert_eq!(indexed.candidate_count, 1); // b.rs was never opened
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 mod batch;
 mod candidate_mask;

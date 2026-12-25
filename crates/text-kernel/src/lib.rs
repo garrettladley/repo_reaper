@@ -1,4 +1,22 @@
 //! Byte scanners for lines, words, literals and path records.
+//!
+//! Every function is pure and allocates nothing. Offsets are zero-based byte
+//! positions and line numbers are one-based unless a function says otherwise.
+//! Verus checks the implementations. Where a function states a requirement on
+//! its arguments, the result is unspecified, and may be a panic, if it is not met.
+//!
+//! ```
+//! use repo_reaper_text_kernel::{advance_line, line_body_end, next_delimiter};
+//!
+//! let source = b"x = 1\n# note\n";
+//! let comment = next_delimiter(source, 0);
+//! assert_eq!(comment, 6);
+//! assert_eq!(advance_line(source, 0, comment, 1), 2);
+//!
+//! let (end, next) = line_body_end(source, comment, 12);
+//! assert_eq!(&source[comment..end], b"# note");
+//! assert_eq!(next, source.len());
+//! ```
 #![cfg_attr(verus_only, feature(proc_macro_hygiene))]
 
 #[cfg(verus_only)]

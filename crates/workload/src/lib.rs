@@ -1,4 +1,21 @@
 //! Seeded source trees for benchmarks. No search or tokenizer dependencies.
+//!
+//! [`generate`] writes a tree of small files to disk with labelled queries.
+//! [`synthetic`] builds adversarial search cases and issue-localization tasks
+//! in memory, each to an exact byte budget. The same arguments give the same
+//! output on every platform.
+//!
+//! ```
+//! use repo_reaper_workload::{SCALES, SEED, generate};
+//!
+//! let tmp = tempfile::tempdir()?;
+//! let (name, files) = SCALES[0];
+//! let fixture = generate(&tmp.path().join(name), files, SEED)?;
+//!
+//! assert_eq!((name, files), ("micro", 16));
+//! assert_eq!(fixture.examples.len(), 16);
+//! # Ok::<(), std::io::Error>(())
+//! ```
 
 use std::{fmt::Write, fs, io, path::Path};
 
@@ -6,7 +23,9 @@ use serde_json::{Value, json};
 
 pub mod synthetic;
 
+/// Default seed for the benchmarks and the command-line tool.
 pub const SEED: u64 = 0x5eed_cafe;
+/// Named tree sizes as (name, file count) pairs, smallest first.
 pub const SCALES: [(&str, usize); 5] = [
     ("micro", 16),
     ("small", 128),
@@ -99,11 +118,57 @@ const TEMPLATES: &[(&str, &str)] = &[
     ("sh", "NAME() { echo 'TEXT'; }"),
 ];
 
+/// Size and labels of a tree written by [`generate`].
+///
+/// ```
+/// use repo_reaper_workload::{SEED, generate};
+///
+/// let tmp = tempfile::tempdir()?;
+/// let root = tmp.path().join("tree");
+/// let fixture = generate(&root, 1, SEED)?;
+///
+/// let expected = &fixture.examples[0]["results"][0];
+/// let source = std::fs::read_to_string(root.join(expected["path"].as_str().unwrap()))?;
+/// assert_eq!(fixture.bytes, source.len() as u64);
+/// assert!(source.contains(expected["content"].as_str().unwrap()));
+/// # Ok::<(), std::io::Error>(())
+/// ```
 pub struct Fixture {
+    /// Total size of the source files, excluding directory overhead.
     pub bytes: u64,
+    /// Labelled queries as JSON objects with `query`, `query_shape`, `narrative`
+    /// and `results`. Result paths are relative to the tree root and use `/`.
+    /// Evidence line numbers are 1-based and inclusive.
     pub examples: Vec<Value>,
 }
 
+/// Writes `count` source files under `root` and returns their size and labels.
+///
+/// Files cycle through 16 formats, each holding 3 to 17 short declarations. The
+/// first 64 files get one query each, so there are `count.min(64)` examples in
+/// file order. Query shapes alternate between `identifier`, `path`,
+/// `conceptual` and `error_message`.
+///
+/// # Errors
+///
+/// `root` must not exist and its parent must. Any other filesystem error is
+/// also returned, and files already written are left in place.
+///
+/// ```
+/// use repo_reaper_workload::{SEED, generate};
+///
+/// let tmp = tempfile::tempdir()?;
+/// let first = generate(&tmp.path().join("first"), 4, SEED)?;
+/// let second = generate(&tmp.path().join("second"), 4, SEED)?;
+/// assert_eq!(first.examples, second.examples);
+///
+/// let shapes: Vec<_> = first.examples.iter().map(|e| &e["query_shape"]).collect();
+/// assert_eq!(shapes, ["identifier", "path", "conceptual", "error_message"]);
+///
+/// let again = generate(&tmp.path().join("first"), 4, SEED);
+/// assert_eq!(again.err().unwrap().kind(), std::io::ErrorKind::AlreadyExists);
+/// # Ok::<(), std::io::Error>(())
+/// ```
 pub fn generate(root: &Path, count: usize, seed: u64) -> io::Result<Fixture> {
     fs::create_dir(root)?;
     let mut rng = Rng(seed);

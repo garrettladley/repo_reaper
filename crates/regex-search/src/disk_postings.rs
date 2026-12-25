@@ -23,6 +23,31 @@ const HEADER_LEN: usize = 16;
 const LOOKUP_ENTRY_LEN: usize = 24;
 const DOC_ID_LEN: usize = 4;
 
+/// Read-only trigram postings backed by two memory-mapped files.
+///
+/// Only document IDs are stored, so the caller must keep the matching
+/// `DocId` to path table. Trigrams are keyed by hash. A collision merges two
+/// lists, which can add candidates but never lose one.
+///
+/// The files must not be modified while mapped. Writing again through this type
+/// is safe, because it replaces the files and leaves open mappings alone.
+///
+/// ```
+/// use repo_reaper_regex_search::{MmapRegexPostings, Trigram, TrigramIndex};
+///
+/// # let dir = tempfile::tempdir()?;
+/// # let store = tempfile::tempdir()?;
+/// std::fs::write(dir.path().join("a.txt"), "cat")?;
+/// std::fs::write(dir.path().join("b.txt"), "dog")?;
+/// let index = TrigramIndex::new(dir.path());
+/// index.write_mmap_postings(store.path())?;
+///
+/// let cat = Trigram(['c', 'a', 't']);
+/// let postings = MmapRegexPostings::open(store.path())?;
+/// assert_eq!(postings.postings(&cat)?.unwrap().len(), 1);
+/// assert_eq!(postings.postings(&cat)?, index.postings(&cat));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Debug)]
 pub struct MmapRegexPostings {
     lookup: Mmap,
@@ -30,6 +55,26 @@ pub struct MmapRegexPostings {
 }
 
 impl MmapRegexPostings {
+    /// Writes `postings` into `directory`, creating it if needed.
+    ///
+    /// Replaces `regex_lookup.bin` and `regex_postings.bin` one after the other.
+    /// Each replacement is atomic but the pair is not, so do not open the directory
+    /// while a write is in progress.
+    ///
+    /// ```
+    /// use std::collections::HashMap;
+    /// use repo_reaper_regex_search::{MmapRegexPostings, Trigram};
+    /// use repo_reaper_types::DocId;
+    ///
+    /// # let store = tempfile::tempdir()?;
+    /// let cat = Trigram(['c', 'a', 't']);
+    /// let ids = [DocId::from_u32(3), DocId::from_u32(9)].into();
+    /// MmapRegexPostings::write(store.path(), &HashMap::from([(cat, ids)]))?;
+    ///
+    /// let found = MmapRegexPostings::open(store.path())?.postings(&cat)?.unwrap();
+    /// assert_eq!(found, [DocId::from_u32(3), DocId::from_u32(9)].into());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn write(
         directory: impl AsRef<Path>,
         postings: &HashMap<Trigram, BTreeSet<DocId>>,
@@ -99,6 +144,23 @@ impl MmapRegexPostings {
         Ok(())
     }
 
+    /// Maps the postings that [`write`](Self::write) left in `directory`.
+    ///
+    /// Checks both headers and the length of the lookup file. Damaged posting lists
+    /// are only noticed when a lookup reads them.
+    ///
+    /// ```
+    /// use repo_reaper_regex_search::{MmapRegexPostings, TrigramIndex};
+    ///
+    /// # let dir = tempfile::tempdir()?;
+    /// # let store = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "cats")?;
+    /// TrigramIndex::new(dir.path()).write_mmap_postings(store.path())?;
+    ///
+    /// let postings = MmapRegexPostings::open(store.path())?;
+    /// assert_eq!(postings.lookup_entry_count()?, 2); // "cat" and "ats"
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn open(directory: impl AsRef<Path>) -> Result<Self, RegexPostingsError> {
         let lookup = mmap_read_only(directory.as_ref().join(LOOKUP_FILE_NAME))?;
         let postings = mmap_read_only(directory.as_ref().join(POSTINGS_FILE_NAME))?;
@@ -109,6 +171,26 @@ impl MmapRegexPostings {
         Ok(Self { lookup, postings })
     }
 
+    /// Returns the documents containing `trigram`, or `None` if it was not indexed.
+    ///
+    /// A hash collision can add documents that do not contain it. Takes a binary
+    /// search over the lookup file and reads one posting list.
+    ///
+    /// ```
+    /// use std::collections::HashMap;
+    /// use repo_reaper_regex_search::{MmapRegexPostings, Trigram};
+    /// use repo_reaper_types::DocId;
+    ///
+    /// # let store = tempfile::tempdir()?;
+    /// let cat = Trigram(['c', 'a', 't']);
+    /// let ids = [DocId::from_u32(3), DocId::from_u32(9)].into();
+    /// MmapRegexPostings::write(store.path(), &HashMap::from([(cat, ids)]))?;
+    /// let postings = MmapRegexPostings::open(store.path())?;
+    ///
+    /// assert!(postings.postings(&cat)?.unwrap().contains(&DocId::from_u32(9)));
+    /// assert_eq!(postings.postings(&Trigram(['d', 'o', 'g']))?, None);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn postings(
         &self,
         trigram: &Trigram,
@@ -127,6 +209,33 @@ impl MmapRegexPostings {
         Ok(matched.then_some(candidates))
     }
 
+    /// Selects the documents that may satisfy `plan`, reading only the posting lists
+    /// the planner needs.
+    ///
+    /// `all_doc_ids` lists every live document. The planner returns all of it when
+    /// the plan cannot narrow the search, and uses its length to judge whether a
+    /// posting list is worth reading.
+    ///
+    /// ```
+    /// use repo_reaper_regex_search::{MmapRegexPostings, TrigramIndex, plan_pattern};
+    ///
+    /// # let dir = tempfile::tempdir()?;
+    /// # let store = tempfile::tempdir()?;
+    /// let mut ids = Vec::new();
+    /// for (name, text) in [("a", "cat"), ("b", "dog"), ("c", "cow")] {
+    ///     std::fs::write(dir.path().join(name), text)?;
+    /// }
+    /// let index = TrigramIndex::new(dir.path());
+    /// for name in ["a", "b", "c"] {
+    ///     ids.extend(index.doc_id(&dir.path().join(name)));
+    /// }
+    /// index.write_mmap_postings(store.path())?;
+    ///
+    /// let postings = MmapRegexPostings::open(store.path())?;
+    /// let found = postings.planned_candidates_for_regex_plan(&plan_pattern("cat|dog"), &ids)?;
+    /// assert_eq!(found.candidates, [ids[0], ids[1]].into());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn planned_candidates_for_regex_plan(
         &self,
         plan: &RegexCandidatePlan,
@@ -135,10 +244,42 @@ impl MmapRegexPostings {
         planner::try_plan_candidates(plan, self, all_doc_ids)
     }
 
+    /// Returns the number of trigrams stored. Colliding trigrams count separately.
+    ///
+    /// ```
+    /// use std::collections::HashMap;
+    /// use repo_reaper_regex_search::{MmapRegexPostings, Trigram};
+    /// use repo_reaper_types::DocId;
+    ///
+    /// # let store = tempfile::tempdir()?;
+    /// let cat = Trigram(['c', 'a', 't']);
+    /// let ids = [DocId::from_u32(3), DocId::from_u32(9)].into();
+    /// MmapRegexPostings::write(store.path(), &HashMap::from([(cat, ids)]))?;
+    /// assert_eq!(MmapRegexPostings::open(store.path())?.lookup_entry_count()?, 1);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn lookup_entry_count(&self) -> Result<usize, RegexPostingsError> {
         read_count(&self.lookup)
     }
 
+    /// Returns the combined size of both files in bytes.
+    ///
+    /// This is address space, not resident memory. Each file has a 16-byte header.
+    /// A trigram costs 24 bytes and each document in its list costs 4.
+    ///
+    /// ```
+    /// use std::collections::HashMap;
+    /// use repo_reaper_regex_search::{MmapRegexPostings, Trigram};
+    /// use repo_reaper_types::DocId;
+    ///
+    /// # let store = tempfile::tempdir()?;
+    /// let cat = Trigram(['c', 'a', 't']);
+    /// let ids = [DocId::from_u32(3), DocId::from_u32(9)].into();
+    /// MmapRegexPostings::write(store.path(), &HashMap::from([(cat, ids)]))?;
+    /// let postings = MmapRegexPostings::open(store.path())?;
+    /// assert_eq!(postings.mapped_bytes(), (16 + 24) + (16 + 2 * 4));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn mapped_bytes(&self) -> usize {
         self.lookup.len() + self.postings.len()
     }

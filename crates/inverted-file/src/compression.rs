@@ -1,32 +1,111 @@
+//! Variable-length integers and the posting list format built from them.
+//!
+//! ```
+//! use repo_reaper_inverted_file::compression::{decode_postings, encode_u32};
+//!
+//! // One posting: document 300, frequency 2, no positions.
+//! let mut bytes = Vec::new();
+//! for value in [300, 2, 0] {
+//!     encode_u32(value, &mut bytes);
+//! }
+//! let postings = decode_postings(&bytes, 1)?;
+//! assert_eq!(postings[0].doc_id.as_u32(), 300);
+//! assert_eq!(postings[0].term_freq, 2);
+//! # Ok::<(), repo_reaper_inverted_file::compression::CompressionError>(())
+//! ```
+
 use repo_reaper_position_kernel::{Word, read_vbyte, vbyte_head};
 use repo_reaper_postings::OwnedPostingList;
 use repo_reaper_types::DocId;
 
+/// One term's postings, delta-encoded as variable-length integers.
+///
+/// Each document is stored as three integers followed by its positions:
+///
+/// 1. the gap from the previous document ID (the first gap is the ID itself),
+/// 2. the term frequency,
+/// 3. the number of positions,
+/// 4. one gap per position, starting again from zero for each document.
+///
+/// [`encode_u32`] describes the integer format. The bytes do not include the
+/// document count, so keep [`doc_count`](Self::doc_count) next to them.
+///
+/// ```
+/// use repo_reaper_inverted_file::compression::{CompressedPostingList, DecodedPosting};
+/// use repo_reaper_types::DocId;
+///
+/// let postings = [
+///     DecodedPosting { doc_id: DocId::from_u32(3), term_freq: 2, positions: vec![1, 4] },
+///     DecodedPosting { doc_id: DocId::from_u32(10), term_freq: 1, positions: vec![8] },
+/// ];
+/// let list = CompressedPostingList::from_postings(&postings)?;
+///
+/// // Document 10 is stored as a gap of 7, and position 4 as a gap of 3.
+/// assert_eq!(list.bytes(), [3, 2, 2, 1, 3, 7, 1, 1, 8]);
+/// assert_eq!(list.decode()?, postings);
+/// # Ok::<(), repo_reaper_inverted_file::compression::CompressionError>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompressedPostingList {
     bytes: Vec<u8>,
     doc_count: usize,
 }
 
+/// One document's occurrences of a term, in uncompressed form.
+///
+/// A frequency-only posting has a `term_freq` and no positions. The codec stores
+/// the two independently and never checks that they agree.
+///
+/// ```
+/// use repo_reaper_inverted_file::compression::{DecodedPosting, decode_postings};
+/// use repo_reaper_types::DocId;
+///
+/// let frequency_only = DecodedPosting {
+///     doc_id: DocId::from_u32(5),
+///     term_freq: 3,
+///     positions: Vec::new(),
+/// };
+/// assert_eq!(decode_postings(&[5, 3, 0], 1)?, [frequency_only]);
+/// # Ok::<(), repo_reaper_inverted_file::compression::CompressionError>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodedPosting {
+    /// Document that contains the term.
     pub doc_id: DocId,
+    /// Number of times the term occurs in the document.
     pub term_freq: u32,
+    /// Positions in non-decreasing order. Empty for frequency-only postings.
     pub positions: Vec<u32>,
 }
 
+/// Why a posting list could not be encoded, decoded or divided into skip blocks.
+///
+/// ```
+/// use repo_reaper_inverted_file::compression::{CompressionError, decode_postings};
+///
+/// // The second document is missing.
+/// let error = decode_postings(&[5, 3, 0], 2).unwrap_err();
+/// assert_eq!(error, CompressionError::UnexpectedEof);
+/// assert_eq!(error.to_string(), "compressed posting list ended unexpectedly");
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CompressionError {
+    /// The bytes end before the promised data, or a stored byte range lies outside the file.
     #[error("compressed posting list ended unexpectedly")]
     UnexpectedEof,
+    /// A decoded integer, a frequency, a position count or a total frequency is out of range.
     #[error("compressed integer is too large")]
     IntegerOverflow,
+    /// A document ID passed to the encoder is lower than the one before it.
     #[error("posting list doc ids are not sorted")]
     UnsortedDocIds,
+    /// A position passed to the encoder is lower than the one before it in the same document.
     #[error("posting positions are not sorted")]
     UnsortedPositions,
+    /// Adding a decoded gap to the previous document ID or position exceeds `u32::MAX`.
     #[error("decoded posting gap overflowed")]
     GapOverflow,
+    /// The requested skip block size is zero.
     #[error("a skip block must contain at least one document")]
     EmptyBlock,
 }
@@ -41,6 +120,36 @@ impl CompressedPostingList {
         })
     }
 
+    /// Encodes postings, including their positions.
+    ///
+    /// Document IDs must be in non-decreasing order, and so must the positions
+    /// within each document. Repeated values are accepted as a gap of zero.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompressionError::UnsortedDocIds`] or
+    /// [`CompressionError::UnsortedPositions`] when a value is lower than the one
+    /// before it, and [`CompressionError::IntegerOverflow`] when a document has more
+    /// than `u32::MAX` positions.
+    ///
+    /// ```
+    /// use repo_reaper_inverted_file::compression::{
+    ///     CompressedPostingList, CompressionError, DecodedPosting,
+    /// };
+    /// use repo_reaper_types::DocId;
+    ///
+    /// let posting = |id| DecodedPosting {
+    ///     doc_id: DocId::from_u32(id),
+    ///     term_freq: 1,
+    ///     positions: vec![0],
+    /// };
+    /// let list = CompressedPostingList::from_postings(&[posting(2), posting(6)])?;
+    /// assert_eq!(list.bytes(), [2, 1, 1, 0, 4, 1, 1, 0]);
+    ///
+    /// let unsorted = CompressedPostingList::from_postings(&[posting(6), posting(2)]);
+    /// assert_eq!(unsorted, Err(CompressionError::UnsortedDocIds));
+    /// # Ok::<(), CompressionError>(())
+    /// ```
     pub fn from_postings(postings: &[DecodedPosting]) -> Result<Self, CompressionError> {
         let mut bytes = Vec::with_capacity(postings.len() * 3);
         let mut previous_doc = 0;
@@ -77,14 +186,67 @@ impl CompressedPostingList {
         })
     }
 
+    /// Decodes every posting, in the order it was encoded.
+    ///
+    /// A list built by this crate always decodes, so an error here means a bug
+    /// rather than bad input.
+    ///
+    /// ```
+    /// use repo_reaper_inverted_file::compression::{CompressedPostingList, DecodedPosting};
+    /// use repo_reaper_types::DocId;
+    ///
+    /// let postings = vec![DecodedPosting {
+    ///     doc_id: DocId::from_u32(300),
+    ///     term_freq: 2,
+    ///     positions: vec![7, 900],
+    /// }];
+    /// let list = CompressedPostingList::from_postings(&postings)?;
+    /// assert_eq!(list.decode()?, postings);
+    /// # Ok::<(), repo_reaper_inverted_file::compression::CompressionError>(())
+    /// ```
     pub fn decode(&self) -> Result<Vec<DecodedPosting>, CompressionError> {
         decode_postings(&self.bytes, self.doc_count)
     }
 
+    /// Returns the encoded postings, ready for [`decode_postings`] or
+    /// [`SkipTable::build`](crate::skips::SkipTable::build).
+    ///
+    /// ```
+    /// use repo_reaper_inverted_file::compression::{CompressedPostingList, DecodedPosting};
+    /// use repo_reaper_types::DocId;
+    ///
+    /// let list = CompressedPostingList::from_postings(&[DecodedPosting {
+    ///     doc_id: DocId::from_u32(4),
+    ///     term_freq: 9,
+    ///     positions: Vec::new(),
+    /// }])?;
+    /// // Document gap, frequency, position count.
+    /// assert_eq!(list.bytes(), [4, 9, 0]);
+    /// # Ok::<(), repo_reaper_inverted_file::compression::CompressionError>(())
+    /// ```
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
 
+    /// Returns the number of encoded postings, which the decoder needs alongside
+    /// the bytes.
+    ///
+    /// ```
+    /// use repo_reaper_inverted_file::compression::{
+    ///     CompressedPostingList, DecodedPosting, decode_postings,
+    /// };
+    /// use repo_reaper_types::DocId;
+    ///
+    /// let postings = [1, 2, 3].map(|id| DecodedPosting {
+    ///     doc_id: DocId::from_u32(id),
+    ///     term_freq: 1,
+    ///     positions: Vec::new(),
+    /// });
+    /// let list = CompressedPostingList::from_postings(&postings)?;
+    /// assert_eq!(list.doc_count(), 3);
+    /// assert_eq!(decode_postings(list.bytes(), list.doc_count())?, postings);
+    /// # Ok::<(), repo_reaper_inverted_file::compression::CompressionError>(())
+    /// ```
     pub fn doc_count(&self) -> usize {
         self.doc_count
     }
@@ -115,6 +277,19 @@ pub(crate) fn append_frequencies(
     Ok(total)
 }
 
+/// Appends `value` to `out` as a variable-length integer of 1 to 5 bytes.
+///
+/// Each byte holds 7 bits, lowest first. The high bit is set on every byte
+/// except the last, so values below 128 take one byte.
+///
+/// ```
+/// use repo_reaper_inverted_file::compression::encode_u32;
+///
+/// let mut bytes = Vec::new();
+/// encode_u32(5, &mut bytes);
+/// encode_u32(300, &mut bytes); // 300 = 44 + 2 * 128
+/// assert_eq!(bytes, [5, 44 | 0x80, 2]);
+/// ```
 #[inline]
 pub fn encode_u32(mut value: u32, out: &mut Vec<u8>) {
     loop {
@@ -127,6 +302,26 @@ pub fn encode_u32(mut value: u32, out: &mut Vec<u8>) {
     }
 }
 
+/// Reads one integer written by [`encode_u32`], starting at `*offset`.
+///
+/// `offset` moves past the bytes that were read, even on failure.
+///
+/// # Errors
+///
+/// Returns [`CompressionError::UnexpectedEof`] if the bytes run out before the
+/// integer ends, and [`CompressionError::IntegerOverflow`] if it does not fit in
+/// a `u32`. No more than five bytes are read.
+///
+/// ```
+/// use repo_reaper_inverted_file::compression::{CompressionError, decode_u32};
+///
+/// let bytes = [5, 44 | 0x80, 2];
+/// let mut offset = 0;
+/// assert_eq!(decode_u32(&bytes, &mut offset), Ok(5));
+/// assert_eq!(decode_u32(&bytes, &mut offset), Ok(300));
+/// assert_eq!(offset, 3);
+/// assert_eq!(decode_u32(&bytes, &mut offset), Err(CompressionError::UnexpectedEof));
+/// ```
 #[inline]
 pub fn decode_u32(bytes: &[u8], offset: &mut usize) -> Result<u32, CompressionError> {
     let (end, word) = read_vbyte(bytes, *offset);
@@ -159,6 +354,29 @@ fn read_long_header(bytes: &[u8], offset: &mut usize) -> Result<(u32, u32, u32),
     ))
 }
 
+/// Decodes the first `doc_count` postings from `bytes`.
+///
+/// See [`CompressedPostingList`] for the format. Bytes after the last requested
+/// posting are ignored.
+///
+/// # Errors
+///
+/// Returns [`CompressionError::UnexpectedEof`] if the bytes hold fewer than
+/// `doc_count` postings, [`CompressionError::IntegerOverflow`] if an integer does
+/// not fit in a `u32`, and [`CompressionError::GapOverflow`] if a document ID or
+/// position does not.
+///
+/// ```
+/// use repo_reaper_inverted_file::compression::decode_postings;
+///
+/// // Document 3 has positions 1 and 4. Document 10 has a frequency only.
+/// let postings = decode_postings(&[3, 2, 2, 1, 3, 7, 1, 0], 2)?;
+/// assert_eq!(postings[0].doc_id.as_u32(), 3);
+/// assert_eq!(postings[0].positions, [1, 4]);
+/// assert_eq!(postings[1].doc_id.as_u32(), 10);
+/// assert_eq!(postings[1].term_freq, 1);
+/// # Ok::<(), repo_reaper_inverted_file::compression::CompressionError>(())
+/// ```
 pub fn decode_postings(
     bytes: &[u8],
     doc_count: usize,

@@ -4,6 +4,23 @@ use std::collections::HashMap;
 
 use repo_reaper_types::DocId;
 
+/// Running score totals for one query, keyed by document.
+///
+/// Iterating yields one `(DocId, f64)` pair per document, in the order each was first added.
+///
+/// ```
+/// use repo_reaper_ranking::ScoreAccumulator;
+/// use repo_reaper_types::DocId;
+///
+/// let (first, second) = (DocId::from_u32(7), DocId::from_u32(2));
+/// let mut scores = ScoreAccumulator::default();
+/// scores.add(first, 1.0);
+/// scores.add(second, 0.5);
+/// scores.add(first, 2.0);
+///
+/// let totals: Vec<_> = scores.into_iter().collect();
+/// assert_eq!(totals, [(first, 3.0), (second, 0.5)]);
+/// ```
 #[derive(Default)]
 pub struct ScoreAccumulator {
     rows: Vec<(DocId, f64)>,
@@ -17,6 +34,21 @@ pub(crate) struct Slots {
 }
 
 impl ScoreAccumulator {
+    /// Returns an empty accumulator sized for an index of `documents` files and a longest posting list of
+    /// `longest_list` entries.
+    ///
+    /// Both are hints: they affect speed and memory, never totals. When the longest list covers at least a
+    /// sixteenth of the documents, this allocates a table with one slot per document. Otherwise it uses a map.
+    ///
+    /// ```
+    /// use repo_reaper_ranking::ScoreAccumulator;
+    /// use repo_reaper_types::DocId;
+    ///
+    /// let mut scores = ScoreAccumulator::with_hint(10, 4);
+    /// let beyond_the_hint = DocId::from_u32(1_000);
+    /// scores.add(beyond_the_hint, 1.5);
+    /// assert_eq!(scores.get(&beyond_the_hint), Some(&1.5));
+    /// ```
     pub fn with_hint(documents: usize, longest_list: usize) -> Self {
         // For rare terms avoid clearing a document-sized table. IDs can have
         // holes after deletions, so outliers always use the sparse map.
@@ -34,6 +66,18 @@ impl ScoreAccumulator {
         }
     }
 
+    /// Adds `contribution` to the total for `id`, starting from zero.
+    ///
+    /// ```
+    /// use repo_reaper_ranking::ScoreAccumulator;
+    /// use repo_reaper_types::DocId;
+    ///
+    /// let id = DocId::from_u32(3);
+    /// let mut scores = ScoreAccumulator::default();
+    /// scores.add(id, 1.0);
+    /// scores.add(id, 0.25);
+    /// assert_eq!(scores.get(&id), Some(&1.25));
+    /// ```
     #[inline]
     pub fn add(&mut self, id: DocId, contribution: f64) {
         let slot = match self.slots.dense.get_mut(id.as_u32() as usize) {
@@ -54,6 +98,19 @@ impl ScoreAccumulator {
         }
     }
 
+    /// Returns the total for `id`, or `None` if nothing was ever added for it.
+    ///
+    /// A document whose contributions sum to zero still has a total.
+    ///
+    /// ```
+    /// use repo_reaper_ranking::ScoreAccumulator;
+    /// use repo_reaper_types::DocId;
+    ///
+    /// let mut scores = ScoreAccumulator::default();
+    /// scores.add(DocId::from_u32(0), 0.0);
+    /// assert_eq!(scores.get(&DocId::from_u32(0)), Some(&0.0));
+    /// assert_eq!(scores.get(&DocId::from_u32(1)), None);
+    /// ```
     pub fn get(&self, id: &DocId) -> Option<&f64> {
         self.rows.get(self.slots.index(*id)?).map(|row| &row.1)
     }

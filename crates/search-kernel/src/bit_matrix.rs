@@ -1,4 +1,15 @@
 //! Turn 64 rows of 64 membership bits into columns.
+//!
+//! ```
+//! use repo_reaper_search_kernel::bit_matrix::transpose64;
+//!
+//! // Each row lists the terms of one document. Each column lists the documents of one term.
+//! let mut bits = [0; 64];
+//! bits[0] = 0b011;
+//! bits[1] = 0b110;
+//! transpose64(&mut bits);
+//! assert_eq!(bits[..3], [0b01, 0b11, 0b10]);
+//! ```
 
 #[cfg(verus_only)]
 use vstd::prelude::*;
@@ -234,8 +245,25 @@ exchange_stage!(
     32 34 36 38 40 42 44 46 48 50 52 54 56 58 60 62
 );
 
+/// Transposes a 64 by 64 bit matrix in place.
+///
 /// Bit `j` of row `i` moves to bit `i` of row `j`, counting from the low bit.
 /// Applying the function twice restores the input.
+///
+/// ```
+/// use repo_reaper_search_kernel::bit_matrix::transpose64;
+///
+/// let mut rows = [0; 64];
+/// rows[3] = 1 << 10;
+/// let original = rows;
+///
+/// transpose64(&mut rows);
+/// assert_eq!(rows[10], 1 << 3);
+/// assert_eq!(rows[3], 0);
+///
+/// transpose64(&mut rows);
+/// assert_eq!(rows, original);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(
     ensures transposed(old(rows)@, final(rows)@),

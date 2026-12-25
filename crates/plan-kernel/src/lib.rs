@@ -1,4 +1,25 @@
 //! Trigram candidate plans from regex shapes.
+//!
+//! A caller translates a regex into a [`Shape`], and [`plan`] turns that into a [`Plan`]: a condition on a
+//! document's trigrams that every matching document meets. An index can use it to skip documents. Those that
+//! remain are only candidates, so the regex must still be run on them.
+//!
+//! ```
+//! use repo_reaper_plan_kernel::{Plan, Shape, Trigram, plan};
+//!
+//! // The regex `(?s)foo.*bar`.
+//! let shape = Shape::Concat(vec![
+//!     Shape::Literal(vec!['f', 'o', 'o']),
+//!     Shape::Opaque,
+//!     Shape::Literal(vec!['b', 'a', 'r']),
+//! ]);
+//!
+//! // "bar then foo" also meets this condition, though the regex does not match it.
+//! assert_eq!(
+//!     plan(&shape),
+//!     Plan::And(vec![Trigram(['b', 'a', 'r']), Trigram(['f', 'o', 'o'])]),
+//! );
+//! ```
 
 // Checked by `verification/verus/run.sh`, which sets `verus_only`.
 #![cfg_attr(verus_only, feature(proc_macro_hygiene))]
@@ -42,10 +63,48 @@ const EDGE_LEN: usize = 2;
 const INSERT_LIMIT: usize = 64;
 
 /// Three consecutive characters of a document.
+///
+/// The characters are Unicode scalar values, not bytes, and are compared exactly: case matters. Trigrams order
+/// lexicographically by scalar value.
+///
+/// ```
+/// use repo_reaper_plan_kernel::Trigram;
+///
+/// let chars: Vec<char> = "naïve".chars().collect();
+/// let mut trigrams: Vec<_> = chars.windows(3).map(|w| Trigram([w[0], w[1], w[2]])).collect();
+/// trigrams.sort();
+///
+/// assert_eq!(
+///     trigrams,
+///     [Trigram(['a', 'ï', 'v']), Trigram(['n', 'a', 'ï']), Trigram(['ï', 'v', 'e'])],
+/// );
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Trigram(pub [char; 3]);
 
 /// The set of texts a regex can match, over-approximated.
+///
+/// A shape describes the whole matched text, not the document around it. It may allow texts the regex rejects,
+/// but must allow every text the regex accepts, or [`plan`] and [`required_literal`] can rule out real matches.
+///
+/// ```
+/// use repo_reaper_plan_kernel::{Plan, Shape, Trigram, plan};
+///
+/// // The regex `^ca(r|t)`. The anchor matches no characters, so it becomes an empty literal.
+/// let shape = Shape::Concat(vec![
+///     Shape::Literal(vec![]),
+///     Shape::Literal(vec!['c', 'a']),
+///     Shape::Alternate(vec![Shape::Literal(vec!['r']), Shape::Literal(vec!['t'])]),
+/// ]);
+///
+/// assert_eq!(
+///     plan(&shape),
+///     Plan::Or(vec![
+///         Plan::And(vec![Trigram(['c', 'a', 'r'])]),
+///         Plan::And(vec![Trigram(['c', 'a', 't'])]),
+///     ]),
+/// );
+/// ```
 #[cfg_attr(not(verus_only), derive(Debug, Clone, PartialEq, Eq))]
 pub enum Shape {
     /// Any text at all. The safe answer for anything not modelled.
@@ -61,15 +120,39 @@ pub enum Shape {
 }
 
 /// A condition on the trigrams of a document.
+///
+/// Trigrams may occur anywhere in the document, in any order, and may overlap.
+///
+/// ```
+/// use repo_reaper_plan_kernel::{Plan, Shape, plan};
+///
+/// fn holds(plan: &Plan, doc: &str) -> bool {
+///     match plan {
+///         Plan::All => true,
+///         Plan::And(trigrams) => trigrams.iter().all(|t| doc.contains(&String::from_iter(t.0))),
+///         Plan::Or(plans) => plans.iter().any(|plan| holds(plan, doc)),
+///         Plan::AllOf(plans) => plans.iter().all(|plan| holds(plan, doc)),
+///     }
+/// }
+///
+/// // The regex `foo(bar|baz)+`.
+/// let literal = |text: &str| Shape::Literal(text.chars().collect());
+/// let names = Shape::Alternate(vec![literal("bar"), literal("baz")]);
+/// let plan = plan(&Shape::Concat(vec![literal("foo"), Shape::AtLeastOnce(Box::new(names))]));
+///
+/// assert!(holds(&plan, "let foobaz = 1;"));
+/// assert!(!holds(&plan, "let foo = baz;")); // lacks "oob" and "oba"
+/// assert!(!holds(&plan, "let foobat = 1;")); // lacks "bar" and "baz"
+/// ```
 #[cfg_attr(not(verus_only), derive(Debug, Clone, PartialEq, Eq))]
 pub enum Plan {
     /// Every document qualifies.
     All,
-    /// The document contains every trigram.
+    /// The document contains every trigram. [`plan`] returns them strictly ascending, so without duplicates.
     And(Vec<Trigram>),
-    /// The document satisfies at least one plan.
+    /// The document satisfies at least one plan. No plans means no document qualifies.
     Or(Vec<Plan>),
-    /// The document satisfies every plan.
+    /// The document satisfies every plan. No plans means every document qualifies.
     AllOf(Vec<Plan>),
 }
 
@@ -87,6 +170,32 @@ enum Summary {
 }
 
 /// Returns a plan satisfied by every document containing a match of `shape`.
+///
+/// The converse does not hold: a document can satisfy the plan without a match. The result is [`Plan::All`]
+/// when no trigram can be required, as for a literal under three characters. Shapes with many alternatives may
+/// get a weaker plan than they could, but never one that excludes a match.
+///
+/// Recurses once per level of nesting in `shape`.
+///
+/// ```
+/// use repo_reaper_plan_kernel::{Plan, Shape, Trigram, plan};
+///
+/// let literal = |text: &str| Shape::Literal(text.chars().collect());
+///
+/// // Adjacent parts are joined, so trigrams that cross the boundary count too.
+/// assert_eq!(
+///     plan(&Shape::Concat(vec![literal("ca"), literal("rgo")])),
+///     Plan::And(vec![
+///         Trigram(['a', 'r', 'g']),
+///         Trigram(['c', 'a', 'r']),
+///         Trigram(['r', 'g', 'o']),
+///     ]),
+/// );
+/// assert_eq!(plan(&literal("fn")), Plan::All);
+///
+/// // A shape that matches nothing rules out every document.
+/// assert_eq!(plan(&Shape::Alternate(vec![])), Plan::Or(vec![]));
+/// ```
 #[cfg_attr(verus_only, verus_spec(result =>
     ensures
         ordered(result),

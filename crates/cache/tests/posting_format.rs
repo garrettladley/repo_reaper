@@ -1,3 +1,5 @@
+//! Checks that cached postings keep the original counts, lengths and format.
+
 use std::collections::HashMap;
 
 use repo_reaper_documents::FieldLengths;

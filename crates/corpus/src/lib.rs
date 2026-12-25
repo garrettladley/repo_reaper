@@ -1,4 +1,24 @@
 //! Enumerate and read the documents that belong in an index.
+//!
+//! An [`IndexCorpus`] yields documents in a fixed order and reports the ones it
+//! had to skip. [`FileSystemIndexCorpus`] is the implementation for a directory.
+//!
+//! ```
+//! use repo_reaper_corpus::{FileSystemIndexCorpus, IndexCorpus};
+//!
+//! let dir = tempfile::tempdir()?;
+//! std::fs::write(dir.path().join("b.rs"), "fn b() {}")?;
+//! std::fs::write(dir.path().join("a.rs"), "fn a() {}")?;
+//! std::fs::write(dir.path().join("logo.png"), [0x89, b'P', 0])?;
+//!
+//! let corpus = FileSystemIndexCorpus::new(dir.path(), Some(dir.path()));
+//! let mut sizes = Vec::new();
+//! let report = corpus.process(|doc| (doc.path, doc.content.len()), |row| sizes.push(row));
+//!
+//! assert_eq!(sizes, [("a.rs".into(), 9), ("b.rs".into(), 9)]);
+//! assert_eq!(report.skipped_documents[0].path, dir.path().join("logo.png"));
+//! # Ok::<(), std::io::Error>(())
+//! ```
 
 use std::{
     io,
@@ -9,8 +29,22 @@ use rayon::prelude::*;
 pub use repo_reaper_fs_walk::read_source;
 use repo_reaper_fs_walk::{PathOrder, with_files};
 
-/// Keep both the queue and the completed documents bounded. The indexed
-/// drain preserves input order so the consumer alone assigns document IDs.
+/// Map items in parallel and consume the results in input order.
+///
+/// `map` runs on the current rayon pool. `consume` runs on the calling thread.
+/// Keep both the queue and the completed documents bounded: input is pulled in
+/// batches of at most 64 items, and a batch is consumed before the next starts.
+/// The indexed drain preserves input order so the consumer alone assigns
+/// document IDs. With one rayon thread, items are mapped and consumed one at a
+/// time.
+///
+/// ```
+/// use repo_reaper_corpus::ordered_map;
+///
+/// let mut lengths = Vec::new();
+/// ordered_map(["one", "three", "four"].into_iter(), str::len, |n| lengths.push(n));
+/// assert_eq!(lengths, [3, 5, 4]);
+/// ```
 pub fn ordered_map<T: Send, U: Send>(
     input: impl Iterator<Item = T>,
     map: impl Fn(T) -> U + Sync,
@@ -22,7 +56,24 @@ pub fn ordered_map<T: Send, U: Send>(
     });
 }
 
-/// Stop scheduling new batches on the first error in input order.
+/// Like [`ordered_map`], but stop at the first error `consume` returns.
+///
+/// Stop scheduling new batches on the first error in input order, and return
+/// that error. Later results are dropped unseen, though `map` may already have
+/// run on the rest of the batch.
+///
+/// ```
+/// use repo_reaper_corpus::try_ordered_map;
+///
+/// let mut seen = Vec::new();
+/// let result = try_ordered_map(["1", "2", "x", "4"].into_iter(), str::parse::<u32>, |n| {
+///     seen.push(n?);
+///     Ok::<_, std::num::ParseIntError>(())
+/// });
+///
+/// assert_eq!(result, "x".parse::<u32>().map(drop));
+/// assert_eq!(seen, [1, 2]);
+/// ```
 pub fn try_ordered_map<T: Send, U: Send, E>(
     mut input: impl Iterator<Item = T>,
     map: impl Fn(T) -> U + Sync,
@@ -46,63 +97,281 @@ pub fn try_ordered_map<T: Send, U: Send, E>(
     Ok(())
 }
 
+/// One document's text and the path to index it under.
+///
+/// ```
+/// use repo_reaper_corpus::{FileSystemIndexCorpus, IndexCorpus, IndexCorpusDocument};
+///
+/// let dir = tempfile::tempdir()?;
+/// std::fs::write(dir.path().join("menu.txt"), "café")?;
+///
+/// let scan = FileSystemIndexCorpus::new(dir.path(), Some(dir.path())).scan();
+/// assert_eq!(
+///     scan.documents,
+///     [IndexCorpusDocument {
+///         path: "menu.txt".into(),
+///         content: "café".to_owned(),
+///         file_size_bytes: 5, // é takes two bytes
+///     }]
+/// );
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexCorpusDocument {
+    /// Index key. A filesystem corpus removes its `drop_prefix` from it, so it
+    /// may not be a path you can open.
     pub path: PathBuf,
+    /// The full source text.
     pub content: String,
+    /// Size of the source in bytes. A filesystem corpus sets it to
+    /// `content.len()`.
     pub file_size_bytes: u64,
 }
 
+/// Every document of a corpus, held in memory, and those that were skipped.
+///
+/// [`IndexCorpus::process`] avoids holding all of the text at once.
+///
+/// ```
+/// use repo_reaper_corpus::{FileSystemIndexCorpus, IndexCorpus};
+///
+/// let dir = tempfile::tempdir()?;
+/// std::fs::write(dir.path().join("lib.rs"), "fn main() {}")?;
+/// std::fs::write(dir.path().join("data.bin"), [0u8; 4])?;
+///
+/// let scan = FileSystemIndexCorpus::new(dir.path(), Some(dir.path())).scan();
+/// assert_eq!(scan.documents[0].content, "fn main() {}");
+/// assert_eq!(scan.skipped_documents[0].path, dir.path().join("data.bin"));
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexCorpusScan {
+    /// Readable documents, in the order an index assigns their IDs.
     pub documents: Vec<IndexCorpusDocument>,
+    /// Documents left out. A filesystem corpus lists walk errors before read
+    /// errors.
     pub skipped_documents: Vec<SkippedDocument>,
 }
 
 impl IndexCorpusScan {
+    /// Number of readable documents, without the skipped ones.
+    ///
+    /// ```
+    /// use repo_reaper_corpus::{IndexCorpusDocument, IndexCorpusScan};
+    ///
+    /// let document = IndexCorpusDocument {
+    ///     path: "a.rs".into(),
+    ///     content: "fn a() {}".to_owned(),
+    ///     file_size_bytes: 9,
+    /// };
+    /// let scan = IndexCorpusScan { documents: vec![document], skipped_documents: vec![] };
+    /// assert_eq!(scan.indexed_document_count(), 1);
+    /// ```
     pub fn indexed_document_count(&self) -> usize {
         self.documents.len()
     }
 
+    /// Number of documents that could not be walked or read.
+    ///
+    /// ```
+    /// use repo_reaper_corpus::{FileSystemIndexCorpus, IndexCorpus};
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.rs"), "fn a() {}")?;
+    /// std::fs::write(dir.path().join("latin1.txt"), b"caf\xe9")?;
+    ///
+    /// let scan = FileSystemIndexCorpus::new(dir.path(), Some(dir.path())).scan();
+    /// assert_eq!(scan.skipped_document_count(), 1);
+    /// assert_eq!(scan.indexed_document_count(), 1);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn skipped_document_count(&self) -> usize {
         self.skipped_documents.len()
     }
 }
 
+/// A document left out of the index, and why.
+///
+/// ```
+/// use std::path::Path;
+/// use repo_reaper_corpus::{FileSystemIndexCorpus, IndexCorpus, IndexSkipReason};
+///
+/// // A root that does not exist is reported, not returned as an error.
+/// let dir = tempfile::tempdir()?;
+/// let scan = FileSystemIndexCorpus::new(dir.path().join("gone"), None::<&Path>).scan();
+///
+/// let skipped = &scan.skipped_documents[0];
+/// assert!(matches!(skipped.reason, IndexSkipReason::Walk { .. }));
+/// assert_eq!(skipped.path, Path::new(""));
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkippedDocument {
+    /// For a filesystem corpus, the path on disk with no prefix dropped. Empty
+    /// for walk errors, whose message names the path when it is known.
     pub path: PathBuf,
+    /// Whether the walk or the read failed.
     pub reason: IndexSkipReason,
 }
 
+/// Why a document was left out of the index.
+///
+/// Errors are kept as text so that reports can be cloned and compared.
+///
+/// ```
+/// use std::io::ErrorKind;
+/// use repo_reaper_corpus::{FileSystemIndexCorpus, IndexCorpus, IndexSkipReason};
+///
+/// let dir = tempfile::tempdir()?;
+/// std::fs::write(dir.path().join("data.bin"), [1, 0, 2])?;
+///
+/// let scan = FileSystemIndexCorpus::new(dir.path(), Some(dir.path())).scan();
+/// let reason = &scan.skipped_documents[0].reason;
+/// assert!(matches!(reason, IndexSkipReason::Read { kind: ErrorKind::InvalidData, .. }));
+/// assert_eq!(
+///     reason.to_string(),
+///     "failed to read document: InvalidData: binary file contains a NUL byte"
+/// );
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IndexSkipReason {
+    /// The walk could not list an entry, such as a missing root or a directory
+    /// without read permission.
     #[error("failed to walk corpus: {message}")]
-    Walk { message: String },
+    Walk {
+        /// Text of the walk error.
+        message: String,
+    },
+    /// The file was listed but not read as text.
     #[error("failed to read document: {kind:?}: {message}")]
     Read {
+        /// Kind of the I/O error. `InvalidData` means the file is not UTF-8 or
+        /// contains a NUL byte.
         kind: io::ErrorKind,
+        /// Text of the I/O error.
         message: String,
     },
 }
 
+/// What [`IndexCorpus::process`] indexed and skipped.
+///
+/// ```
+/// use repo_reaper_corpus::{FileSystemIndexCorpus, IndexCorpus};
+///
+/// let dir = tempfile::tempdir()?;
+/// std::fs::write(dir.path().join("a.rs"), "fn a() {}")?;
+/// std::fs::write(dir.path().join("data.bin"), [0u8; 4])?;
+///
+/// let corpus = FileSystemIndexCorpus::new(dir.path(), Some(dir.path()));
+/// let report = corpus.process(|doc| doc.path, drop);
+/// assert_eq!(report.indexed_document_count, 1);
+/// assert_eq!(report.skipped_documents[0].path, dir.path().join("data.bin"));
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexBuildReport {
+    /// Number of documents passed to `consume`.
     pub indexed_document_count: usize,
+    /// Documents left out. A filesystem corpus lists walk errors before read
+    /// errors.
     pub skipped_documents: Vec<SkippedDocument>,
 }
 
 impl IndexBuildReport {
+    /// Number of documents that could not be walked or read.
+    ///
+    /// ```
+    /// use repo_reaper_corpus::{IndexBuildReport, IndexSkipReason, SkippedDocument};
+    ///
+    /// let report = IndexBuildReport {
+    ///     indexed_document_count: 7,
+    ///     skipped_documents: vec![SkippedDocument {
+    ///         path: "secret.txt".into(),
+    ///         reason: IndexSkipReason::Read {
+    ///             kind: std::io::ErrorKind::PermissionDenied,
+    ///             message: "permission denied".to_owned(),
+    ///         },
+    ///     }],
+    /// };
+    /// assert_eq!(report.skipped_document_count(), 1);
+    /// ```
     pub fn skipped_document_count(&self) -> usize {
         self.skipped_documents.len()
     }
 }
 
+/// A source of documents to index.
+///
+/// The scan order decides document IDs, so it should be the same on every scan
+/// of the same input.
+///
+/// ```
+/// use repo_reaper_corpus::{IndexCorpus, IndexCorpusDocument, IndexCorpusScan};
+///
+/// struct Snippets(Vec<(&'static str, &'static str)>);
+///
+/// impl IndexCorpus for Snippets {
+///     fn scan(&self) -> IndexCorpusScan {
+///         let documents = self.0.iter().map(|&(path, text)| IndexCorpusDocument {
+///             path: path.into(),
+///             content: text.to_owned(),
+///             file_size_bytes: text.len() as u64,
+///         });
+///         IndexCorpusScan { documents: documents.collect(), skipped_documents: vec![] }
+///     }
+/// }
+///
+/// let corpus = Snippets(vec![("a.rs", "fn a() {}"), ("b.rs", "")]);
+/// let mut sizes = Vec::new();
+/// let report = corpus.process(|doc| doc.file_size_bytes, |size| sizes.push(size));
+/// assert_eq!(sizes, [9, 0]);
+/// assert_eq!(report.indexed_document_count, 2);
+/// ```
 pub trait IndexCorpus {
+    /// Read the whole corpus into memory.
+    ///
+    /// Failures do not stop the scan. They are listed in
+    /// [`IndexCorpusScan::skipped_documents`].
+    ///
+    /// ```
+    /// use repo_reaper_corpus::{FileSystemIndexCorpus, IndexCorpus};
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("b.rs"), "second")?;
+    /// std::fs::write(dir.path().join("a.rs"), "first")?;
+    ///
+    /// let scan = FileSystemIndexCorpus::new(dir.path(), Some(dir.path())).scan();
+    /// let text: Vec<_> = scan.documents.iter().map(|doc| doc.content.as_str()).collect();
+    /// assert_eq!(text, ["first", "second"]);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     fn scan(&self) -> IndexCorpusScan;
 
     /// Map documents independently and consume successful results in scan order.
-    /// Custom corpora can override this to avoid keeping the full source in memory.
+    ///
+    /// `map` may run on several threads at once. `consume` sees one result at a
+    /// time. The default calls [`scan`](Self::scan) and runs both on the calling
+    /// thread. Custom corpora can override this to avoid keeping the full source
+    /// in memory.
+    ///
+    /// ```
+    /// use repo_reaper_corpus::{FileSystemIndexCorpus, IndexCorpus};
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "one two")?;
+    /// std::fs::write(dir.path().join("b.txt"), "three")?;
+    ///
+    /// let corpus = FileSystemIndexCorpus::new(dir.path(), Some(dir.path()));
+    /// let mut words = Vec::new();
+    /// let report = corpus.process(
+    ///     |doc| doc.content.split_whitespace().count(),
+    ///     |count| words.push(count),
+    /// );
+    /// assert_eq!(words, [2, 1]);
+    /// assert_eq!(report.indexed_document_count, 2);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     fn process<T: Send>(
         &self,
         map: impl Fn(IndexCorpusDocument) -> T + Sync,
@@ -123,6 +392,28 @@ pub trait IndexCorpus {
     }
 }
 
+/// The UTF-8 text files under a directory.
+///
+/// Files are ordered by index key, compared component by component. `.git` is
+/// never entered and other hidden files are included. Inside a Git repository,
+/// ignored files are left out and not reported as skipped. A `.gitignore`
+/// outside a repository has no effect.
+///
+/// ```
+/// use repo_reaper_corpus::{FileSystemIndexCorpus, IndexCorpus};
+///
+/// let dir = tempfile::tempdir()?;
+/// std::fs::create_dir(dir.path().join(".git"))?;
+/// std::fs::write(dir.path().join(".gitignore"), "*.log\n")?;
+/// std::fs::write(dir.path().join("main.rs"), "fn main() {}")?;
+/// std::fs::write(dir.path().join("build.log"), "ok")?;
+///
+/// let scan = FileSystemIndexCorpus::new(dir.path(), Some(dir.path())).scan();
+/// let paths: Vec<_> = scan.documents.iter().map(|doc| doc.path.to_str()).collect();
+/// assert_eq!(paths, [Some(".gitignore"), Some("main.rs")]);
+/// assert_eq!(scan.skipped_document_count(), 0);
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug, Clone)]
 pub struct FileSystemIndexCorpus {
     root: PathBuf,
@@ -132,6 +423,27 @@ pub struct FileSystemIndexCorpus {
 }
 
 impl FileSystemIndexCorpus {
+    /// Describe the files under `root`, following gitignore rules.
+    ///
+    /// `drop_prefix` is removed from the start of each index key. A path that does
+    /// not start with it keeps its full form. Nothing is read until a scan, so a
+    /// missing `root` shows up as a skipped document.
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use repo_reaper_corpus::{FileSystemIndexCorpus, IndexCorpus};
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let file = dir.path().join("lib.rs");
+    /// std::fs::write(&file, "")?;
+    ///
+    /// let relative = FileSystemIndexCorpus::new(dir.path(), Some(dir.path())).scan();
+    /// assert_eq!(relative.documents[0].path, Path::new("lib.rs"));
+    ///
+    /// let full = FileSystemIndexCorpus::new(dir.path(), None::<&Path>).scan();
+    /// assert_eq!(full.documents[0].path, file);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn new(root: impl AsRef<Path>, drop_prefix: Option<impl AsRef<Path>>) -> Self {
         Self {
             root: root.as_ref().to_path_buf(),
@@ -141,11 +453,53 @@ impl FileSystemIndexCorpus {
         }
     }
 
+    /// Set whether Git's ignore rules apply. They do by default.
+    ///
+    /// This covers `.gitignore`, `.git/info/exclude` and the user's global excludes
+    /// file. `.git` itself is left out either way.
+    ///
+    /// ```
+    /// use repo_reaper_corpus::{FileSystemIndexCorpus, IndexCorpus};
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::create_dir(dir.path().join(".git"))?;
+    /// std::fs::write(dir.path().join(".gitignore"), "*.log\n")?;
+    /// std::fs::write(dir.path().join("build.log"), "ok")?;
+    ///
+    /// let corpus = FileSystemIndexCorpus::new(dir.path(), Some(dir.path()));
+    /// assert_eq!(corpus.scan().indexed_document_count(), 1);
+    /// let all = corpus.with_respect_gitignore(false);
+    /// assert_eq!(all.scan().indexed_document_count(), 2);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn with_respect_gitignore(mut self, respect_gitignore: bool) -> Self {
         self.respect_gitignore = respect_gitignore;
         self
     }
 
+    /// Leave out one file or directory, such as the index's own output.
+    ///
+    /// `path` must be written the way the walk writes it, starting with the same
+    /// `root`. It is compared as is, before any prefix is dropped. A second call
+    /// replaces the first.
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use repo_reaper_corpus::{FileSystemIndexCorpus, IndexCorpus};
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let output = dir.path().join("index");
+    /// std::fs::create_dir(&output)?;
+    /// std::fs::write(output.join("terms"), "generated")?;
+    /// std::fs::write(dir.path().join("lib.rs"), "fn lib() {}")?;
+    ///
+    /// let scan = FileSystemIndexCorpus::new(dir.path(), Some(dir.path()))
+    ///     .excluding(output)
+    ///     .scan();
+    /// assert_eq!(scan.indexed_document_count(), 1);
+    /// assert_eq!(scan.documents[0].path, Path::new("lib.rs"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn excluding(mut self, path: impl Into<PathBuf>) -> Self {
         self.excluded = Some(path.into());
         self
@@ -177,9 +531,29 @@ impl FileSystemIndexCorpus {
         })
     }
 
-    /// Visit each readable file with no ordering guarantee. Returning None
-    /// cancels the scan. Keep outputs small: only the source buffers are
-    /// released as each worker advances to the next file.
+    /// Map each readable file in parallel, or stop early.
+    ///
+    /// Visit each readable file with no ordering guarantee. Returning `None` from
+    /// `map` cancels the scan and makes the whole call return `None`. Files that
+    /// cannot be walked or read are left out without a report. Keep outputs small:
+    /// only the source buffers are released as each worker advances to the next
+    /// file.
+    ///
+    /// ```
+    /// use repo_reaper_corpus::FileSystemIndexCorpus;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "12")?;
+    /// std::fs::write(dir.path().join("b.txt"), "30")?;
+    /// let corpus = FileSystemIndexCorpus::new(dir.path(), Some(dir.path()));
+    ///
+    /// let numbers = corpus.try_map_files(|doc| doc.content.parse::<u32>().ok());
+    /// assert_eq!(numbers.map(|all| all.iter().sum()), Some(42));
+    ///
+    /// std::fs::write(dir.path().join("c.txt"), "not a number")?;
+    /// assert_eq!(corpus.try_map_files(|doc| doc.content.parse::<u32>().ok()), None);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn try_map_files<T: Send>(
         &self,
         map: impl Fn(IndexCorpusDocument) -> Option<T> + Sync,

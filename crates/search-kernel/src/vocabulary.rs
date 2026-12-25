@@ -6,6 +6,17 @@ use vstd::prelude::*;
 
 use crate::record_bit;
 
+/// A fixed-size set of words that can answer "maybe" but never misses a member.
+///
+/// It keeps only each word's first byte and its byte length modulo 16.
+///
+/// ```
+/// use repo_reaper_search_kernel::TermMask;
+///
+/// let mask: TermMask = ["parse", "token"].into_iter().collect();
+/// assert!(mask.may_contain(b"token"));
+/// assert!(!mask.may_contain(b"lexer"));
+/// ```
 pub struct TermMask {
     rows: [u16; 256],
 }
@@ -46,6 +57,15 @@ fn location(word: &[u8]) -> (usize, u16) {
 
 #[cfg_attr(verus_only, verus_verify)]
 impl TermMask {
+    /// Creates a mask that rejects every word.
+    ///
+    /// ```
+    /// use repo_reaper_search_kernel::TermMask;
+    ///
+    /// let mask = TermMask::empty();
+    /// assert!(!mask.may_contain(b"parse"));
+    /// assert!(!mask.may_contain(b""));
+    /// ```
     #[cfg_attr(verus_only, verus_spec(out =>
         ensures forall|i: int, n: u16| 0 <= i < 256 && n < 16 ==> !#[trigger] out.bit(i,n),
     ))]
@@ -60,6 +80,15 @@ impl TermMask {
         out
     }
 
+    /// Adds a word. Words cannot be removed.
+    ///
+    /// ```
+    /// use repo_reaper_search_kernel::TermMask;
+    ///
+    /// let mut mask = TermMask::empty();
+    /// mask.insert(b"parse");
+    /// assert!(mask.may_contain(b"parse"));
+    /// ```
     #[inline]
     #[cfg_attr(verus_only, verus_spec(
         ensures
@@ -73,6 +102,17 @@ impl TermMask {
         self.rows[i] = record_bit(self.rows[i], n);
     }
 
+    /// Returns whether `word` may have been inserted. `false` is definite.
+    ///
+    /// ```
+    /// use repo_reaper_search_kernel::TermMask;
+    ///
+    /// let mut mask = TermMask::empty();
+    /// mask.insert(b"parse");
+    /// assert!(!mask.may_contain(b"parser"));
+    /// // The same first byte and length share a bit, so confirm hits exactly.
+    /// assert!(mask.may_contain(b"print"));
+    /// ```
     #[inline]
     #[cfg_attr(verus_only, verus_spec(out => ensures out == self.permits(word@),))]
     pub fn may_contain(&self, word: &[u8]) -> bool {

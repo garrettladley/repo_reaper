@@ -1,28 +1,133 @@
+//! Skip tables for compressed postings, and a comparison of list intersection
+//! with and without skipping.
+//!
+//! ```
+//! use repo_reaper_inverted_file::skips::SkipTable;
+//!
+//! // Eight frequency-only postings for documents 0, 2, 4, ... 14.
+//! let mut encoded = vec![0, 1, 0];
+//! encoded.extend([2, 1, 0].repeat(7));
+//! let skips = SkipTable::build(&encoded, 8, 4)?;
+//!
+//! // Decoding can start at the fifth posting, 12 bytes in.
+//! assert_eq!(skips.pointers()[0].ordinal, 4);
+//! assert_eq!(skips.pointers()[0].byte_offset, 12);
+//! # Ok::<(), repo_reaper_inverted_file::compression::CompressionError>(())
+//! ```
+
 use repo_reaper_types::DocId;
 
 use crate::compression::{CompressionError, decode_header, decode_u32};
 
+/// A place where decoding can resume in the middle of a posting list.
+///
+/// It marks the start of a block. To resume, decode from `byte_offset` and add
+/// the first document gap to `previous_doc_id`.
+///
+/// ```
+/// use repo_reaper_inverted_file::skips::SkipTable;
+///
+/// // Eight frequency-only postings for documents 0, 2, 4, ... 14.
+/// let mut encoded = vec![0, 1, 0];
+/// encoded.extend([2, 1, 0].repeat(7));
+/// let pointer = SkipTable::build(&encoded, 8, 3)?.pointers()[0];
+///
+/// assert_eq!(pointer.ordinal, 3);
+/// assert_eq!(pointer.byte_offset, 9);
+/// // The fourth posting is document 6: the previous ID plus the stored gap.
+/// let gap = u32::from(encoded[pointer.byte_offset]);
+/// assert_eq!(pointer.previous_doc_id.as_u32() + gap, 6);
+/// # Ok::<(), repo_reaper_inverted_file::compression::CompressionError>(())
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SkipPointer {
+    /// Last document before the block, always equal to `previous_doc_id`. It is not
+    /// the first document of the block.
     pub target_doc_id: DocId,
+    /// Offset of the block's first posting, in bytes from the start of the list.
     pub byte_offset: usize,
+    /// 0-based index of the block's first posting, a multiple of the block size.
     pub ordinal: usize,
+    /// Last document before the block, to which the block's first gap is added.
     pub previous_doc_id: DocId,
 }
 
+/// Entry points into a compressed posting list, one per block after the first.
+///
+/// The first block needs no pointer because it starts at byte zero.
+///
+/// ```
+/// use repo_reaper_inverted_file::skips::SkipTable;
+///
+/// // Eight frequency-only postings for documents 0, 2, 4, ... 14.
+/// let mut encoded = vec![0, 1, 0];
+/// encoded.extend([2, 1, 0].repeat(7));
+/// let skips = SkipTable::build(&encoded, 8, 3)?;
+///
+/// let ordinals: Vec<_> = skips.pointers().iter().map(|pointer| pointer.ordinal).collect();
+/// assert_eq!(ordinals, [3, 6]);
+/// # Ok::<(), repo_reaper_inverted_file::compression::CompressionError>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkipTable {
     pointers: Vec<SkipPointer>,
     block_size: usize,
 }
 
+/// Number of ID pairs compared while intersecting two lists.
+///
+/// The look-ahead reads made while skipping are not counted, so
+/// `inspected_with_skips` understates the work of the skipping strategy.
+///
+/// ```
+/// use repo_reaper_inverted_file::skips::intersect_doc_ids_with_optional_skips;
+/// use repo_reaper_types::DocId;
+///
+/// let left: Vec<_> = (0..100).map(DocId::from_u32).collect();
+/// let right = [DocId::from_u32(90)];
+/// let (_, stats) = intersect_doc_ids_with_optional_skips(&left, &right, true);
+///
+/// // One step at a time visits IDs 0 to 90. Skipping visits 0, then 81 to 90.
+/// assert_eq!(stats.inspected_without_skips, 91);
+/// assert_eq!(stats.inspected_with_skips, 11);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IntersectionStats {
+    /// Pairs compared when advancing one ID at a time.
     pub inspected_without_skips: usize,
+    /// Pairs compared when skipping. Equals the other count if skips were disabled.
     pub inspected_with_skips: usize,
 }
 
 impl SkipTable {
+    /// Scans the first `doc_count` postings of `encoded` and records the start of
+    /// every block of `block_size` postings after the first.
+    ///
+    /// `encoded` uses the format of
+    /// [`CompressedPostingList`](crate::compression::CompressedPostingList).
+    /// Positions are read and discarded. A list with at most `block_size` postings
+    /// has no pointers.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompressionError::EmptyBlock`] if `block_size` is zero. Damaged
+    /// postings fail as in
+    /// [`decode_postings`](crate::compression::decode_postings).
+    ///
+    /// ```
+    /// use repo_reaper_inverted_file::compression::CompressionError;
+    /// use repo_reaper_inverted_file::skips::SkipTable;
+    ///
+    /// // Eight frequency-only postings for documents 0, 2, 4, ... 14.
+    /// let mut encoded = vec![0, 1, 0];
+    /// encoded.extend([2, 1, 0].repeat(7));
+    /// let skips = SkipTable::build(&encoded, 8, 4)?;
+    /// assert_eq!(skips.pointers().len(), 1);
+    /// assert_eq!(skips.pointers()[0].byte_offset, 12);
+    ///
+    /// assert_eq!(SkipTable::build(&encoded, 8, 0), Err(CompressionError::EmptyBlock));
+    /// # Ok::<(), CompressionError>(())
+    /// ```
     pub fn build(
         encoded: &[u8],
         doc_count: usize,
@@ -69,15 +174,65 @@ impl SkipTable {
         })
     }
 
+    /// Returns the block starts in list order, without the first block.
+    ///
+    /// ```
+    /// use repo_reaper_inverted_file::skips::SkipTable;
+    ///
+    /// // Eight frequency-only postings for documents 0, 2, 4, ... 14.
+    /// let mut encoded = vec![0, 1, 0];
+    /// encoded.extend([2, 1, 0].repeat(7));
+    /// let skips = SkipTable::build(&encoded, 8, 3)?;
+    ///
+    /// let offsets: Vec<_> = skips.pointers().iter().map(|pointer| pointer.byte_offset).collect();
+    /// assert_eq!(offsets, [9, 18]);
+    /// # Ok::<(), repo_reaper_inverted_file::compression::CompressionError>(())
+    /// ```
     pub fn pointers(&self) -> &[SkipPointer] {
         &self.pointers
     }
 
+    /// Returns the number of postings per block. The last block may be shorter.
+    ///
+    /// ```
+    /// use repo_reaper_inverted_file::skips::SkipTable;
+    ///
+    /// // Two postings, for documents 4 and 6.
+    /// let skips = SkipTable::build(&[4, 1, 0, 2, 1, 0], 2, 128)?;
+    /// assert_eq!(skips.block_size(), 128);
+    /// assert!(skips.pointers().is_empty());
+    /// # Ok::<(), repo_reaper_inverted_file::compression::CompressionError>(())
+    /// ```
     pub fn block_size(&self) -> usize {
         self.block_size
     }
 }
 
+/// Returns the IDs present in both lists, in ascending order, and the number of
+/// comparisons made.
+///
+/// Both lists must be strictly ascending. This is not checked, and unsorted input
+/// can lose matches. `use_skips` changes the comparison count, not the matches.
+///
+/// With `use_skips`, the list that is behind jumps ahead in blocks of about the
+/// square root of the longer list's length. The one-step intersection also runs, to
+/// provide [`IntersectionStats::inspected_without_skips`], so this measures the
+/// strategy rather than saving time. It does not use a [`SkipTable`].
+///
+/// ```
+/// use repo_reaper_inverted_file::skips::intersect_doc_ids_with_optional_skips;
+/// use repo_reaper_types::DocId;
+///
+/// let ids = |range: std::ops::Range<u32>| range.map(DocId::from_u32).collect::<Vec<_>>();
+/// let (left, right) = (ids(0..100), ids(97..200));
+///
+/// let (matches, stats) = intersect_doc_ids_with_optional_skips(&left, &right, true);
+/// assert_eq!(matches, ids(97..100));
+/// assert!(stats.inspected_with_skips < stats.inspected_without_skips);
+///
+/// let (linear, _) = intersect_doc_ids_with_optional_skips(&left, &right, false);
+/// assert_eq!(linear, matches);
+/// ```
 pub fn intersect_doc_ids_with_optional_skips(
     left: &[DocId],
     right: &[DocId],

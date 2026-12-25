@@ -1217,6 +1217,7 @@ dependencies = [
  "ignore",
  "memchr",
  "quickcheck",
+ "tempfile",
  "tracing",
 ]
 
@@ -1353,9 +1354,13 @@ name = "repo-reaper-reader"
 version = "0.1.0"
 dependencies = [
  "repo-reaper-documents",
+ "repo-reaper-index",
  "repo-reaper-postings",
+ "repo-reaper-tokenizer",
  "repo-reaper-types",
+ "rust-stemmers",
  "serde",
+ "tempfile",
 ]
 
 [[package]]

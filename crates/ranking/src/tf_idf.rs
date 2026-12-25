@@ -1,3 +1,39 @@
+//! TF-IDF with term frequency normalized by document length.
+//!
+//! ```
+//! # use std::{convert::Infallible, path::Path};
+//! # use repo_reaper_index::InvertedIndex;
+//! # use repo_reaper_query::AnalyzedQuery;
+//! # use repo_reaper_reader::IndexMode;
+//! # use repo_reaper_tokenizer::Config;
+//! # use rust_stemmers::{Algorithm, Stemmer};
+//! # let config = Config {
+//! #     n_grams: 1,
+//! #     stemmer: Stemmer::create(Algorithm::English),
+//! #     stop_words: Default::default(),
+//! # };
+//! # let build_index = |files: &[(&str, &str)], mode| {
+//! #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+//! #     let read = |path: &Path| {
+//! #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+//! #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+//! #     };
+//! #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+//! #     index
+//! # };
+//! use repo_reaper_ranking::RankingAlgo;
+//!
+//! // "token" is half of a.txt but only a quarter of b.txt.
+//! let index = build_index(
+//!     &[("a.txt", "token lock"), ("b.txt", "token lock lock lock")],
+//!     IndexMode::Plain,
+//! );
+//! let query = AnalyzedQuery::new("token", &config);
+//! let hits = RankingAlgo::TFIDF.rank(&index, &query, 10).unwrap().0;
+//! assert_eq!(hits[0].doc_path, Path::new("a.txt"));
+//! assert!(hits[0].score > hits[1].score);
+//! ```
+
 use repo_reaper_postings::PostingList;
 use repo_reaper_query::{AnalyzedQuery, QueryTerm};
 use repo_reaper_reader::{RankedIndexReader, idf};
@@ -5,6 +41,46 @@ use repo_reaper_types::Term;
 
 use crate::{ScoreAccumulator, scorer::Scorer};
 
+/// Scores each term as query weight times `term frequency / document length` times IDF.
+///
+/// Unlike BM25, repeated occurrences do not saturate.
+///
+/// ```
+/// # use std::{convert::Infallible, path::Path};
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_query::AnalyzedQuery;
+/// # use repo_reaper_reader::IndexMode;
+/// # use repo_reaper_tokenizer::Config;
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: Default::default(),
+/// # };
+/// # let build_index = |files: &[(&str, &str)], mode| {
+/// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+/// #     let read = |path: &Path| {
+/// #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+/// #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+/// #     };
+/// #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+/// #     index
+/// # };
+/// use repo_reaper_ranking::{ScoreAccumulator, Scorer, TFIDF};
+/// use repo_reaper_reader::idf;
+///
+/// let index = build_index(&[("a.txt", "token lock"), ("b.txt", "lock")], IndexMode::Plain);
+/// let query = AnalyzedQuery::new("token", &config);
+/// let mut scores = ScoreAccumulator::default();
+/// for (term, info) in query.terms() {
+///     let postings = index.get_postings(term).unwrap();
+///     TFIDF.score(&index, &query, term, *info, postings, &mut scores);
+/// }
+///
+/// // "token" is one of two tokens in a.txt, and occurs in one of two files.
+/// let id = index.doc_id(Path::new("a.txt")).unwrap();
+/// assert_eq!(scores.get(&id), Some(&(0.5 * idf(2, 1))));
+/// ```
 pub struct TFIDF;
 
 impl TFIDF {

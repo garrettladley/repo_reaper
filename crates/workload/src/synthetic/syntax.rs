@@ -12,6 +12,8 @@ pub(super) struct Syntax {
 // literal syntax once per statement avoids a search/replace for placeholders.
 macro_rules! syntax {
     ($($language:literal, $ext:literal, $line:literal;)+) => {
+        /// Languages that cases and tasks cycle through, as used in
+        /// [`Case::language`](super::Case::language).
         pub const LANGUAGES: &[&str] = &[$($language,)+];
         pub(super) const SYNTAX: &[Syntax] = &[$(Syntax {
             ext: $ext,

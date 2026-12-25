@@ -77,8 +77,31 @@ verus! {
     }
 }
 
-/// Choose the longest literal required by concatenation and nonempty
-/// repetition. Alternatives need not share any nonempty literal.
+/// Returns the longest single [`Shape::Literal`] that occurs in every match of `shape`.
+///
+/// Looks inside concatenations and repetitions. Equally long literals resolve to the last one. The result is
+/// empty when nothing is found.
+///
+/// The result can be shorter than what matches really share: neighbouring literals are not joined, and an
+/// [`Shape::Alternate`] contributes nothing, even if its branches agree.
+///
+/// ```
+/// use repo_reaper_plan_kernel::{Shape, required_literal};
+///
+/// let literal = |text: &str| Shape::Literal(text.chars().collect());
+///
+/// // The regex `(?s)fn .*(_test)+`.
+/// let shape = Shape::Concat(vec![
+///     literal("fn "),
+///     Shape::Opaque,
+///     Shape::AtLeastOnce(Box::new(literal("_test"))),
+/// ]);
+/// assert_eq!(required_literal(&shape), ['_', 't', 'e', 's', 't']);
+///
+/// // Either branch may match, so neither literal is required.
+/// let either = Shape::Alternate(vec![literal("read"), literal("write")]);
+/// assert!(required_literal(&either).is_empty());
+/// ```
 #[cfg_attr(verus_only, verus_spec(word =>
     ensures forall|text:Seq<char>| #[trigger] matches(*shape,text) ==> occurs(word@,text),
     decreases shape,

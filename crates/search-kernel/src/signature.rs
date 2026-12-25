@@ -43,8 +43,19 @@ verus! {
     }
 }
 
-/// Fold a precomputed key into any nonempty slice. Power-of-two lengths
-/// give the best distribution, but are unnecessary for correctness.
+/// Adds a precomputed key to a document's signature.
+///
+/// The key folds into any nonempty slice and sets one bit. Power-of-two lengths give the
+/// best distribution, but are unnecessary for correctness. An empty slice stays empty.
+///
+/// ```
+/// use repo_reaper_search_kernel::{mark_key, may_have_key};
+///
+/// let mut words = [0; 64];
+/// mark_key(&mut words, 0x1234);
+/// assert!(may_have_key(&words, 0x1234));
+/// assert_eq!(words.iter().map(|word| word.count_ones()).sum::<u32>(), 1);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(
     ensures
@@ -70,6 +81,24 @@ pub fn mark_key(words: &mut [u16], key: u16) {
     }
 }
 
+/// Returns whether `key` may have been added to the signature.
+///
+/// `false` is definite. `true` can be a collision with another key, and is always the
+/// answer for an empty slice, which means "unknown". A slice of 4096 words gives every
+/// key its own bit.
+///
+/// ```
+/// use repo_reaper_search_kernel::{mark_key, may_have_key};
+///
+/// let mut words = [0; 64];
+/// assert!(!may_have_key(&words, 7));
+/// mark_key(&mut words, 7);
+/// assert!(may_have_key(&words, 7));
+/// // With 64 words, keys that agree in their low ten bits share a bit.
+/// assert!(may_have_key(&words, 7 + 1024));
+///
+/// assert!(may_have_key(&[], 7));
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out => ensures out == possible(words@,key),))]
 pub fn may_have_key(words: &[u16], key: u16) -> bool {
@@ -81,7 +110,19 @@ pub fn may_have_key(words: &[u16], key: u16) -> bool {
     words[at] & (1u16 << (key & 15)) != 0
 }
 
-/// The same three UTF-8 bytes always request the same bit in a document.
+/// Hashes three consecutive bytes to a signature key.
+///
+/// The same three UTF-8 bytes always request the same bit in a document. Different
+/// triples can share a key.
+///
+/// ```
+/// use repo_reaper_search_kernel::{may_have_key, record_windows, triple_key};
+///
+/// let mut words = [0; 4096];
+/// record_windows(&mut words, b"fn main");
+/// assert!(may_have_key(&words, triple_key(b'm', b'a', b'i')));
+/// assert!(!may_have_key(&words, triple_key(b'i', b'a', b'm')));
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out => ensures out == gram(a,b,c),))]
 pub fn triple_key(a: u8, b: u8, c: u8) -> u16 {
@@ -89,7 +130,18 @@ pub fn triple_key(a: u8, b: u8, c: u8) -> u16 {
     (pack.wrapping_mul(0x9e37_79b1) >> 16) as u16
 }
 
-/// Fold two consecutive triples into one additional membership test.
+/// Combines the keys of two adjacent triples into one key for all six bytes.
+///
+/// This gives a longer literal one additional membership test. The order of the
+/// arguments matters: `left` covers the first three bytes.
+///
+/// ```
+/// use repo_reaper_search_kernel::six_key;
+///
+/// // `left` rotates by five bits before the exclusive or.
+/// assert_eq!(six_key(1, 2), 32 ^ 2);
+/// assert_eq!(six_key(2, 1), 64 ^ 1);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out => ensures out == join(left,right),))]
 pub fn six_key(left: u16, right: u16) -> u16 {
@@ -97,8 +149,24 @@ pub fn six_key(left: u16, right: u16) -> u16 {
     (((wide << 5) | (wide >> 11)) as u16) ^ right
 }
 
-/// Cover every three- and six-byte window in one pass. Keep the previous
-/// three keys in registers to avoid a second hash or a second scan.
+/// Adds every three- and six-byte window of `bytes` to a document's signature.
+///
+/// One pass keeps the previous three keys in registers to avoid a second hash or a second
+/// scan. Existing keys are kept. Inputs shorter than three bytes add nothing, so do not
+/// use the signature to reject shorter literals.
+///
+/// ```
+/// use repo_reaper_search_kernel::{may_have_key, record_windows, six_key, triple_key};
+///
+/// let mut words = [0; 4096];
+/// record_windows(&mut words, b"fn search()");
+///
+/// let [sea, rch] = [b"sea", b"rch"].map(|&[a, b, c]| triple_key(a, b, c));
+/// assert!(may_have_key(&words, sea) && may_have_key(&words, rch));
+/// assert!(may_have_key(&words, six_key(sea, rch)));
+/// // Both triples occur, but never as "rchsea".
+/// assert!(!may_have_key(&words, six_key(rch, sea)));
+/// ```
 #[cfg_attr(verus_only, verus_spec(
     ensures
         final(words).len() == old(words).len(),

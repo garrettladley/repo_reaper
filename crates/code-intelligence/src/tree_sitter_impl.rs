@@ -5,25 +5,54 @@ use tree_sitter::{Language, Parser, Query, QueryCursor, StreamingIterator};
 
 use super::CodeIntelligence;
 
+/// Why a grammar could not be prepared or a file could not be parsed.
+///
+/// Syntax errors in the source are not reported here: tree-sitter recovers and
+/// [`extract`] returns what it could match.
+///
+/// ```
+/// use repo_reaper_code_intelligence::CodeIntelligenceError;
+/// use repo_reaper_types::FileType;
+///
+/// let error = CodeIntelligenceError::Parse {
+///     file_type: FileType::Rust,
+/// };
+/// assert_eq!(error.to_string(), "failed to parse Rust source");
+/// ```
 #[derive(Debug, thiserror::Error)]
 pub enum CodeIntelligenceError {
+    /// The file type has no grammar. This crate does not return it: [`extract`]
+    /// gives `Ok(None)` and [`compile_language_query`] gives `Ok(())` instead.
     #[error("unsupported tree-sitter language: {0:?}")]
     UnsupportedLanguage(FileType),
+    /// The grammar's ABI version is incompatible with the linked tree-sitter.
     #[error("failed to configure tree-sitter parser for {file_type:?}: {source}")]
     ParserLanguage {
+        /// The language whose grammar was rejected.
         file_type: FileType,
+        /// The version mismatch reported by tree-sitter.
         source: tree_sitter::LanguageError,
     },
+    /// The parser stopped without producing a tree.
     #[error("failed to parse {file_type:?} source")]
-    Parse { file_type: FileType },
+    Parse {
+        /// The language used for the attempt.
+        file_type: FileType,
+    },
+    /// A bundled query does not match its grammar.
     #[error("failed to compile {file_type:?} tree-sitter query: {message}")]
     Query {
+        /// The language whose query was rejected.
         file_type: FileType,
+        /// The formatted tree-sitter error, with its position in the query.
         message: String,
     },
+    /// A captured byte range was not valid UTF-8.
     #[error("tree-sitter captured invalid utf-8 for {file_type:?}: {source}")]
     CaptureText {
+        /// The language of the parsed file.
         file_type: FileType,
+        /// Where decoding failed, relative to the start of the capture.
         source: Utf8Error,
     },
 }
@@ -101,6 +130,60 @@ thread_local! {
     static WORKER: Cell<Option<Worker>> = const {Cell::new(None)};
 }
 
+/// Parses `content` and returns its symbols, imports, comments and strings.
+///
+/// Returns `Ok(None)` when `file_type` has no grammar. Rust, Python, JavaScript,
+/// TypeScript, Go and Markdown have one. `path` is never opened. Only its
+/// extension matters, and only for TypeScript: `.tsx` and `.jsx`, in any case,
+/// select the TSX grammar.
+///
+/// Text keeps its delimiters, such as `//` or quotes, and is trimmed of
+/// surrounding whitespace. Spans are 0-based, end-exclusive byte offsets into
+/// `content` and cover the text before trimming. Source with syntax errors still
+/// yields the features that could be matched.
+///
+/// In Markdown, `#` headings are symbols and fenced code blocks are strings. A
+/// frontmatter block opened by `---` on the first line is added last, without
+/// its fences. It is recognized only with `\n` line endings.
+///
+/// The first call for a language compiles its query. Later calls reuse it, and
+/// each thread reuses its parser.
+///
+/// ```
+/// use std::path::Path;
+///
+/// use repo_reaper_code_intelligence::extract;
+/// use repo_reaper_types::{DocumentField, FileType};
+///
+/// let source = "import os\n\ndef load():\n    return 'data'\n";
+/// let parsed = extract(FileType::Python, Path::new("app.py"), source)?
+///     .expect("Python has a grammar");
+///
+/// let found: Vec<_> = parsed
+///     .features()
+///     .iter()
+///     .map(|feature| (feature.field, feature.text.as_str()))
+///     .collect();
+/// assert_eq!(
+///     found,
+///     [
+///         (DocumentField::Import, "import os"),
+///         (DocumentField::Symbol, "load"),
+///         (DocumentField::StringLiteral, "'data'"),
+///     ]
+/// );
+///
+/// let span = parsed.features()[1].span.expect("parsed features have spans");
+/// assert_eq!(&source[span.start..span.end], "load");
+///
+/// assert_eq!(extract(FileType::Toml, Path::new("Cargo.toml"), "[package]")?, None);
+/// # Ok::<(), repo_reaper_code_intelligence::CodeIntelligenceError>(())
+/// ```
+///
+/// # Errors
+///
+/// Fails if the bundled query or grammar cannot be loaded, if the parser yields
+/// no tree, or if a capture is not valid UTF-8.
 #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.syntax.parse", level = "debug", skip_all, fields(language = ?file_type, bytes = content.len())))]
 pub fn extract(
     file_type: FileType,
@@ -126,6 +209,25 @@ pub fn extract(
     Ok(Some(CodeIntelligence::new(fields)))
 }
 
+/// Compiles the bundled query for `file_type`, so a broken one fails early.
+///
+/// The result is cached for the process and shared with [`extract`]. File types
+/// without a grammar return `Ok(())`. For TypeScript this checks the plain
+/// grammar, not the separate TSX one.
+///
+/// ```
+/// use repo_reaper_code_intelligence::compile_language_query;
+/// use repo_reaper_types::FileType;
+///
+/// for file_type in [FileType::Rust, FileType::Go, FileType::Toml] {
+///     assert_eq!(compile_language_query(file_type)?, ());
+/// }
+/// # Ok::<(), repo_reaper_code_intelligence::CodeIntelligenceError>(())
+/// ```
+///
+/// # Errors
+///
+/// Returns [`CodeIntelligenceError::Query`] when the query does not match its grammar.
 pub fn compile_language_query(file_type: FileType) -> Result<(), CodeIntelligenceError> {
     grammar_for(file_type, Path::new(""))?;
     Ok(())

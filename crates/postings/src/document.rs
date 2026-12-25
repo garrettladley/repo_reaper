@@ -18,8 +18,32 @@ use serde::{Deserialize, Serialize};
 
 mod wire;
 
+/// One term's occurrences in one document: its counts, and its positions in each field.
+///
 /// A posting preserves the full machine-word counts on disk and through
 /// its accessors. Positive counts normally fit alongside the field data.
+///
+/// [`TermBuilder`] makes postings with positions. [`unfielded`](Self::unfielded) makes one with only
+/// the counts. Deserializing a fielded posting checks its field order, positions and lengths.
+///
+/// ```
+/// use repo_reaper_postings::TermBuilder;
+/// use repo_reaper_types::DocumentField;
+///
+/// // "error" is the second of 2 file name tokens, and tokens 4 and 40 of 60 in the content.
+/// let mut builder = TermBuilder::default();
+/// builder.record(DocumentField::FileName, 1);
+/// builder.record(DocumentField::Content, 4);
+/// builder.record(DocumentField::Content, 40);
+/// let mut lengths = [0; DocumentField::ALL.len()];
+/// lengths[DocumentField::FileName as usize] = 2;
+/// lengths[DocumentField::Content as usize] = 60;
+/// let posting = builder.finish(62, &lengths);
+///
+/// assert_eq!((posting.length(), posting.term_freq()), (62, 3));
+/// assert_eq!(posting.field_term_freq(DocumentField::Content), 2);
+/// assert_eq!(posting.field_positions(DocumentField::Content).unwrap().positions(), [4, 40]);
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TermDocument(Storage);
 
@@ -300,6 +324,23 @@ impl TermDocument {
     }
 
     /// True when this term occurs among the first 32 content tokens.
+    ///
+    /// Always false for an unfielded posting, which has no positions.
+    ///
+    /// ```
+    /// # use repo_reaper_postings::TermBuilder;
+    /// # use repo_reaper_types::DocumentField;
+    ///
+    /// let at = |position| {
+    ///     let mut builder = TermBuilder::default();
+    ///     builder.record(DocumentField::Content, position);
+    ///     let mut lengths = [0; DocumentField::ALL.len()];
+    ///     lengths[DocumentField::Content as usize] = 100;
+    ///     builder.finish(100, &lengths)
+    /// };
+    /// assert!(at(31).in_opening_content());
+    /// assert!(!at(32).in_opening_content());
+    /// ```
     #[inline]
     pub fn in_opening_content(&self) -> bool {
         match &self.0 {
@@ -308,6 +349,13 @@ impl TermDocument {
         }
     }
 
+    /// Returns the length in tokens of the whole document, not just of the matched fields.
+    ///
+    /// ```
+    /// # use repo_reaper_postings::TermDocument;
+    /// let posting = TermDocument::unfielded(50, 4);
+    /// assert_eq!(posting.length(), 50);
+    /// ```
     #[inline]
     pub fn length(&self) -> usize {
         match &self.0 {
@@ -315,6 +363,22 @@ impl TermDocument {
             Storage::Wide(row, _) => row.length,
         }
     }
+    /// Returns how often the term occurs in the document, summed over its fields.
+    ///
+    /// ```
+    /// # use repo_reaper_postings::TermBuilder;
+    /// # use repo_reaper_types::DocumentField;
+    /// let mut builder = TermBuilder::default();
+    /// builder.record(DocumentField::FileName, 1);
+    /// builder.record(DocumentField::Content, 4);
+    /// builder.record(DocumentField::Content, 40);
+    /// let mut lengths = [0; DocumentField::ALL.len()];
+    /// lengths[DocumentField::FileName as usize] = 2;
+    /// lengths[DocumentField::Content as usize] = 60;
+    /// let posting = builder.finish(62, &lengths);
+    ///
+    /// assert_eq!(posting.term_freq(), 3);
+    /// ```
     #[inline]
     pub fn term_freq(&self) -> usize {
         match &self.0 {
@@ -327,21 +391,83 @@ impl TermDocument {
         }
     }
 
+    /// Makes a posting with counts but no fields or positions.
+    ///
+    /// `length` is the document's length in tokens. Neither count is checked against the other.
+    ///
+    /// ```
+    /// # use repo_reaper_postings::TermDocument;
+    /// let posting = TermDocument::unfielded(50, 4);
+    /// assert_eq!((posting.length(), posting.term_freq()), (50, 4));
+    /// assert_eq!(posting.matched_fields().count(), 0);
+    /// ```
     pub fn unfielded(length: usize, term_freq: usize) -> Self {
         Self::new(length, term_freq, FieldRows::Packed(Box::default()), false)
     }
 
+    /// Returns whether the posting records which fields the term occurs in.
+    ///
+    /// ```
+    /// # use repo_reaper_postings::TermDocument;
+    /// # use repo_reaper_postings::TermBuilder;
+    /// # use repo_reaper_types::DocumentField;
+    /// let mut builder = TermBuilder::default();
+    /// builder.record(DocumentField::Symbol, 0);
+    /// let mut lengths = [0; DocumentField::ALL.len()];
+    /// lengths[DocumentField::Symbol as usize] = 3;
+    /// let posting = builder.finish(3, &lengths);
+    ///
+    /// assert!(posting.is_fielded());
+    /// assert!(!TermDocument::unfielded(3, 1).is_fielded());
+    /// ```
     #[inline]
     pub fn is_fielded(&self) -> bool {
         !matches!(self.fields(),FieldRows::Packed(data) if data.is_empty())
     }
 
+    /// Iterates over the fields that contain the term, in [`DocumentField::ALL`] order.
+    ///
+    /// Each item is the field, the term's frequency in it and the field's length in tokens. An
+    /// unfielded posting yields nothing.
+    ///
+    /// ```
+    /// # use repo_reaper_postings::TermBuilder;
+    /// # use repo_reaper_types::DocumentField;
+    /// let mut builder = TermBuilder::default();
+    /// builder.record(DocumentField::FileName, 1);
+    /// builder.record(DocumentField::Content, 4);
+    /// builder.record(DocumentField::Content, 40);
+    /// let mut lengths = [0; DocumentField::ALL.len()];
+    /// lengths[DocumentField::FileName as usize] = 2;
+    /// lengths[DocumentField::Content as usize] = 60;
+    /// let posting = builder.finish(62, &lengths);
+    ///
+    /// assert_eq!(posting.matched_fields().collect::<Vec<_>>(), [
+    ///     (DocumentField::FileName, 1, 2),
+    ///     (DocumentField::Content, 2, 60),
+    /// ]);
+    /// ```
     #[inline]
     pub fn matched_fields(&self) -> impl Iterator<Item = (DocumentField, usize, usize)> + '_ {
         Summaries(self.fields().iter(self.high()))
     }
 
+    /// Returns whether the term occurs in the file name. False for an unfielded posting.
+    ///
     /// The file name precedes every other field. Inspect its ID without decoding positions.
+    ///
+    /// ```
+    /// # use repo_reaper_postings::TermBuilder;
+    /// # use repo_reaper_types::DocumentField;
+    ///
+    /// let found_in = |field| {
+    ///     let mut builder = TermBuilder::default();
+    ///     builder.record(field, 0);
+    ///     builder.finish(1, &[1; DocumentField::ALL.len()])
+    /// };
+    /// assert!(found_in(DocumentField::FileName).in_file_name());
+    /// assert!(!found_in(DocumentField::RelativePath).in_file_name());
+    /// ```
     #[inline]
     pub fn in_file_name(&self) -> bool {
         match self.fields() {
@@ -352,12 +478,48 @@ impl TermDocument {
         }
     }
 
+    /// Returns how often the term occurs in `field`.
+    ///
+    /// Returns 0 for a field without the term, and for every field of an unfielded posting.
+    ///
+    /// ```
+    /// # use repo_reaper_postings::TermBuilder;
+    /// # use repo_reaper_types::DocumentField;
+    /// let mut builder = TermBuilder::default();
+    /// builder.record(DocumentField::FileName, 1);
+    /// builder.record(DocumentField::Content, 4);
+    /// builder.record(DocumentField::Content, 40);
+    /// let mut lengths = [0; DocumentField::ALL.len()];
+    /// lengths[DocumentField::FileName as usize] = 2;
+    /// lengths[DocumentField::Content as usize] = 60;
+    /// let posting = builder.finish(62, &lengths);
+    ///
+    /// assert_eq!(posting.field_term_freq(DocumentField::Content), 2);
+    /// assert_eq!(posting.field_term_freq(DocumentField::Comment), 0);
+    /// ```
     pub fn field_term_freq(&self, field: DocumentField) -> usize {
         self.field_positions(field)
             .map_or(0, |list| list.gap_count() + 1)
     }
 
-    /// Length in a matched field. Consult document metadata for unmatched fields.
+    /// Returns the length in tokens of a matched `field`.
+    ///
+    /// Returns 0 for a field without the term, even if that field has tokens. Consult document
+    /// metadata for unmatched fields.
+    ///
+    /// ```
+    /// # use repo_reaper_postings::TermBuilder;
+    /// # use repo_reaper_types::DocumentField;
+    /// let mut builder = TermBuilder::default();
+    /// builder.record(DocumentField::Content, 4);
+    /// let mut lengths = [0; DocumentField::ALL.len()];
+    /// lengths[DocumentField::Content as usize] = 60;
+    /// lengths[DocumentField::Comment as usize] = 8;
+    /// let posting = builder.finish(68, &lengths);
+    ///
+    /// assert_eq!(posting.field_length(DocumentField::Content), 60);
+    /// assert_eq!(posting.field_length(DocumentField::Comment), 0); // 8 tokens, no match
+    /// ```
     pub fn field_length(&self, field: DocumentField) -> usize {
         self.fields()
             .iter(self.high())
@@ -365,6 +527,26 @@ impl TermDocument {
             .map_or(0, |p| p.length)
     }
 
+    /// Returns the term's 0-based token positions in `field`, in ascending order.
+    ///
+    /// Returns `None` for a field without the term, and for every field of an unfielded posting.
+    ///
+    /// ```
+    /// # use repo_reaper_postings::TermBuilder;
+    /// # use repo_reaper_types::DocumentField;
+    /// let mut builder = TermBuilder::default();
+    /// builder.record(DocumentField::FileName, 1);
+    /// builder.record(DocumentField::Content, 4);
+    /// builder.record(DocumentField::Content, 40);
+    /// let mut lengths = [0; DocumentField::ALL.len()];
+    /// lengths[DocumentField::FileName as usize] = 2;
+    /// lengths[DocumentField::Content as usize] = 60;
+    /// let posting = builder.finish(62, &lengths);
+    ///
+    /// let positions = posting.field_positions(DocumentField::Content).unwrap();
+    /// assert_eq!(positions.positions(), [4, 40]);
+    /// assert!(posting.field_positions(DocumentField::Comment).is_none());
+    /// ```
     #[inline]
     pub fn field_positions(&self, field: DocumentField) -> Option<PositionSlice<'_>> {
         self.fields()
@@ -416,6 +598,32 @@ fn widen(words: &mut Vec<u32>, at: usize, id: u32, last: u32, gaps: u32) {
 }
 
 /// Accumulates one term's positions while a document is analyzed.
+///
+/// Call [`record`](Self::record) for each occurrence, then [`finish`](Self::finish) once every field
+/// has been read and its length is known.
+///
+/// ```
+/// use repo_reaper_postings::TermBuilder;
+/// use repo_reaper_types::DocumentField;
+///
+/// let mut lengths = [0; DocumentField::ALL.len()];
+/// let mut builder = TermBuilder::default();
+/// for (field, text) in [
+///     (DocumentField::FileName, "parse rs"),
+///     (DocumentField::Content, "fn parse then parse again"),
+/// ] {
+///     for (position, token) in text.split(' ').enumerate() {
+///         lengths[field as usize] += 1;
+///         if token == "parse" {
+///             builder.record(field, position);
+///         }
+///     }
+/// }
+/// let posting = builder.finish(lengths.iter().sum(), &lengths);
+///
+/// assert_eq!((posting.length(), posting.term_freq()), (7, 3));
+/// assert_eq!(posting.field_positions(DocumentField::Content).unwrap().positions(), [1, 3]);
+/// ```
 #[derive(Default)]
 pub struct TermBuilder {
     runs: Runs,
@@ -426,7 +634,31 @@ pub struct TermBuilder {
 }
 
 impl TermBuilder {
-    /// Fields arrive consecutively and positions increase within a field.
+    /// Adds an occurrence at a 0-based token `position` in `field`.
+    ///
+    /// Fields arrive consecutively and positions increase within a field. Visit fields in
+    /// [`DocumentField::ALL`] order. Calls that break these rules can corrupt the posting, and only
+    /// some are caught by debug assertions.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `position` exceeds `u32::MAX`.
+    ///
+    /// ```
+    /// # use repo_reaper_postings::TermBuilder;
+    /// # use repo_reaper_types::DocumentField;
+    /// let mut builder = TermBuilder::default();
+    /// builder.record(DocumentField::FileName, 1);
+    /// builder.record(DocumentField::Content, 4);
+    /// builder.record(DocumentField::Content, 40);
+    /// let mut lengths = [0; DocumentField::ALL.len()];
+    /// lengths[DocumentField::FileName as usize] = 2;
+    /// lengths[DocumentField::Content as usize] = 60;
+    /// let posting = builder.finish(62, &lengths);
+    ///
+    /// assert_eq!(posting.field_positions(DocumentField::FileName).unwrap().positions(), [1]);
+    /// assert_eq!(posting.field_positions(DocumentField::Content).unwrap().positions(), [4, 40]);
+    /// ```
     #[inline]
     pub fn record(&mut self, field: DocumentField, position: usize) {
         let position = u32::try_from(position).expect("field exceeds the positional index range");
@@ -460,6 +692,31 @@ impl TermBuilder {
         }
     }
 
+    /// Builds the posting once all field lengths are known.
+    ///
+    /// `length` is the document's length in tokens. `lengths` holds each field's length in tokens,
+    /// indexed by `DocumentField as usize`. Every recorded position must be below its field's length,
+    /// and `length` must be at least the sum of the matched fields' lengths. Neither is checked here,
+    /// but deserialization rejects a posting that breaks either rule. A builder with no occurrences
+    /// gives an unfielded posting with a frequency of 0.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a recorded field has a length of 0 or more than 2^32 tokens.
+    ///
+    /// ```
+    /// # use repo_reaper_postings::TermBuilder;
+    /// # use repo_reaper_types::DocumentField;
+    /// let mut builder = TermBuilder::default();
+    /// builder.record(DocumentField::Symbol, 2);
+    /// let mut lengths = [0; DocumentField::ALL.len()];
+    /// lengths[DocumentField::Content as usize] = 60;
+    /// lengths[DocumentField::Symbol as usize] = 5;
+    /// let posting = builder.finish(65, &lengths);
+    ///
+    /// assert_eq!(posting.length(), 65);
+    /// assert_eq!(posting.matched_fields().collect::<Vec<_>>(), [(DocumentField::Symbol, 1, 5)]);
+    /// ```
     pub fn finish(
         self,
         length: usize,

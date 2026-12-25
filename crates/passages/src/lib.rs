@@ -2,6 +2,52 @@
 //!
 //! Each distinct query term earns its weight once in a focus window. The
 //! display budget favors following context, such as a declaration's body.
+//!
+//! Build one [`PassageQuery`] per search, then call [`PassageQuery::select`]
+//! on the text of each ranked file. The result borrows from that text.
+//!
+//! ```
+//! use repo_reaper_passages::PassageQuery;
+//! use repo_reaper_query::AnalyzedQuery;
+//! use repo_reaper_tokenizer::{Config, FieldAnalyzer};
+//!
+//! let source = "\
+//! fn connect() {}
+//!
+//! fn retry(backoff: Duration) {
+//!     sleep(backoff);
+//! }
+//!
+//! fn close() {}
+//! ";
+//! # use std::path::PathBuf;
+//! # use repo_reaper_index::InvertedIndex;
+//! # use repo_reaper_reader::IndexMode;
+//! # use rust_stemmers::{Algorithm, Stemmer};
+//! # let config = Config {
+//! #     n_grams: 1,
+//! #     stemmer: Stemmer::create(Algorithm::English),
+//! #     stop_words: Default::default(),
+//! # };
+//! # let index = InvertedIndex::try_from_paths(
+//! #     [PathBuf::from("src/net.rs")].into(),
+//! #     |_| Ok::<_, std::io::Error>(source.to_owned()),
+//! #     &config,
+//! #     IndexMode::Ranked,
+//! #     None,
+//! # )?;
+//! let query = AnalyzedQuery::new_code_search("retry backoff", &config);
+//! let passage = PassageQuery::new(&index, &query, &config)
+//!     .select(source, FieldAnalyzer::Code, 3)
+//!     .unwrap();
+//!
+//! assert_eq!((passage.start, passage.end), (3, 5));
+//! assert_eq!(
+//!     passage.content,
+//!     "fn retry(backoff: Duration) {\n    sleep(backoff);\n}\n"
+//! );
+//! # Ok::<(), std::io::Error>(())
+//! ```
 
 use std::{ops::ControlFlow, path::Path};
 
@@ -19,28 +65,128 @@ use repo_reaper_text_kernel::advance_line;
 use repo_reaper_tokenizer::{Config, FieldAnalyzer};
 use windows::Windows;
 
+/// Suggested line budget for one passage.
 pub const DEFAULT_LINES: usize = 21;
+/// Upper bound on the UTF-8 length of [`Passage::content`], whatever the line budget.
 pub const MAX_BYTES: usize = 4096;
 
 /// One contiguous slice. Lines are 1-based and inclusive. Byte offsets are
 /// 0-based with an exclusive end. CRLF and final newlines are preserved.
+///
+/// All positions are relative to the text given to [`PassageQuery::select`] or
+/// [`PassageQuery::select_in`], even when that text is a block of a larger file.
+///
+/// ```
+/// use repo_reaper_passages::PassageQuery;
+/// # use repo_reaper_query::AnalyzedQuery;
+/// # use repo_reaper_tokenizer::{Config, FieldAnalyzer};
+///
+/// let source = "open();\r\nretry();\r\nclose();\r\n";
+/// # use std::path::PathBuf;
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_reader::IndexMode;
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: Default::default(),
+/// # };
+/// # let index = InvertedIndex::try_from_paths(
+/// #     [PathBuf::from("src/net.rs")].into(),
+/// #     |_| Ok::<_, std::io::Error>(source.to_owned()),
+/// #     &config,
+/// #     IndexMode::Ranked,
+/// #     None,
+/// # )?;
+/// let query = AnalyzedQuery::new_code_search("retry", &config);
+/// let passage = PassageQuery::new(&index, &query, &config)
+///     .select(source, FieldAnalyzer::Code, 1)
+///     .unwrap();
+///
+/// assert_eq!((passage.start, passage.end), (2, 2));
+/// assert_eq!((passage.start_byte, passage.end_byte), (9, 19));
+/// assert_eq!(passage.content, "retry();\r\n");
+/// assert_eq!(passage.content, &source[passage.start_byte..passage.end_byte]);
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Passage<'s> {
+    /// First line, 1-based. Byte clipping can leave only part of it in `content`.
     pub start: usize,
+    /// Last line, 1-based and inclusive. It can be partial, like `start`.
     pub end: usize,
+    /// Offset of the first byte of `content`, always on a character boundary.
     pub start_byte: usize,
+    /// Offset just past the last byte of `content`.
     pub end_byte: usize,
+    /// The selected text, at most [`MAX_BYTES`] long.
     pub content: &'s str,
     /// Distinct term and source-location evidence before byte clipping.
+    ///
+    /// This is the summed weight of the focus window, which can be narrower
+    /// than the displayed lines. Zero means nothing matched. A referenced
+    /// location adds more than all terms combined. Compare values only between
+    /// passages from the same [`PassageQuery`].
     pub coverage: i32,
 }
 
 impl Passage<'_> {
+    /// Counts the lines from `start` through `end`, including partial ones.
+    ///
+    /// ```
+    /// use repo_reaper_passages::Passage;
+    ///
+    /// let content = "fn retry() {\n    connect();\n}\n";
+    /// let passage = Passage {
+    ///     start: 5,
+    ///     end: 7,
+    ///     start_byte: 40,
+    ///     end_byte: 40 + content.len(),
+    ///     content,
+    ///     coverage: 0,
+    /// };
+    /// assert_eq!(passage.lines(), 3);
+    /// ```
     pub fn lines(&self) -> usize {
         self.end - self.start + 1
     }
 }
 
+/// A query prepared for selecting passages from any number of sources.
+///
+/// Term weights come from the index once, at construction. Sources are passed in
+/// as text, so they need not match the indexed version.
+///
+/// ```
+/// use repo_reaper_passages::PassageQuery;
+/// # use repo_reaper_query::AnalyzedQuery;
+/// # use repo_reaper_tokenizer::{Config, FieldAnalyzer};
+///
+/// let source = "open();\nretry();\n";
+/// # use std::path::PathBuf;
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_reader::IndexMode;
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: Default::default(),
+/// # };
+/// # let index = InvertedIndex::try_from_paths(
+/// #     [PathBuf::from("src/net.rs")].into(),
+/// #     |_| Ok::<_, std::io::Error>(source.to_owned()),
+/// #     &config,
+/// #     IndexMode::Ranked,
+/// #     None,
+/// # )?;
+/// let query = AnalyzedQuery::new_code_search("retry", &config);
+/// let plan = PassageQuery::new(&index, &query, &config);
+///
+/// let indexed = plan.select(source, FieldAnalyzer::Code, 1).unwrap();
+/// let edited = plan.select("\n\nretry();\n", FieldAnalyzer::Code, 1).unwrap();
+/// assert_eq!((indexed.start, edited.start), (2, 3));
+/// # Ok::<(), std::io::Error>(())
+/// ```
 pub struct PassageQuery<'a> {
     terms: QueryTerms<'a>,
     config: &'a Config,
@@ -60,6 +206,43 @@ fn vocabulary<'a>(items: impl ExactSizeIterator<Item = (&'a str, u16)>) -> Query
 }
 
 impl<'a> PassageQuery<'a> {
+    /// Weighs the query's terms by their rarity in `index` and parses any source
+    /// locations, such as `src/net.rs:42`, from its original text.
+    ///
+    /// Terms absent from the index are ignored, even if a source contains them. Pass
+    /// the `config` used to build the index and the query, so that terms agree.
+    ///
+    /// ```
+    /// use repo_reaper_passages::PassageQuery;
+    /// # use repo_reaper_query::AnalyzedQuery;
+    /// # use repo_reaper_tokenizer::{Config, FieldAnalyzer};
+    ///
+    /// let source = "open();\nretry();\n";
+    /// # use std::path::PathBuf;
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_reader::IndexMode;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: Default::default(),
+    /// # };
+    /// # let index = InvertedIndex::try_from_paths(
+    /// #     [PathBuf::from("src/net.rs")].into(),
+    /// #     |_| Ok::<_, std::io::Error>(source.to_owned()),
+    /// #     &config,
+    /// #     IndexMode::Ranked,
+    /// #     None,
+    /// # )?;
+    /// let query = AnalyzedQuery::new_code_search("retry jitter", &config);
+    /// let plan = PassageQuery::new(&index, &query, &config);
+    ///
+    /// let known = plan.select("retry();\n", FieldAnalyzer::Code, 1).unwrap();
+    /// let unknown = plan.select("jitter();\n", FieldAnalyzer::Code, 1).unwrap();
+    /// assert!(known.coverage > 0);
+    /// assert_eq!(unknown.coverage, 0);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn new(
         index: &impl RankedIndexReader,
         query: &'a AnalyzedQuery,
@@ -74,12 +257,92 @@ impl<'a> PassageQuery<'a> {
     }
 
     /// Limit the scored region independently of the displayed context.
+    ///
+    /// The focus window is a third of the displayed lines, rounded up. This caps it at
+    /// `lines`, so terms further apart no longer count together. Zero acts as one.
+    ///
+    /// ```
+    /// use repo_reaper_passages::PassageQuery;
+    /// # use repo_reaper_query::AnalyzedQuery;
+    /// # use repo_reaper_tokenizer::{Config, FieldAnalyzer};
+    ///
+    /// let source = "retry();\nbackoff();\n\n\n\nclose();\n";
+    /// # use std::path::PathBuf;
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_reader::IndexMode;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: Default::default(),
+    /// # };
+    /// # let index = InvertedIndex::try_from_paths(
+    /// #     [PathBuf::from("src/net.rs")].into(),
+    /// #     |_| Ok::<_, std::io::Error>(source.to_owned()),
+    /// #     &config,
+    /// #     IndexMode::Ranked,
+    /// #     None,
+    /// # )?;
+    /// let query = AnalyzedQuery::new_code_search("retry backoff", &config);
+    ///
+    /// // Six displayed lines give a two-line focus, which holds both terms.
+    /// let wide = PassageQuery::new(&index, &query, &config);
+    /// let narrow = PassageQuery::new(&index, &query, &config).with_focus_limit(1);
+    /// let both = wide.select(source, FieldAnalyzer::Code, 6).unwrap();
+    /// let one = narrow.select(source, FieldAnalyzer::Code, 6).unwrap();
+    /// assert_eq!(both.content, one.content);
+    /// assert!(both.coverage > one.coverage);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn with_focus_limit(mut self, lines: usize) -> Self {
         self.max_focus = lines.max(1);
         self
     }
 
     /// Select the earliest maximum. A path-only match falls back to the header.
+    ///
+    /// Returns at most `lines` lines and [`MAX_BYTES`] bytes. A longer passage is
+    /// clipped around its referenced line, or else around its strongest term. When
+    /// nothing matches, the passage starts at line 1 and has zero coverage. `None`
+    /// means that `source` is empty or `lines` is zero.
+    ///
+    /// Source locations in the query have no effect here because the path is unknown.
+    /// Use [`select_in`](Self::select_in) for those.
+    ///
+    /// ```
+    /// use repo_reaper_passages::PassageQuery;
+    /// # use repo_reaper_query::AnalyzedQuery;
+    /// # use repo_reaper_tokenizer::{Config, FieldAnalyzer};
+    ///
+    /// let source = "open();\nretry();\nclose();\nretry();\n";
+    /// # use std::path::PathBuf;
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_reader::IndexMode;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: Default::default(),
+    /// # };
+    /// # let index = InvertedIndex::try_from_paths(
+    /// #     [PathBuf::from("src/net.rs")].into(),
+    /// #     |_| Ok::<_, std::io::Error>(source.to_owned()),
+    /// #     &config,
+    /// #     IndexMode::Ranked,
+    /// #     None,
+    /// # )?;
+    /// let query = AnalyzedQuery::new_code_search("retry", &config);
+    /// let plan = PassageQuery::new(&index, &query, &config);
+    ///
+    /// let first = plan.select(source, FieldAnalyzer::Code, 1).unwrap();
+    /// assert_eq!((first.start, first.content), (2, "retry();\n"));
+    ///
+    /// let header = plan.select("mod net;\nmod disk;\n", FieldAnalyzer::Code, 1).unwrap();
+    /// assert_eq!((header.content, header.coverage), ("mod net;\n", 0));
+    ///
+    /// assert!(plan.select("", FieldAnalyzer::Code, 1).is_none());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn select<'s>(
         &self,
         source: &'s str,
@@ -92,6 +355,49 @@ impl<'a> PassageQuery<'a> {
     /// Rank a file or a block beginning at one-based `first_line`. Returned
     /// positions are local to the block. A location from the query contributes
     /// once if its path and line fall within this block.
+    ///
+    /// Paths match when either is a whole-component suffix of the other. An empty
+    /// `path` or a zero `first_line` disables locations. Limits, clipping, ties and
+    /// `None` are as for [`select`](Self::select).
+    ///
+    /// ```
+    /// use std::path::Path;
+    ///
+    /// use repo_reaper_passages::PassageQuery;
+    /// # use repo_reaper_query::AnalyzedQuery;
+    /// # use repo_reaper_tokenizer::{Config, FieldAnalyzer};
+    ///
+    /// // Lines 40 through 42 of a larger file.
+    /// let source = "retry();\nretry();\nclose();\n";
+    /// # use std::path::PathBuf;
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_reader::IndexMode;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: Default::default(),
+    /// # };
+    /// # let index = InvertedIndex::try_from_paths(
+    /// #     [PathBuf::from("src/net.rs")].into(),
+    /// #     |_| Ok::<_, std::io::Error>(source.to_owned()),
+    /// #     &config,
+    /// #     IndexMode::Ranked,
+    /// #     None,
+    /// # )?;
+    /// let query = AnalyzedQuery::new_code_search("retry fails at src/net.rs:42", &config);
+    /// let plan = PassageQuery::new(&index, &query, &config);
+    /// let select = |path| {
+    ///     plan.select_in(Path::new(path), 40, source, FieldAnalyzer::Code, 1)
+    ///         .unwrap()
+    /// };
+    ///
+    /// // The reference outweighs the matching term on local line 1.
+    /// let referenced = select("src/net.rs");
+    /// assert_eq!((referenced.start, referenced.content), (3, "close();\n"));
+    /// assert_eq!(select("src/disk.rs").start, 1);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.passage", level = "debug", skip_all, fields(bytes = source.len(), lines)))]
     pub fn select_in<'s>(
         &self,

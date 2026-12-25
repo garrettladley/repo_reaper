@@ -5,8 +5,23 @@ use vstd::prelude::*;
 
 use super::PositionList;
 
+/// A borrowed position list, read in place from plain gaps or packed 16-bit pairs.
+///
 /// Borrow full-width deltas, or pairs of 16-bit values starting with
 /// the initial position. The count occupies padding on 64-bit targets.
+///
+/// Two slices are equal if they have the same first position and gaps, whichever way each is
+/// stored.
+///
+/// ```
+/// use repo_reaper_position_kernel::PositionSlice;
+///
+/// let plain = PositionSlice::from_gaps(3, &[4, 2]);
+/// let words = [3 + 4 * 65536, 2];
+/// let packed = PositionSlice::from_pairs(&words, 3).unwrap();
+/// assert_eq!(plain, packed);
+/// assert_eq!(packed.positions(), [3, 7, 9]);
+/// ```
 #[derive(Clone, Copy, Debug)]
 pub struct PositionSlice<'a> {
     first: u32,
@@ -24,6 +39,21 @@ impl PartialEq for PositionSlice<'_> {
 #[cfg(not(verus_only))]
 impl Eq for PositionSlice<'_> {}
 
+/// A forward-only reader over a position list, always resting on one position.
+///
+/// Copying a cursor is cheap and saves its place.
+///
+/// ```
+/// use repo_reaper_position_kernel::{Cursor, PositionList};
+///
+/// let list = PositionList::from_positions(&[2, 5, 9]).unwrap();
+/// let mut cursor = Cursor::new(&list);
+/// assert_eq!(cursor.position(), 2);
+/// assert!(cursor.advance());
+/// assert_eq!(cursor.position(), 5);
+/// assert!(cursor.seek(9));
+/// assert!(!cursor.advance());
+/// ```
 #[derive(Clone, Copy)]
 pub struct Cursor<'a> {
     list: PositionSlice<'a>,
@@ -117,8 +147,19 @@ verus! {
 
 #[cfg_attr(verus_only, verus_verify)]
 impl<'a> PositionSlice<'a> {
+    /// Borrows a first position and the gaps after it, without checking them.
+    ///
     /// Borrow encoded positions without expanding or rescanning them. For
     /// malformed external data an overflowing delta ends the readable prefix.
+    ///
+    /// ```
+    /// use repo_reaper_position_kernel::PositionSlice;
+    ///
+    /// assert_eq!(PositionSlice::from_gaps(1, &[3, 5]).positions(), [1, 4, 9]);
+    ///
+    /// let overflowing = PositionSlice::from_gaps(1, &[3, u32::MAX, 5]);
+    /// assert_eq!(overflowing.positions(), [1, 4]);
+    /// ```
     #[inline]
     #[cfg_attr(verus_only, verus_spec(view =>
         ensures view.well_formed(), view.start() == first, view.deltas() == gaps@,
@@ -134,13 +175,38 @@ impl<'a> PositionSlice<'a> {
         }
     }
 
+    /// Returns the smallest position, without reading any gaps.
+    ///
+    /// ```
+    /// use repo_reaper_position_kernel::PositionSlice;
+    ///
+    /// let words = [3 + 4 * 65536];
+    /// assert_eq!(PositionSlice::from_pairs(&words, 2).unwrap().first(), 3);
+    /// ```
     #[inline]
     #[cfg_attr(verus_only, verus_spec(first => ensures first == self.start(),))]
     pub fn first(self) -> u32 {
         self.first
     }
 
+    /// Borrows `count` 16-bit values packed two to a word: the first position, then the gaps.
+    ///
     /// Values occupy the low half first. An odd run has zero padding.
+    /// [`pack_run`](crate::pack_run) writes this format.
+    ///
+    /// Returns `None` if `count` is not in `1..=4095`, `words` is not exactly `count / 2` rounded up
+    /// words long, or the padding is not zero.
+    ///
+    /// ```
+    /// use repo_reaper_position_kernel::PositionSlice;
+    ///
+    /// let words = [3 + 4 * 65536, 2];
+    /// let view = PositionSlice::from_pairs(&words, 3).unwrap();
+    /// assert_eq!(view.positions(), [3, 7, 9]);
+    ///
+    /// // Too many words for a count of 2.
+    /// assert_eq!(PositionSlice::from_pairs(&words, 2), None);
+    /// ```
     #[inline]
     #[cfg_attr(verus_only, verus_spec(out =>
         ensures
@@ -172,6 +238,16 @@ impl<'a> PositionSlice<'a> {
         Some(view)
     }
 
+    /// Returns the number of stored gaps, one fewer than the number of positions.
+    ///
+    /// Gaps after an overflow are counted even though no position can be read from them.
+    ///
+    /// ```
+    /// use repo_reaper_position_kernel::PositionSlice;
+    ///
+    /// assert_eq!(PositionSlice::from_gaps(3, &[4, 2]).gap_count(), 2);
+    /// assert_eq!(PositionSlice::from_gaps(3, &[]).gap_count(), 0);
+    /// ```
     #[inline]
     #[cfg_attr(verus_only, verus_spec(n => ensures n == self.deltas().len(),))]
     pub fn gap_count(self) -> usize {
@@ -197,14 +273,42 @@ impl<'a> PositionSlice<'a> {
         }
     }
 
+    /// Iterates over the gaps in order.
+    ///
     /// Read each delta directly from a borrowed run without expanding it.
+    ///
+    /// ```
+    /// use repo_reaper_position_kernel::PositionSlice;
+    ///
+    /// let words = [3 + 4 * 65536, 2];
+    /// let mut gaps = PositionSlice::from_pairs(&words, 3).unwrap().iter_gaps();
+    /// assert_eq!(gaps.len(), 2);
+    /// assert_eq!(gaps.next(), Some(4));
+    /// assert_eq!(gaps.next(), Some(2));
+    /// ```
     #[cfg(not(verus_only))]
     pub fn iter_gaps(self) -> impl ExactSizeIterator<Item = u32> + 'a {
         (0..self.gap_count()).map(move |i| self.gap(i))
     }
 
+    /// Returns the gaps as a slice, borrowed if stored plainly and allocated if packed.
+    ///
     /// Expanded deltas for callers that need a slice. Cursors and scoring
     /// access packed values directly and do not allocate.
+    ///
+    /// ```
+    /// use std::borrow::Cow;
+    ///
+    /// use repo_reaper_position_kernel::PositionSlice;
+    ///
+    /// let plain = PositionSlice::from_gaps(3, &[4, 2]).gaps();
+    /// assert!(matches!(plain, Cow::Borrowed([4, 2])));
+    ///
+    /// let words = [3 + 4 * 65536, 2];
+    /// let packed = PositionSlice::from_pairs(&words, 3).unwrap().gaps();
+    /// assert_eq!(packed, plain);
+    /// assert!(matches!(packed, Cow::Owned(_)));
+    /// ```
     #[cfg(not(verus_only))]
     pub fn gaps(self) -> std::borrow::Cow<'a, [u32]> {
         if self.pairs == 0 {
@@ -214,6 +318,14 @@ impl<'a> PositionSlice<'a> {
         }
     }
 
+    /// Decodes the positions into a new vector, stopping before any that would exceed `u32::MAX`.
+    ///
+    /// ```
+    /// use repo_reaper_position_kernel::PositionSlice;
+    ///
+    /// let view = PositionSlice::from_gaps(10, &[0, 5]);
+    /// assert_eq!(view.positions(), [10, 10, 15]);
+    /// ```
     #[cfg_attr(verus_only, verus_spec(result =>
         requires exists|xs: Seq<u32>| #[trigger] self.represents(xs),
         ensures forall|xs: Seq<u32>| #[trigger] self.represents(xs) ==> result@ == xs,
@@ -259,6 +371,14 @@ impl<'a> PositionSlice<'a> {
 
 #[cfg_attr(verus_only, verus_verify)]
 impl PositionList {
+    /// Borrows the whole list as a [`PositionSlice`], without copying.
+    ///
+    /// ```
+    /// use repo_reaper_position_kernel::{PositionList, PositionSlice};
+    ///
+    /// let list = PositionList::from_positions(&[3, 7, 9]).unwrap();
+    /// assert_eq!(list.as_slice(), PositionSlice::from_gaps(3, &[4, 2]));
+    /// ```
     #[inline]
     #[cfg_attr(verus_only, verus_spec(view =>
         requires exists|xs: Seq<u32>| #[trigger] self.represents(xs),
@@ -282,6 +402,14 @@ impl PositionList {
 
 #[cfg_attr(verus_only, verus_verify)]
 impl<'a> Cursor<'a> {
+    /// Creates a cursor resting on the first position of an owned list.
+    ///
+    /// ```
+    /// use repo_reaper_position_kernel::{Cursor, PositionList};
+    ///
+    /// let list = PositionList::from_positions(&[6, 8]).unwrap();
+    /// assert_eq!(Cursor::new(&list).position(), 6);
+    /// ```
     #[inline]
     #[cfg_attr(verus_only, verus_spec(out =>
         requires exists|xs: Seq<u32>| #[trigger] list.represents(xs),
@@ -295,6 +423,17 @@ impl<'a> Cursor<'a> {
         Self::from_slice(view)
     }
 
+    /// Creates a cursor resting on the first position of a borrowed list.
+    ///
+    /// ```
+    /// use repo_reaper_position_kernel::{Cursor, PositionSlice};
+    ///
+    /// let words = [3 + 4 * 65536, 2];
+    /// let packed = PositionSlice::from_pairs(&words, 3).unwrap();
+    /// let mut cursor = Cursor::from_slice(packed);
+    /// assert_eq!(cursor.position(), 3);
+    /// assert!(cursor.seek(9));
+    /// ```
     #[inline]
     #[cfg_attr(verus_only, verus_spec(out =>
         requires exists|xs: Seq<u32>| #[trigger] list.represents(xs),
@@ -328,6 +467,17 @@ impl<'a> Cursor<'a> {
         cursor
     }
 
+    /// Returns the position the cursor rests on, which stays the last one once the list runs out.
+    ///
+    /// ```
+    /// use repo_reaper_position_kernel::{Cursor, PositionSlice};
+    ///
+    /// let mut cursor = Cursor::from_slice(PositionSlice::from_gaps(4, &[3]));
+    /// assert_eq!(cursor.position(), 4);
+    /// cursor.advance();
+    /// cursor.advance();
+    /// assert_eq!(cursor.position(), 7);
+    /// ```
     #[inline]
     #[cfg_attr(verus_only, verus_spec(out =>
         ensures out == self.value(),
@@ -336,6 +486,20 @@ impl<'a> Cursor<'a> {
         self.current
     }
 
+    /// Moves to the next position, or returns `false` and stays put if there is none.
+    ///
+    /// Duplicates are separate steps. A gap that would pass `u32::MAX` counts as the end.
+    ///
+    /// ```
+    /// use repo_reaper_position_kernel::{Cursor, PositionSlice};
+    ///
+    /// let mut cursor = Cursor::from_slice(PositionSlice::from_gaps(4, &[0, 3]));
+    /// assert!(cursor.advance());
+    /// assert_eq!(cursor.position(), 4);
+    /// assert!(cursor.advance());
+    /// assert_eq!(cursor.position(), 7);
+    /// assert!(!cursor.advance());
+    /// ```
     #[inline]
     #[cfg_attr(verus_only, verus_spec(advanced =>
         requires old(self).valid(),
@@ -386,7 +550,22 @@ impl<'a> Cursor<'a> {
         true
     }
 
-    /// Discard positions below the target, retaining every possible future hit.
+    /// Moves to the first remaining position at or after `target`, returning whether it equals `target`.
+    ///
+    /// Discard positions below the target, retaining every possible future hit. The cursor never
+    /// moves back, and rests on the last position if all are below `target`. Takes linear time in
+    /// the positions skipped.
+    ///
+    /// ```
+    /// use repo_reaper_position_kernel::{Cursor, PositionSlice};
+    ///
+    /// let mut cursor = Cursor::from_slice(PositionSlice::from_gaps(2, &[4, 5]));
+    /// assert!(cursor.seek(6));
+    /// assert!(!cursor.seek(8));
+    /// assert_eq!(cursor.position(), 11);
+    /// assert!(!cursor.seek(6));
+    /// assert_eq!(cursor.position(), 11);
+    /// ```
     #[inline]
     #[cfg_attr(verus_only, verus_spec(found =>
         requires old(self).valid(),
@@ -550,7 +729,25 @@ fn extremes(rows: &[Cursor<'_>]) -> (usize, usize) {
 }
 
 /// Width of the narrowest interval containing a position from every list.
-/// The cursor slice is scratch space and is advanced in place.
+///
+/// The width is the largest position minus the smallest: 0 for a shared position, 1 for adjacent
+/// ones. Returns `None` only if `rows` is empty. Positions a cursor has already passed are ignored.
+///
+/// The cursor slice is scratch space and is advanced in place. Each step scans all the cursors,
+/// so the cost is at most the number of lists times the total number of positions.
+///
+/// ```
+/// use repo_reaper_position_kernel::{Cursor, PositionSlice, minimum_span};
+///
+/// // Positions [1, 20], [5, 22] and [9, 23]: the narrowest window is 20..=23.
+/// let mut rows = [
+///     Cursor::from_slice(PositionSlice::from_gaps(1, &[19])),
+///     Cursor::from_slice(PositionSlice::from_gaps(5, &[17])),
+///     Cursor::from_slice(PositionSlice::from_gaps(9, &[14])),
+/// ];
+/// assert_eq!(minimum_span(&mut rows), Some(3));
+/// assert_eq!(minimum_span(&mut []), None);
+/// ```
 #[cfg_attr(verus_only, verus_spec(span =>
     requires ready(old(rows)@),
     ensures
@@ -686,8 +883,25 @@ verus! {
     }
 }
 
+/// Returns how many left positions are directly followed by a right one, and the closest distance.
+///
 /// Count adjacent pairs and find the closest pair in a single forward pass.
-/// Both lists may contain duplicates. An overflowing gap ends its list.
+/// Both lists may contain duplicates. An overflowing gap ends its list. Each duplicate on the left
+/// counts, but duplicates on the right do not add hits. The distance ignores order, and equals
+/// [`minimum_span`] of the two cursors.
+///
+/// ```
+/// use repo_reaper_position_kernel::{Cursor, PositionList, phrase_and_span};
+///
+/// let left = PositionList::from_positions(&[1, 5, 9]).unwrap();
+/// let right = PositionList::from_positions(&[2, 6, 20]).unwrap();
+/// let (left, right) = (Cursor::new(&left), Cursor::new(&right));
+///
+/// // 1-2 and 5-6 are adjacent in order.
+/// assert_eq!(phrase_and_span(left, right), (2, 1));
+/// // In the other order nothing follows directly, but the distance is the same.
+/// assert_eq!(phrase_and_span(right, left), (0, 1));
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     requires left.valid(), right.valid(), left.left() < usize::MAX,

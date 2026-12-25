@@ -1,5 +1,39 @@
 //! Validate externally supplied source ranges against a fixed search scope.
 //! Accept line-oriented JSON events or NUL-delimited candidate filenames.
+//!
+//! [`read`] takes the output of `rg --json` and returns the matching regions.
+//! [`read_paths`] and [`try_load_paths`] take the output of `rg -l -0` and
+//! yield whole files. All three resolve relative input paths against the
+//! process working directory, reject paths outside a [`Scope`], and return
+//! paths relative to [`Scope::prefix`].
+//!
+//! ```
+//! use std::path::Path;
+//!
+//! use repo_reaper_rg_input::{Scope, read, read_paths};
+//! use serde_json::json;
+//!
+//! let dir = tempfile::tempdir()?;
+//! let file = dir.path().join("main.rs");
+//! std::fs::write(&file, "fn main() {\n    run();\n}\n")?;
+//! let scope = Scope::new(dir.path())?;
+//!
+//! // One event from `rg --json run`.
+//! let event = json!({"type": "match", "data": {
+//!     "path": {"text": file},
+//!     "lines": {"text": "    run();\n"},
+//!     "line_number": 2,
+//!     "absolute_offset": 12,
+//! }});
+//! let matches = read(event.to_string().as_bytes(), &scope)?;
+//! assert_eq!(matches[Path::new("main.rs")][0].content, "    run();\n");
+//!
+//! // The same file from `rg -l -0 run`.
+//! let names = format!("{}\0", file.display());
+//! let paths = read_paths(names.as_bytes(), &scope)?;
+//! assert!(paths.iter().eq([Path::new("main.rs")]));
+//! # Ok::<(), anyhow::Error>(())
+//! ```
 
 mod decode;
 mod paths;
@@ -19,22 +53,99 @@ use repo_reaper_text_kernel::adjacent_lines;
 pub use scope::Scope;
 use verify::read_verified;
 
+/// A run of whole, consecutive source lines with at least one matching line.
+///
+/// [`read`] joins supplied lines that overlap or touch, so two blocks of one
+/// file always have at least one unsupplied line between them.
+///
+/// ```
+/// use std::path::Path;
+///
+/// use repo_reaper_rg_input::{Block, Scope, read};
+/// use serde_json::json;
+///
+/// let dir = tempfile::tempdir()?;
+/// let file = dir.path().join("list.txt");
+/// std::fs::write(&file, "one\ntwo\nthree\nfour\nfive")?;
+/// let event = |kind, line, text| {
+///     json!({"type": kind, "data": {
+///         "path": {"text": file}, "line_number": line, "lines": {"text": text},
+///     }})
+/// };
+/// let input = [
+///     event("match", 2, "two\n"),
+///     event("context", 3, "three\n"),
+///     event("match", 5, "five"),
+/// ]
+/// .map(|event| format!("{event}\n"))
+/// .concat();
+///
+/// let matches = read(input.as_bytes(), &Scope::new(dir.path())?)?;
+/// assert_eq!(
+///     matches[Path::new("list.txt")],
+///     [
+///         Block { first_line: 2, start_byte: 4, content: "two\nthree\n".into() },
+///         Block { first_line: 5, start_byte: 19, content: "five".into() },
+///     ]
+/// );
+/// # Ok::<(), anyhow::Error>(())
+/// ```
 #[derive(Debug, PartialEq, Eq)]
 pub struct Block {
+    /// 1-based line number of the first line in `content`.
     pub first_line: usize,
+    /// 0-based byte offset of `content` in the file, always at a line start.
     pub start_byte: usize,
+    /// Exact source text, line endings included. It ends with `\n` unless the
+    /// block reaches the end of a file that has no final line feed.
     pub content: String,
 }
 
+/// Borrow the block's `content`.
 impl AsRef<str> for Block {
     fn as_ref(&self) -> &str {
         &self.content
     }
 }
 
+/// Blocks by file, keyed by path relative to [`Scope::prefix`].
+///
+/// Every list is nonempty, in ascending line order, and free of overlaps.
 pub type Matches = BTreeMap<PathBuf, Vec<Block>>;
 
 /// Exercise the production row merger and streaming reader in memory.
+///
+/// Each row is `(line, byte, text, matched)`: a 1-based line number, an
+/// optional 0-based byte offset of that line, the exact text of one or more
+/// whole lines, and whether it is a match rather than context. Rows may come
+/// in any order and may overlap. `CHUNK` is the number of bytes per read. It
+/// must not change the result.
+///
+/// Returns the blocks that [`read`] would build for one file.
+///
+/// # Errors
+///
+/// Fails if `CHUNK` is zero, a row's text is empty, a row disagrees with
+/// `source`, or `source` contains a NUL byte or invalid UTF-8.
+///
+/// ```
+/// use repo_reaper_rg_input::{Block, verify_rows};
+///
+/// let source = b"one\ntwo\nthree\nfour\n";
+/// let rows = [
+///     (3, None, "three\n", false),
+///     (2, Some(4), "two\n", true),
+/// ];
+/// let blocks = verify_rows::<5>(source, rows)?;
+/// assert_eq!(
+///     blocks,
+///     [Block { first_line: 2, start_byte: 4, content: "two\nthree\n".into() }]
+/// );
+///
+/// // Line 2 starts at byte 4, not 5.
+/// assert!(verify_rows::<5>(source, [(2, Some(5), "two\n", true)]).is_err());
+/// # Ok::<(), anyhow::Error>(())
+/// ```
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn verify_rows<'a, const CHUNK: usize>(
@@ -117,6 +228,44 @@ impl Pending {
 /// Read any number of concatenated ripgrep streams. Resolve paths relative
 /// to the process working directory just as ripgrep does. Verify complete files
 /// in parallel, retaining only the supplied regions for ranking.
+///
+/// `input` holds one `rg --json` event per line. `match` and `context` events
+/// supply lines; `begin`, `end` and `summary` events are skipped. Different
+/// spellings of one file share an entry. Context is kept only where it joins
+/// a match, so a file with context alone is checked but left out of the result.
+///
+/// # Errors
+///
+/// One bad event or file fails the whole call. That covers malformed or
+/// incomplete events, paths that do not resolve inside `scope` or that pass
+/// through `.git`, files that are not regular NUL-free UTF-8 text, and line
+/// numbers, offsets or text that disagree with the file as it is now.
+///
+/// ```
+/// use std::path::Path;
+///
+/// use repo_reaper_rg_input::{Scope, read};
+/// use serde_json::json;
+///
+/// let dir = tempfile::tempdir()?;
+/// let file = dir.path().join("list.txt");
+/// std::fs::write(&file, "one\ntwo\nthree\n")?;
+/// let scope = Scope::new(dir.path())?;
+/// let input = json!({"type": "match", "data": {
+///     "path": {"text": file}, "line_number": 2, "lines": {"text": "two\n"},
+/// }})
+/// .to_string();
+///
+/// let matches = read(input.as_bytes(), &scope)?;
+/// let block = &matches[Path::new("list.txt")][0];
+/// assert_eq!((block.first_line, block.start_byte), (2, 4));
+/// assert_eq!(block.content, "two\n");
+///
+/// // The event is stale once line 2 has changed.
+/// std::fs::write(&file, "one\n2\nthree\n")?;
+/// assert!(read(input.as_bytes(), &scope).is_err());
+/// # Ok::<(), anyhow::Error>(())
+/// ```
 #[cfg_attr(
     feature = "tracing",
     tracing::instrument(name = "rr.rg.read", skip_all)

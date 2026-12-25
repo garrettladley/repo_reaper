@@ -1,4 +1,39 @@
 //! Ranking algorithms and score explanations.
+//!
+//! Pick a [`RankingAlgo`], build an index in its [`RankingAlgo::index_mode`], analyze the query, then call
+//! [`RankingAlgo::rank`]. [`RankingAlgo::rank_with_explanations`] also reports where each score came from.
+//! Rankers only need a [`RankedIndexReader`](repo_reaper_reader::RankedIndexReader), so any index that
+//! implements it will do.
+//!
+//! ```
+//! use std::path::Path;
+//!
+//! use repo_reaper_corpus::FileSystemIndexCorpus;
+//! use repo_reaper_index::InvertedIndex;
+//! use repo_reaper_query::AnalyzedQuery;
+//! use repo_reaper_ranking::RankingAlgo;
+//! use repo_reaper_tokenizer::Config;
+//! use rust_stemmers::{Algorithm, Stemmer};
+//!
+//! let dir = tempfile::tempdir()?;
+//! std::fs::write(dir.path().join("token.rs"), "fn parse_token() {}")?;
+//! std::fs::write(dir.path().join("lock.rs"), "fn acquire_lock() {}")?;
+//!
+//! let config = Config {
+//!     n_grams: 1,
+//!     stemmer: Stemmer::create(Algorithm::English),
+//!     stop_words: Default::default(),
+//! };
+//! let algo = RankingAlgo::Code;
+//! let corpus = FileSystemIndexCorpus::new(dir.path(), Some(dir.path()));
+//! let index = InvertedIndex::with_mode(&corpus, &config, algo.index_mode()).index;
+//!
+//! let query = AnalyzedQuery::new_code_search("parse_token", &config);
+//! let hits = algo.rank(&index, &query, 10).expect("one file matches");
+//! assert_eq!(hits.0.len(), 1);
+//! assert_eq!(hits.0[0].doc_path, Path::new("token.rs"));
+//! # Ok::<(), std::io::Error>(())
+//! ```
 
 mod accumulator;
 pub mod bm25;

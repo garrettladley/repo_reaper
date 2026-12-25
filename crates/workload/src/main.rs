@@ -1,3 +1,21 @@
+//! Writes a benchmark source tree and its labelled queries to a new directory.
+//!
+//! ```text
+//! repo-reaper-workload DIR SCALE [SEED [--sources FILE]]
+//! ```
+//!
+//! `DIR` must not exist. It receives the sources in `tree/` and the labels in
+//! `eval.json`. `SCALE` is a name from [`SCALES`], and `SEED` is a decimal
+//! integer that defaults to [`SEED`]. The last line of output reports the file,
+//! byte and query counts.
+//!
+//! By default the tree is generated. With `--sources`, files are sampled from the
+//! prepared repositories listed in `FILE`, and `mix.json` records what was
+//! picked. `FILE` is a JSON array of objects with `name` (`owner/repo`), `root`,
+//! `base`, `files` and `bytes`. The last two must match the tree at `root`.
+//! Sampling also accepts the scales `xxl` (65,536 files), `huge` (131,072) and
+//! `all`. It fails if the repositories hold fewer files than the scale asks for.
+
 use std::{env, error::Error, fs, path::PathBuf};
 
 use repo_reaper_workload::{SCALES, SEED, generate};

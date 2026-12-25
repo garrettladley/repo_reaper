@@ -4,6 +4,29 @@
 use repo_reaper_text_kernel::{closing_quote, keyword_end, next_delimiter};
 use repo_reaper_types::DocumentField;
 
+/// Declared names, import lines, comments and strings borrowed from source text.
+///
+/// One set of rules covers every language, so results are approximate. A name
+/// counts as declared when it follows a keyword such as `fn`, `def` or `class`
+/// at the start of a line, after any modifiers such as `pub` or `async`.
+/// Comments open with `//`, `#`, `--` or `/*`. Strings use single, double, triple
+/// or backtick quotes; only triple and backtick strings may span lines.
+///
+/// ```
+/// use repo_reaper_code_intelligence::Hints;
+/// use repo_reaper_types::DocumentField;
+///
+/// let hints = Hints::scan(
+///     "import os\n\
+///      async def load(path): # read it\n\
+///      \treturn open(path, \"rb\")",
+/// );
+///
+/// assert_eq!(hints.fragments(DocumentField::Import), ["import os"]);
+/// assert_eq!(hints.fragments(DocumentField::Symbol), ["load"]);
+/// assert_eq!(hints.fragments(DocumentField::Comment), [" read it"]);
+/// assert_eq!(hints.fragments(DocumentField::StringLiteral), ["rb"]);
+/// ```
 #[derive(Default)]
 pub struct Hints<'a> {
     symbols: Vec<&'a str>,
@@ -20,6 +43,22 @@ enum Continued {
 }
 
 impl<'a> Hints<'a> {
+    /// Scans all of `text` in one pass, trimming leading ASCII whitespace per line.
+    ///
+    /// Malformed input is accepted. An unclosed comment, triple-quoted string or
+    /// backtick string runs to the end of the text. Any other unclosed quote
+    /// hides the rest of its line.
+    ///
+    /// ```
+    /// use repo_reaper_code_intelligence::Hints;
+    /// use repo_reaper_types::DocumentField;
+    ///
+    /// let hints = Hints::scan("  pub struct Cache;\n/* fn unused() {}\n*/ let n = 1;");
+    ///
+    /// // Text inside a comment does not declare a symbol.
+    /// assert_eq!(hints.fragments(DocumentField::Symbol), ["Cache"]);
+    /// assert_eq!(hints.fragments(DocumentField::Comment), [" fn unused() {}", ""]);
+    /// ```
     #[cfg_attr(feature="tracing", tracing::instrument(name="rr.syntax.hints", level="debug", skip_all, fields(bytes=text.len())))]
     pub fn scan(text: &'a str) -> Self {
         let mut hints = Self::default();
@@ -30,6 +69,21 @@ impl<'a> Hints<'a> {
     }
 
     /// Feed one line from the same source after trimming leading ASCII whitespace.
+    ///
+    /// Pass lines in order and without their line endings. Open comments and
+    /// multi-line strings carry over to the next call. Empty lines add nothing.
+    ///
+    /// ```
+    /// use repo_reaper_code_intelligence::Hints;
+    /// use repo_reaper_types::DocumentField;
+    ///
+    /// let mut hints = Hints::default();
+    /// hints.push_line("/* first");
+    /// hints.push_line("second */ let mode = \"fast\";");
+    ///
+    /// assert_eq!(hints.fragments(DocumentField::Comment), [" first", "second "]);
+    /// assert_eq!(hints.fragments(DocumentField::StringLiteral), ["fast"]);
+    /// ```
     #[inline]
     pub fn push_line(&mut self, line: &'a str) {
         if line.is_empty() {
@@ -46,6 +100,24 @@ impl<'a> Hints<'a> {
         }
     }
 
+    /// Returns the fragments found for `field`, in source order.
+    ///
+    /// Symbols are bare names. Imports are whole lines, without their leading
+    /// whitespace. Comments and strings omit their delimiters but keep inner
+    /// whitespace, and give one fragment per non-empty line they cover. Every
+    /// other field returns an empty slice.
+    ///
+    /// ```
+    /// use repo_reaper_code_intelligence::Hints;
+    /// use repo_reaper_types::DocumentField;
+    ///
+    /// let hints = Hints::scan("#include \"defs.h\"\nstruct Node {};");
+    ///
+    /// assert_eq!(hints.fragments(DocumentField::Import), ["#include \"defs.h\""]);
+    /// assert_eq!(hints.fragments(DocumentField::StringLiteral), ["defs.h"]);
+    /// assert_eq!(hints.fragments(DocumentField::Symbol), ["Node"]);
+    /// assert!(hints.fragments(DocumentField::Content).is_empty());
+    /// ```
     pub fn fragments(&self, field: DocumentField) -> &[&'a str] {
         match field {
             DocumentField::Symbol => &self.symbols,

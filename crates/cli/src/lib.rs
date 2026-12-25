@@ -1,3 +1,55 @@
+//! The `rr` command line: ranked and regex search over a directory.
+//!
+//! The crate is one program behind two binaries, `rr` and `repo-reaper-cli`, which both call [`main`].
+//! It has no search API of its own. To search from Rust, use the workspace crates it is built from.
+//!
+//! The arguments select what runs. A query prints one ranked excerpt per file, `regex PATTERN` prints
+//! every match, and no query starts an interactive session. `rr --help` lists the other modes.
+//!
+//! Results go to stdout and errors to stderr. In JSON output, `start` and `end` are 1-based inclusive
+//! lines, and byte offsets are 0-based and end-exclusive. Ranked paths are relative to the searched
+//! directory. Regex paths start with that directory as it was given, or `./` by default.
+//!
+//! # Examples
+//!
+//! The commands read the process arguments, so this example starts itself again with the arguments
+//! `rr` would be given. The second process runs the search.
+//!
+//! ```standalone_crate
+//! use std::{env, fs, process::{Command, ExitCode}};
+//!
+//! fn main() -> ExitCode {
+//!     if env::args_os().len() > 1 {
+//!         return repo_reaper_cli::main();
+//!     }
+//!     let dir = tempfile::tempdir().unwrap();
+//!     fs::write(dir.path().join("retry.rs"), "// Notes\nfn retry_request() {}\n").unwrap();
+//!     fs::write(dir.path().join("parse.rs"), "fn parse_header() {}\n").unwrap();
+//!     let rr = |args: &[&str]| {
+//!         Command::new(env::current_exe().unwrap())
+//!             .current_dir(dir.path())
+//!             .args(args)
+//!             .output()
+//!             .unwrap()
+//!     };
+//!
+//!     // rr --json --lines 1 'retry request'
+//!     let found = rr(&["--json", "--lines", "1", "retry request"]);
+//!     assert_eq!(found.status.code(), Some(0));
+//!     let hits: serde_json::Value = serde_json::from_slice(&found.stdout).unwrap();
+//!     assert_eq!(hits.as_array().unwrap().len(), 1);
+//!     assert_eq!(hits[0]["path"], "retry.rs");
+//!     assert_eq!(hits[0]["start"], 2);
+//!     assert_eq!(hits[0]["content"], "fn retry_request() {}\n");
+//!
+//!     // No file mentions the query, so the exit code is 1.
+//!     let missing = rr(&["--json", "websocket"]);
+//!     assert_eq!(missing.status.code(), Some(1));
+//!     assert_eq!(missing.stdout, b"[]\n");
+//!     ExitCode::SUCCESS
+//! }
+//! ```
+
 use std::{
     collections::HashSet,
     io::{self, BufWriter, Write},
@@ -244,7 +296,43 @@ fn init_tracing(requested: bool) -> Result<()> {
         .map_err(|err| anyhow::anyhow!("failed to enable tracing: {err}"))
 }
 
-/// Search commands use 0 for hits, 1 for no results and 2 for errors.
+/// Runs the command given by the process arguments and returns its exit code.
+///
+/// A single search returns 0 for hits, 1 for no results and 2 for errors, which it prints to stderr.
+/// `--batch`, `--stats`, `--evaluate` and interactive sessions return 0 when they finish, even if
+/// nothing matched. Searches also return 0 if stdout is closed early, as in `rr regex fn | head -1`.
+///
+/// Invalid arguments, `--help` and `--version` end the process here instead of returning. The codes
+/// are 2 for invalid arguments and 0 for the other two.
+///
+/// # Examples
+///
+/// Forward to it from a binary's own `main`. This one starts itself again to see the exit codes.
+///
+/// ```standalone_crate
+/// use std::{env, process::{Command, ExitCode}};
+///
+/// fn main() -> ExitCode {
+///     if env::args_os().len() > 1 {
+///         return repo_reaper_cli::main();
+///     }
+///     let rr = |args: &[&str]| {
+///         Command::new(env::current_exe().unwrap()).args(args).output().unwrap()
+///     };
+///
+///     // --suggest picks search strings from an issue without reading any files.
+///     let found = rr(&["--suggest", "Handle readPacket errors in parse_header", "-n2"]);
+///     assert_eq!(found.status.code(), Some(0));
+///     assert_eq!(found.stdout, b"parse_header\nreadPacket\n");
+///
+///     assert_eq!(rr(&["--suggest", "1 2 3"]).status.code(), Some(1));
+///
+///     let invalid = rr(&["regex", "("]);
+///     assert_eq!(invalid.status.code(), Some(2));
+///     assert!(invalid.stderr.starts_with(b"rr: "));
+///     ExitCode::SUCCESS
+/// }
+/// ```
 pub fn main() -> ExitCode {
     match run_cli() {
         Ok(exit) => exit,
@@ -267,6 +355,48 @@ pub fn main() -> ExitCode {
     }
 }
 
+/// Runs the command like [`main`], but returns errors instead of printing them.
+///
+/// The code is the one [`main`] would return, 0 or 1. Errors include a search whose stdout is closed
+/// early, which [`main`] treats as success. Returning an error from a binary's own `main` makes it exit
+/// with 1, the code for no results.
+///
+/// Invalid arguments, `--help` and `--version` still end the process, as in [`main`].
+///
+/// # Examples
+///
+/// This program chooses its own error message and exit code. It starts itself again to check them.
+///
+/// ```standalone_crate
+/// use std::{env, fs, process::{Command, ExitCode}};
+///
+/// fn main() -> ExitCode {
+///     if env::args_os().len() > 1 {
+///         return repo_reaper_cli::run_cli().unwrap_or_else(|_| {
+///             eprintln!("search failed");
+///             ExitCode::from(3)
+///         });
+///     }
+///     let dir = tempfile::tempdir().unwrap();
+///     fs::write(dir.path().join("a.rs"), "struct A;\nfn rank() {}\n").unwrap();
+///     let search = |pattern| {
+///         Command::new(env::current_exe().unwrap())
+///             .current_dir(dir.path())
+///             .args(["regex", pattern])
+///             .output()
+///             .unwrap()
+///     };
+///
+///     let found = search("fn [a-z]+");
+///     assert_eq!(found.status.code(), Some(0));
+///     assert_eq!(found.stdout, b"./a.rs:bytes 10..17:lines 2..2: fn rank\n");
+///
+///     let invalid = search("(");
+///     assert_eq!(invalid.status.code(), Some(3));
+///     assert_eq!(invalid.stderr, b"search failed\n");
+///     ExitCode::SUCCESS
+/// }
+/// ```
 pub fn run_cli() -> Result<ExitCode> {
     let args = Args::parse();
     anyhow::ensure!(

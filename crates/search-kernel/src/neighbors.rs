@@ -47,9 +47,18 @@ verus! {
     }
 }
 
-/// One plus the nearest preceding index with weight at least as large,
-/// or zero if there is none. The links form a decreasing stack. Each
-/// backward jump pops one item, so the entire pass takes linear time.
+/// Links each weight to the nearest preceding one that is at least as large.
+///
+/// Each entry is one plus that weight's index, or zero if there is none. The links form a
+/// decreasing stack. Each backward jump pops one item, so the entire pass takes linear
+/// time.
+///
+/// ```
+/// use repo_reaper_search_kernel::previous_at_least;
+///
+/// // 2 and the first 3 link to the 5 at index 0. The second 3 links to its equal at index 2.
+/// assert_eq!(previous_at_least(&[5, 2, 3, 3, 7]), [0, 1, 1, 3, 0]);
+/// ```
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures out.len() == weights.len(),
         forall|i: int| 0 <= i < out.len() ==> nearest(weights@,i,#[trigger] out@[i] as int),

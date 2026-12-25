@@ -1,9 +1,52 @@
+//! Prose tokens and n-gram counts for whole documents or queries.
+//!
+//! # Examples
+//!
+//! ```
+//! use repo_reaper_tokenizer::{Config, pipeline::n_gram_transform};
+//! # use std::collections::HashSet;
+//! # use rust_stemmers::{Algorithm, Stemmer};
+//! # let config = Config {
+//! #     n_grams: 1,
+//! #     stemmer: Stemmer::create(Algorithm::English),
+//! #     stop_words: HashSet::from(["the".to_owned()]),
+//! # };
+//! let counts = n_gram_transform("The parser parsed the parser", &config);
+//! assert_eq!(counts["parser"], 2);
+//! assert_eq!(counts["pars"], 1);
+//! ```
+
 use std::collections::HashMap;
 
 use repo_reaper_types::Term;
 
 use crate::{Config, FieldAnalyzer};
 
+/// Counts each run of [`Config::n_grams`] consecutive prose tokens in `content`.
+///
+/// Tokens come from [`content_tokens`] and are joined by one space. The map is
+/// empty when `n_grams` is zero or exceeds the number of tokens. Stop words are
+/// removed first, so the words around one become neighbours. The forms emitted
+/// for a compound identifier also count as consecutive tokens.
+///
+/// # Examples
+///
+/// ```
+/// use std::collections::HashSet;
+///
+/// use repo_reaper_tokenizer::{Config, n_gram_transform};
+/// use rust_stemmers::{Algorithm, Stemmer};
+///
+/// let config = Config {
+///     n_grams: 2,
+///     stemmer: Stemmer::create(Algorithm::English),
+///     stop_words: HashSet::from(["the".to_owned()]),
+/// };
+/// let counts = n_gram_transform("open the file, open file", &config);
+/// assert_eq!(counts["open file"], 2);
+/// assert_eq!(counts["file open"], 1);
+/// assert_eq!(counts.len(), 2);
+/// ```
 #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.ngrams", level = "trace", skip_all, fields(bytes = content.len(), n = config.n_grams)))]
 pub fn n_gram_transform(content: &str, config: &Config) -> HashMap<Term, u32> {
     let mut counts: HashMap<Term, u32> = HashMap::new();
@@ -25,6 +68,24 @@ pub fn n_gram_transform(content: &str, config: &Config) -> HashMap<Term, u32> {
     counts
 }
 
+/// Returns the prose tokens of `content` in source order, keeping repeats.
+///
+/// This is [`FieldAnalyzer::Prose`] analysis. It ignores [`Config::n_grams`].
+///
+/// # Examples
+///
+/// ```
+/// use repo_reaper_tokenizer::{Config, content_tokens};
+/// # use std::collections::HashSet;
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: HashSet::from(["the".to_owned()]),
+/// # };
+/// let tokens = content_tokens("The parsers call readFile", &config);
+/// assert_eq!(tokens, ["parser", "call", "readfile", "read", "file"]);
+/// ```
 pub fn content_tokens(content: &str, config: &Config) -> Vec<String> {
     FieldAnalyzer::Prose.analyze(content, config)
 }

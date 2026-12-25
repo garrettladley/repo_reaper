@@ -3,16 +3,47 @@
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
+/// Scoring parameters for one query over files, in hundredths.
+///
+/// ```
+/// use repo_reaper_search_kernel::code_weights;
+///
+/// let weights = code_weights(5, false, false, false);
+/// assert_eq!(weights.base + weights.length, 100);
+/// // An identifier counts 1.9 times as much as a plain word.
+/// assert_eq!(weights.identifier, 190);
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CodeWeights {
+    /// Share of length normalization that ignores document length. `base + length` is 100.
     pub base: u8,
+    /// Share of length normalization that scales with length relative to the average.
     pub length: u8,
+    /// Multiplier for query terms that name an identifier, at least 100.
     pub identifier: u8,
+    /// Weight of the symbol fields.
     pub declaration: u8,
 }
 
-/// Only unstructured lists of two or three distinct words receive weaker
-/// length normalization. A declaration request adds weight to symbol fields.
+/// Selects the scoring parameters for a query with `words` distinct words.
+///
+/// Only unstructured lists of two or three distinct words receive weaker length
+/// normalization. `multiline` means the query has a body below its title. `structured`
+/// means it has paths, quotes or similar hints. Either one selects the default profile.
+/// A `declaration` request adds weight to symbol fields, but only for two-word lists.
+///
+/// ```
+/// use repo_reaper_search_kernel::code_weights;
+///
+/// let long = code_weights(6, false, false, false);
+/// assert_eq!((long.length, long.declaration), (18, 70));
+///
+/// let short = code_weights(2, false, false, true);
+/// assert_eq!((short.length, short.declaration), (6, 140));
+///
+/// // Structure takes precedence over the word count.
+/// assert_eq!(code_weights(2, false, true, true), long);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(w =>
     ensures
@@ -49,8 +80,17 @@ pub fn code_weights(
     }
 }
 
-/// A field's positions are in ascending order. If any is among the
-/// opening 32 tokens, so is the first one.
+/// Returns whether a field's first position is among its opening 32 tokens.
+///
+/// Positions are 0-based and ascending. If any is in the opening, so is the first one,
+/// so no other position needs checking.
+///
+/// ```
+/// use repo_reaper_search_kernel::in_lead;
+///
+/// assert!(in_lead(31));
+/// assert!(!in_lead(32));
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(found =>
     ensures

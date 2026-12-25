@@ -9,42 +9,104 @@ use super::{DOMAINS, File, LANGUAGES, MAX_BYTES, MIN_BYTES, OBJECTS, Stream};
 mod session;
 mod tree;
 
+/// A bug report, the searches that investigate it and the lines to fix.
+///
+/// ```
+/// use repo_reaper_workload::synthetic::{MIN_BYTES, agent_task};
+///
+/// let task = agent_task(0, 0, MIN_BYTES);
+///
+/// // The replay opens with the whole report, then the operation it names.
+/// assert_eq!(task.steps[0].query, task.issue);
+/// assert!(task.issue.contains(&task.steps[1].query));
+///
+/// let mut fixed: Vec<_> = task.fixes.iter().map(|fix| fix.file).collect();
+/// fixed.dedup();
+/// assert_eq!(task.targets, fixed);
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AgentTask {
+    /// The seed passed to [`agent_task`].
     pub seed: u64,
+    /// The case ID passed to [`agent_task`].
     pub id: u64,
+    /// Defect family, one of [`TASK_KINDS`].
     pub kind: &'static str,
+    /// Main language, one of [`LANGUAGES`]. Supporting files may use other formats.
     pub language: &'static str,
+    /// Pre-fix sources whose contents add up to the exact byte budget.
     pub files: Vec<File>,
+    /// Bug report text. It names the public operation and profile, but no file paths.
     pub issue: String,
     /// A fixed replay of simulated tool calls, not a transcript from a model.
+    /// There are eight, and the first four need only the issue text.
     pub steps: Vec<Step>,
     /// Distinct, sorted file indices. A file may need several separate edits.
     pub targets: Vec<usize>,
+    /// Lines that must change, ordered by file index and then line.
     pub fixes: Vec<FixSpan>,
 }
 
 impl AgentTask {
+    /// Returns the total UTF-8 length of the file contents, excluding paths and the issue.
+    ///
+    /// ```
+    /// use repo_reaper_workload::synthetic::agent_task;
+    ///
+    /// assert_eq!(agent_task(0, 0, 600).bytes(), 600);
+    /// ```
     pub fn bytes(&self) -> usize {
         self.files.iter().map(|file| file.content.len()).sum()
     }
 }
 
+/// One simulated search in an [`AgentTask`].
+///
+/// ```
+/// use repo_reaper_workload::synthetic::{MIN_BYTES, agent_task};
+///
+/// let task = agent_task(0, 0, MIN_BYTES);
+/// assert_eq!(task.steps[0].mode, "ranked");
+/// assert!(task.steps[0].requires.is_empty());
+///
+/// // Later steps search for a symbol that the issue does not reveal.
+/// let step = &task.steps[4];
+/// assert!(step.query.contains(&step.requires[0]));
+/// assert!(!task.issue.contains(&step.requires[0]));
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Step {
     /// One of "ranked", "literal" and "regex".
     pub mode: &'static str,
+    /// Search text in the syntax of `mode`.
     pub query: String,
     /// Literal symbols that must have appeared in earlier visible results.
     /// A probe derived entirely from the issue has no prerequisites.
     pub requires: Vec<String>,
 }
 
+/// A range of lines that a correct fix must change.
+///
+/// ```
+/// use repo_reaper_workload::synthetic::{MIN_BYTES, TASK_KINDS, agent_task};
+///
+/// let task = (0..TASK_KINDS.len() as u64)
+///     .map(|id| agent_task(0, id, MIN_BYTES))
+///     .find(|task| task.kind == "retry")
+///     .unwrap();
+///
+/// let fix = &task.fixes[0];
+/// let line = task.files[fix.file].content.lines().nth(fix.start - 1).unwrap();
+/// assert_eq!(fix.start, fix.end);
+/// assert!(line.contains("attempts=1"));
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FixSpan {
-    /// File index and one-based inclusive pre-fix line numbers.
+    /// Index into [`AgentTask::files`].
     pub file: usize,
+    /// First pre-fix line, one-based.
     pub start: usize,
+    /// Last pre-fix line, one-based and inclusive.
     pub end: usize,
 }
 
@@ -67,6 +129,7 @@ struct Defect {
 macro_rules! defects {
     ($($name:literal, $symptom:literal, $example:literal, $check:literal,
        ($($policy:literal),+), ($($adapter:literal),+);)+) => {
+        /// Defect families that [`agent_task`] cycles through, as used in [`AgentTask::kind`].
         pub const TASK_KINDS: &[&str] = &[$($name,)+];
         const DEFECTS: &[Defect] = &[$(Defect {
             symptom: $symptom, example: $example, check: $check,
@@ -325,9 +388,28 @@ impl Graph {
 /// Build an issue, simulated probes and a source tree within an exact byte
 /// budget. Only pre-fix excerpts are exposed. Generated code is never executed.
 ///
+/// Consecutive IDs cycle through every entry of [`TASK_KINDS`] and [`LANGUAGES`].
+/// A larger budget keeps the kind, language and named operation of the same ID.
+///
 /// # Panics
 ///
 /// The total UTF-8 source budget must be in [MIN_BYTES, MAX_BYTES].
+///
+/// ```
+/// use repo_reaper_workload::synthetic::{MIN_BYTES, agent_task};
+///
+/// let small = agent_task(9, 4, MIN_BYTES);
+/// let large = agent_task(9, 4, 4 * MIN_BYTES);
+///
+/// assert_eq!((small.bytes(), large.bytes()), (512, 2048));
+/// assert_eq!((small.kind, small.language), (large.kind, large.language));
+/// assert_eq!(small.steps[1], large.steps[1]);
+///
+/// // The client diagnostic in the report never appears in the source tree.
+/// let diagnostic = &small.steps[3].query;
+/// assert!(small.issue.contains(diagnostic));
+/// assert!(small.files.iter().all(|file| !file.content.contains(diagnostic)));
+/// ```
 pub fn agent_task(seed: u64, case_id: u64, budget: usize) -> AgentTask {
     assert!((MIN_BYTES..=MAX_BYTES).contains(&budget));
     let (family, language) = super::schedule(seed, case_id, TASK_KINDS.len());

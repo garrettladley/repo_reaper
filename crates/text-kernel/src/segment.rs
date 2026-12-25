@@ -52,8 +52,21 @@ verus! {
     }
 }
 
-/// Four consecutive Unicode scalars share a byte. The category goes
+/// Extract the two-bit category of `scalar` from `packed`, shifted left by four.
+///
+/// Four consecutive Unicode scalars share a byte. The one with
+/// `scalar % 4 == 0` uses the lowest two bits. The category goes
 /// above the four ASCII flags, so it cannot change component boundaries.
+///
+/// ```
+/// use repo_reaper_text_kernel::{may_split, unicode_flags};
+///
+/// // Categories 0, 1, 2 and 3 for U+00E8 through U+00EB.
+/// let packed = 0b11_10_01_00;
+/// assert_eq!(unicode_flags(packed, 0xE9), 0b01_0000);
+/// assert_eq!(unicode_flags(packed, 0xEB), 0b11_0000);
+/// assert!(!may_split(unicode_flags(packed, 0xEB)));
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures
@@ -85,8 +98,26 @@ pub fn unicode_flags(packed: u8, scalar: u32) -> u8 {
     out
 }
 
+/// Return whether a word with these byte classes can have more than one component.
+///
 /// Bits 0 through 3 mean ASCII lowercase, uppercase, digit and separator.
 /// Higher bits are reserved for normalization and cannot introduce a split.
+/// `classes` is the union over the word's bytes. It is order-blind, so `true` is
+/// only a hint to look for boundaries, while `false` rules them out.
+///
+/// ```
+/// use repo_reaper_text_kernel::may_split;
+///
+/// const LOWER: u8 = 1;
+/// const UPPER: u8 = 2;
+/// const DIGIT: u8 = 4;
+/// const SEPARATOR: u8 = 8;
+///
+/// assert!(!may_split(LOWER)); // parse
+/// assert!(!may_split(DIGIT)); // 2024
+/// assert!(may_split(LOWER | UPPER)); // parseLine, but also Parse
+/// assert!(may_split(LOWER | SEPARATOR)); // parse_line
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(result =>
     ensures result == mixed(classes),
@@ -104,6 +135,24 @@ pub fn may_split(classes: u8) -> bool {
 
 /// First component end strictly after `start`, or the byte length if exhausted.
 /// Interior boundaries always precede ASCII, hence never split a UTF-8 sequence.
+///
+/// A component ends before `_` or `-`, between an ASCII letter and a digit,
+/// where lowercase meets uppercase, and before the last capital of an acronym
+/// that runs into a capitalized word. A separator at `start` is included in the
+/// component, so skip separators first.
+///
+/// ```
+/// use repo_reaper_text_kernel::component_end;
+///
+/// let word = b"parseHTTPRequest2";
+/// assert_eq!(component_end(word, 0), 5); // parse
+/// assert_eq!(component_end(word, 5), 9); // HTTP
+/// assert_eq!(component_end(word, 9), 16); // Request
+/// assert_eq!(component_end(word, 16), 17); // 2
+///
+/// assert_eq!(component_end(b"max_len", 0), 3);
+/// assert_eq!(component_end(b"max_len", 4), 7);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(end =>
     requires start <= bytes.len(),
@@ -156,9 +205,21 @@ verus! {
     }
 }
 
+/// Return whether joining the components of `word` drops any separators, which
+/// makes the joined form differ from `word`.
+///
 /// A short identifier has two or three nonempty components, in order.
 /// Pass an empty third slice for a pair. Only removed separators can
 /// shorten the concatenation when normalization preserves byte offsets.
+/// Only lengths are compared, so the result means nothing if the slices are not
+/// the components of `word`.
+///
+/// ```
+/// use repo_reaper_text_kernel::join_shortens;
+///
+/// assert!(join_shortens(b"max_line_len", b"max", b"line", b"len"));
+/// assert!(!join_shortens(b"parseline", b"parse", b"line", b""));
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(different =>
     requires

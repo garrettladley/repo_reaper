@@ -1,3 +1,5 @@
+//! Checks that top-k selection matches a full sort.
+
 mod support;
 
 use hegel::{Hegel, Settings, TestCase, generators as gs};

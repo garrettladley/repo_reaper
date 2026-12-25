@@ -1,3 +1,43 @@
+//! Breakdowns of a ranked score by term, field, position and static file quality.
+//!
+//! Produced by [`RankingAlgo::rank_with_explanations`]. The parts add up to the final score, apart from
+//! floating-point rounding.
+//!
+//! ```
+//! # use std::{convert::Infallible, path::Path};
+//! # use repo_reaper_index::InvertedIndex;
+//! # use repo_reaper_query::AnalyzedQuery;
+//! # use repo_reaper_reader::IndexMode;
+//! # use repo_reaper_tokenizer::Config;
+//! # use rust_stemmers::{Algorithm, Stemmer};
+//! # let config = Config {
+//! #     n_grams: 1,
+//! #     stemmer: Stemmer::create(Algorithm::English),
+//! #     stop_words: Default::default(),
+//! # };
+//! # let build_index = |files: &[(&str, &str)], mode| {
+//! #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+//! #     let read = |path: &Path| {
+//! #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+//! #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+//! #     };
+//! #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+//! #     index
+//! # };
+//! use repo_reaper_ranking::RankingAlgo;
+//!
+//! let index = build_index(&[("a.txt", "red blue"), ("b.txt", "red")], IndexMode::Ranked);
+//! let query = AnalyzedQuery::new_code_search("red blue", &config);
+//! let algo: RankingAlgo = "bm25-proximity".parse()?;
+//!
+//! let ranked = algo.rank_with_explanations(&index, &query, 1).unwrap();
+//! let why = &ranked.results[0].explanation;
+//! let terms: f64 = why.terms.iter().map(|term| term.contribution).sum();
+//! let quality: f64 = why.static_quality.iter().map(|part| part.contribution).sum();
+//! assert!((why.final_score - (terms + why.positional_bonus + quality)).abs() < 1e-9);
+//! # Ok::<(), String>(())
+//! ```
+
 use repo_reaper_postings::{PostingList, TermDocument};
 use repo_reaper_query::{AnalyzedQuery, QueryIntent};
 use repo_reaper_reader::{RankedIndexReader, idf};
@@ -8,55 +48,340 @@ use crate::{
     TFIDF,
 };
 
+/// Ranked results, each with a breakdown of its score.
+///
+/// ```
+/// # use std::{convert::Infallible, path::Path};
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_query::AnalyzedQuery;
+/// # use repo_reaper_reader::IndexMode;
+/// # use repo_reaper_tokenizer::Config;
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: Default::default(),
+/// # };
+/// # let build_index = |files: &[(&str, &str)], mode| {
+/// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+/// #     let read = |path: &Path| {
+/// #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+/// #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+/// #     };
+/// #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+/// #     index
+/// # };
+/// use repo_reaper_ranking::RankingAlgo;
+///
+/// let index = build_index(&[("a.txt", "token"), ("b.txt", "token token")], IndexMode::Plain);
+/// let query = AnalyzedQuery::new("token", &config);
+/// let algo = RankingAlgo::BM25(Default::default());
+///
+/// let ranked = algo.rank_with_explanations(&index, &query, 10).unwrap();
+/// let paths: Vec<_> = ranked.results.iter().map(|hit| &hit.score.doc_path).collect();
+/// assert_eq!(paths, [Path::new("b.txt"), Path::new("a.txt")]);
+/// ```
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ScoredWithExplanations {
+    /// Best match first, in the same order as [`RankingAlgo::rank`].
     pub results: Vec<ScoreWithExplanation>,
 }
 
+/// One ranked document and the reasons for its score.
+///
+/// ```
+/// # use std::{convert::Infallible, path::Path};
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_query::AnalyzedQuery;
+/// # use repo_reaper_reader::IndexMode;
+/// # use repo_reaper_tokenizer::Config;
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: Default::default(),
+/// # };
+/// # let build_index = |files: &[(&str, &str)], mode| {
+/// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+/// #     let read = |path: &Path| {
+/// #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+/// #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+/// #     };
+/// #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+/// #     index
+/// # };
+/// use repo_reaper_ranking::RankingAlgo;
+///
+/// let index = build_index(&[("a.txt", "token lock"), ("b.txt", "heap")], IndexMode::Plain);
+/// let query = AnalyzedQuery::new("token", &config);
+/// let ranked = RankingAlgo::TFIDF.rank_with_explanations(&index, &query, 1).unwrap();
+///
+/// let hit = &ranked.results[0];
+/// assert_eq!(hit.score.doc_path, Path::new("a.txt"));
+/// assert_eq!(hit.explanation.final_score, hit.score.score);
+/// assert_eq!(hit.explanation.terms[0].term, "token");
+/// ```
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ScoreWithExplanation {
+    /// Path and final score.
     pub score: super::Score,
+    /// Parts that add up to the score.
     pub explanation: ScoreExplanation,
 }
 
+/// The parts of one document's score.
+///
+/// `final_score` equals the term contributions, `positional_bonus` and the static quality contributions
+/// added together, apart from rounding.
+///
+/// ```
+/// # use std::{convert::Infallible, path::Path};
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_query::AnalyzedQuery;
+/// # use repo_reaper_reader::IndexMode;
+/// # use repo_reaper_tokenizer::Config;
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: Default::default(),
+/// # };
+/// # let build_index = |files: &[(&str, &str)], mode| {
+/// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+/// #     let read = |path: &Path| {
+/// #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+/// #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+/// #     };
+/// #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+/// #     index
+/// # };
+/// use repo_reaper_ranking::RankingAlgo;
+///
+/// let index = build_index(&[("a.txt", "red blue"), ("b.txt", "red")], IndexMode::Ranked);
+/// let query = AnalyzedQuery::new_code_search("red blue", &config);
+/// let algo = RankingAlgo::BM25Proximity(Default::default(), Default::default());
+///
+/// let ranked = algo.rank_with_explanations(&index, &query, 10).unwrap();
+/// let [both, one] = &ranked.results[..] else { panic!("two files match") };
+/// assert_eq!(both.explanation.terms.len(), 2);
+/// assert_eq!(both.explanation.positional_bonus, 0.75); // the words are adjacent
+/// assert_eq!(one.explanation.terms.len(), 1);
+/// assert_eq!(one.explanation.positional_bonus, 0.0);
+/// ```
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ScoreExplanation {
+    /// Score used for ranking, including the static file prior.
     pub final_score: f64,
+    /// Credit for phrases and nearby terms. Always 0.0 except for [`RankingAlgo::Code`] and
+    /// [`RankingAlgo::BM25Proximity`].
     pub positional_bonus: f64,
+    /// Kind of query detected. Affects field weights in BM25F and code ranking.
     pub query_intent: QueryIntent,
+    /// One entry per matching query term, in ascending term order. Query likelihood also lists terms the
+    /// document lacks.
     pub terms: Vec<TermExplanation>,
+    /// Every file quality signal in a fixed order, including those that contribute 0.0.
     pub static_quality: Vec<StaticQualityContribution>,
 }
 
+/// One query term's share of a document's score.
+///
+/// ```
+/// # use std::{convert::Infallible, path::Path};
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_query::AnalyzedQuery;
+/// # use repo_reaper_reader::IndexMode;
+/// # use repo_reaper_tokenizer::Config;
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: Default::default(),
+/// # };
+/// # let build_index = |files: &[(&str, &str)], mode| {
+/// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+/// #     let read = |path: &Path| {
+/// #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+/// #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+/// #     };
+/// #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+/// #     index
+/// # };
+/// use repo_reaper_ranking::RankingAlgo;
+///
+/// let index = build_index(
+///     &[("a.txt", "token token lock"), ("b.txt", "lock"), ("c.txt", "lock")],
+///     IndexMode::Plain,
+/// );
+/// let query = AnalyzedQuery::new("token lock", &config);
+/// let algo = RankingAlgo::BM25(Default::default());
+/// let ranked = algo.rank_with_explanations(&index, &query, 1).unwrap();
+///
+/// let [lock, token] = &ranked.results[0].explanation.terms[..] else { panic!("both terms match") };
+/// assert_eq!((token.term_frequency, token.document_frequency), (2, 1));
+/// assert_eq!((lock.term_frequency, lock.document_frequency), (1, 3));
+/// assert!(token.contribution > lock.contribution);
+/// assert_eq!(token.provenance, "original");
+/// ```
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct TermExplanation {
+    /// Term as indexed, which may be stemmed.
     pub term: String,
+    /// Where the term came from: `original`, `controlled_expansion` or `feedback`.
     pub provenance: String,
+    /// Weight of the term in the query. Code ranking reports its own importance estimate, which also depends
+    /// on how the query mentions the term.
     pub query_weight: f64,
+    /// Occurrences of the term in the document. Fielded indexes add up all fields.
     pub term_frequency: usize,
+    /// Number of documents in the index that contain the term.
     pub document_frequency: usize,
+    /// Inverse document frequency: higher for rarer terms. Code ranking clamps it to 0.10 through 7.0.
     pub idf: f64,
+    /// Shares of `contribution` by field. Empty for an unfielded index or a term the document lacks.
     pub matched_fields: Vec<FieldContribution>,
+    /// Amount added to the score. Negative in query likelihood, which sums log probabilities.
     pub contribution: f64,
 }
 
+/// The effect of one query-independent file property on the score.
+///
+/// ```
+/// # use std::{convert::Infallible, path::Path};
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_query::AnalyzedQuery;
+/// # use repo_reaper_reader::IndexMode;
+/// # use repo_reaper_tokenizer::Config;
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: Default::default(),
+/// # };
+/// # let build_index = |files: &[(&str, &str)], mode| {
+/// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+/// #     let read = |path: &Path| {
+/// #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+/// #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+/// #     };
+/// #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+/// #     index
+/// # };
+/// use repo_reaper_ranking::RankingAlgo;
+///
+/// let index = build_index(&[("tests/lock.txt", "lock")], IndexMode::Plain);
+/// let query = AnalyzedQuery::new("lock", &config);
+/// let ranked = RankingAlgo::TFIDF.rank_with_explanations(&index, &query, 1).unwrap();
+///
+/// let signals = &ranked.results[0].explanation.static_quality;
+/// let test = signals.iter().find(|part| part.signal == "test").unwrap();
+/// assert_eq!(test.value, 1.0);
+/// assert_eq!(test.contribution, -0.08); // tests rank slightly lower
+/// ```
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct StaticQualityContribution {
+    /// Name of the signal, such as `generated` or `file_depth`.
     pub signal: String,
+    /// Raw measurement. Flags are 0.0 or 1.0, and other signals are counts or bytes.
     pub value: f64,
+    /// Amount added to the score. Negative for a penalty.
     pub contribution: f64,
 }
 
+/// One document field's share of a term's contribution.
+///
+/// BM25F and code ranking split by weighted field evidence. Other algorithms split in proportion to
+/// frequency.
+///
+/// ```
+/// # use std::{convert::Infallible, path::Path};
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_query::AnalyzedQuery;
+/// # use repo_reaper_reader::IndexMode;
+/// # use repo_reaper_tokenizer::Config;
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: Default::default(),
+/// # };
+/// # let build_index = |files: &[(&str, &str)], mode| {
+/// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+/// #     let read = |path: &Path| {
+/// #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+/// #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+/// #     };
+/// #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+/// #     index
+/// # };
+/// use repo_reaper_ranking::{BM25FHyperParams, RankingAlgo};
+/// use repo_reaper_types::DocumentField;
+///
+/// let index = build_index(&[("lock.txt", "acquire the lock")], IndexMode::Ranked);
+/// let query = AnalyzedQuery::new_code_search("lock", &config);
+/// let algo = RankingAlgo::BM25F(BM25FHyperParams::code_search_defaults());
+/// let ranked = algo.rank_with_explanations(&index, &query, 1).unwrap();
+///
+/// let term = &ranked.results[0].explanation.terms[0];
+/// let field = |wanted| term.matched_fields.iter().find(|part| part.field == wanted).unwrap();
+/// let (name, content) = (field(DocumentField::FileName), field(DocumentField::Content));
+/// assert_eq!((content.term_frequency, content.field_length), (1, 3));
+/// assert!(name.contribution > content.contribution);
+/// ```
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct FieldContribution {
+    /// Field in which the term matched.
     pub field: DocumentField,
+    /// Occurrences of the term in this field.
     pub term_frequency: usize,
+    /// Length of this field in the document, in tokens.
     pub field_length: usize,
+    /// Weight applied to the field after any intent adjustment. 1.0 for algorithms without field weights.
     pub field_weight: f64,
+    /// Part of the term's contribution. Shares of all matched fields add up to it, apart from rounding.
     pub contribution: f64,
 }
 
 impl RankingAlgo {
+    /// Ranks like [`rank`](Self::rank) and explains the score of each result.
+    ///
+    /// Returns `None` in the same cases as `rank`. Explaining looks up every query term again for each result,
+    /// so keep `top_n` small.
+    ///
+    /// ```
+    /// # use std::{convert::Infallible, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_query::AnalyzedQuery;
+    /// # use repo_reaper_reader::IndexMode;
+    /// # use repo_reaper_tokenizer::Config;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: Default::default(),
+    /// # };
+    /// # let build_index = |files: &[(&str, &str)], mode| {
+    /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
+    /// #     let read = |path: &Path| {
+    /// #         let file = files.iter().find(|(name, _)| Path::new(name) == path);
+    /// #         Ok::<_, Infallible>(file.unwrap().1.to_owned())
+    /// #     };
+    /// #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
+    /// #     index
+    /// # };
+    /// use repo_reaper_ranking::RankingAlgo;
+    ///
+    /// let index = build_index(&[("a.txt", "token"), ("b.txt", "lock")], IndexMode::Plain);
+    /// let algo = RankingAlgo::BM25(Default::default());
+    ///
+    /// let query = AnalyzedQuery::new("token", &config);
+    /// let ranked = algo.rank_with_explanations(&index, &query, 5).unwrap();
+    /// assert_eq!(ranked.results[0].score, algo.rank(&index, &query, 5).unwrap().0[0]);
+    /// assert_eq!(ranked.results[0].explanation.terms[0].document_frequency, 1);
+    ///
+    /// let absent = AnalyzedQuery::new("absent", &config);
+    /// assert_eq!(algo.rank_with_explanations(&index, &absent, 5), None);
+    /// ```
     pub fn rank_with_explanations<I>(
         &self,
         index: &I,

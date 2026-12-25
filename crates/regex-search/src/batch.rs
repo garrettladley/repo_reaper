@@ -21,6 +21,26 @@ use crate::{
 
 /// An ordered regular expression session. The caller must restart the
 /// session after editing, adding or deleting files.
+///
+/// Create one with [`RegexSearchEngine::into_batch`](crate::RegexSearchEngine::into_batch).
+///
+/// ```
+/// use repo_reaper_regex_search::RegexSearchEngine;
+///
+/// # let dir = tempfile::tempdir()?;
+/// std::fs::write(dir.path().join("a.txt"), "alpha")?;
+/// std::fs::write(dir.path().join("b.txt"), "beta")?;
+/// let mut batch = RegexSearchEngine::new(dir.path()).into_batch();
+/// batch.visit_borrowed("alpha", |_| Ok(()))?; // reads both files
+///
+/// let mut paths = Vec::new();
+/// batch.visit_borrowed("beta", |hit| {
+///     paths.push(hit.path.to_owned());
+///     Ok(())
+/// })?;
+/// assert_eq!(paths, [dir.path().join("b.txt")]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub struct RegexBatch {
     root: PathBuf,
     respect_gitignore: bool,
@@ -53,8 +73,31 @@ impl RegexBatch {
         }
     }
 
+    /// Emits every match in path order, then by position, and returns the count.
+    ///
     /// The first scan builds the filters in the same pass as matching.
     /// A failed first visit leaves the session uninitialized.
+    ///
+    /// Later scans use the file list from the first one and skip files whose
+    /// filter rules the pattern out.
+    ///
+    /// ```
+    /// use repo_reaper_regex_search::RegexSearchEngine;
+    ///
+    /// # let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "id=7 id=42")?;
+    /// let mut batch = RegexSearchEngine::new(dir.path()).into_batch();
+    /// assert!(batch.visit_borrowed("(", |_| Ok(())).is_err());
+    ///
+    /// let mut texts = Vec::new();
+    /// let count = batch.visit_borrowed(r"id=\d+", |hit| {
+    ///     texts.push(hit.matched_text.to_owned());
+    ///     Ok(())
+    /// })?;
+    /// assert_eq!(count, 2);
+    /// assert_eq!(texts, ["id=7", "id=42"]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.regex.batch", skip_all, fields(bytes = pattern.len(), first = self.files.is_none())))]
     pub fn visit_borrowed(
         &mut self,
@@ -187,6 +230,18 @@ impl Filter {
 
 /// Check the batch prefilter for a single source. Useful for diagnostics.
 /// A positive answer always needs exact verification.
+///
+/// `false` means the pattern cannot match `content`. An invalid pattern is
+/// always admitted, because reporting it is the matcher's job.
+///
+/// ```
+/// use repo_reaper_regex_search::signature_admits;
+///
+/// assert!(signature_admits("needle", "a needle in a haystack"));
+/// assert!(!signature_admits("needle", ""));
+/// // Too short to filter on, so the matcher has to decide.
+/// assert!(signature_admits("x", "abc"));
+/// ```
 pub fn signature_admits(pattern: &str, content: &str) -> bool {
     Filter::compile(pattern).matches(&Signature::new(content))
 }

@@ -1,3 +1,15 @@
+//! Static signals that favor hand-written, central files over generated or bundled ones.
+//!
+//! ```
+//! use std::path::Path;
+//!
+//! use repo_reaper_documents::quality::{DocumentRole, StaticQualitySignals};
+//!
+//! let signals = StaticQualitySignals::analyze(Path::new("docs/guide.md"), "# Guide\n", 8);
+//! assert_eq!(signals.role, DocumentRole::Documentation);
+//! assert_eq!(signals.prior_score(), 0.10);
+//! ```
+
 use std::{
     collections::HashMap,
     path::{Component, Path},
@@ -21,29 +33,84 @@ fn source_lines(content: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// Query-independent evidence about how useful a file is likely to be as a result.
+///
+/// All signals are heuristics over the path and text. No language is parsed. Paths are matched
+/// without regard to ASCII case, except for the suffixes in names such as `ParserTest`. `\` counts
+/// as a separator on every platform, but `file_depth` follows the platform's own rules.
+///
+/// ```
+/// use std::path::Path;
+///
+/// use repo_reaper_documents::StaticQualitySignals;
+///
+/// let source = "pub mod search;\npub struct Engine;\n";
+/// let library = StaticQualitySignals::analyze(Path::new("src/lib.rs"), source, 35);
+/// assert!(library.entry_point && library.public_entry_point);
+///
+/// let bundled = StaticQualitySignals::analyze(Path::new("vendor/x/lib.rs"), source, 35);
+/// assert!(bundled.vendor);
+/// assert!(library.prior_score() > bundled.prior_score());
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct StaticQualitySignals {
+    /// Kind of content, judged from the path. Does not affect the prior.
     #[serde(default)]
     pub role: DocumentRole,
+    /// Directories above the file: 0 for `a.rs`, 1 for `src/a.rs`.
     pub file_depth: usize,
+    /// Size passed by the caller, which can differ from the length of the analyzed text.
     pub file_size_bytes: u64,
+    /// The path or one of the first 8 lines marks the file as generated, or the text exceeds 16 KiB
+    /// with no line break in its first 8 KiB.
     pub generated: bool,
+    /// The file is under a dependency or build output directory such as `vendor` or `target`, or has
+    /// a dotted version in its name under `static`, `assets` or `public`.
     pub vendor: bool,
+    /// The file name or a directory follows a test naming convention.
     pub test: bool,
+    /// The file name without its extension is `main`, `lib`, `mod` or `index`.
     pub entry_point: bool,
+    /// The file is named `readme` or `readme.md`.
     pub readme: bool,
+    /// The name looks like configuration: a known extension such as `toml`, a dotfile, a build file
+    /// or `readme.md`.
     pub config_or_manifest: bool,
+    /// One of the first 80 lines starts with a public declaration or a `main` function, such as
+    /// `pub struct`, `export` or `def main`.
     pub public_entry_point: bool,
+    /// Lines in the whole text that start like an import or module declaration.
     pub reference_count: usize,
 }
 
+/// What kind of content a file holds, as judged from its path alone.
+///
+/// When several match, the order is `History`, `Resource`, `Documentation`, `Example`, then `Source`.
+/// Being a test is a separate flag, [`StaticQualitySignals::test`].
+///
+/// ```
+/// use std::path::Path;
+///
+/// use repo_reaper_documents::{DocumentRole, StaticQualitySignals};
+///
+/// let role = |path: &str| StaticQualitySignals::analyze(Path::new(path), "", 0).role;
+/// assert_eq!(role("src/parser.rs"), DocumentRole::Source);
+/// assert_eq!(role("examples/parse.rs"), DocumentRole::Example);
+/// assert_eq!(role("docs/examples/parse.rs"), DocumentRole::Documentation);
+/// assert_eq!(role("docs/CHANGELOG.md"), DocumentRole::History);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum DocumentRole {
+    /// Anything no other role claims, including tests and configuration.
     #[default]
     Source,
+    /// Prose formats, readmes and files under directories such as `docs`.
     Documentation,
+    /// Changelogs and issue templates.
     History,
+    /// Files under directories such as `examples`, `samples` or `benchmarks`.
     Example,
+    /// Translations, lock files and source maps.
     Resource,
 }
 
@@ -52,12 +119,51 @@ impl StaticQualitySignals {
     /// references. The exhaustive test checks all floating-point buckets.
     pub const MAX_PRIOR: f64 = 1.10;
 
+    /// Computes the signals for one file.
+    ///
+    /// Only `path` and `content` are inspected, never the filesystem. `file_size_bytes` is stored as
+    /// given, so callers without the text can pass `""` and still get the path signals. The scan is
+    /// linear in `content`.
+    ///
+    /// ```
+    /// use std::path::Path;
+    ///
+    /// use repo_reaper_documents::StaticQualitySignals;
+    ///
+    /// let signals = StaticQualitySignals::analyze(
+    ///     Path::new("tests/api/client.rs"),
+    ///     "// Code generated by a tool. DO NOT EDIT.\nuse std::io;\n",
+    ///     55,
+    /// );
+    /// assert!(signals.generated && signals.test);
+    /// assert_eq!(signals.file_depth, 2);
+    /// assert_eq!(signals.reference_count, 1);
+    /// ```
     pub fn analyze(path: &Path, content: &str, file_size_bytes: u64) -> Self {
         Self::analyze_with(path, content, file_size_bytes, |_| {})
     }
 
     /// Also visit each source line without its initial ASCII whitespace.
     /// The lexical analyzer can reuse the line boundaries for its hints.
+    ///
+    /// `visit` sees every line in order, blank ones included, without its line ending. The
+    /// result is the same as [`analyze`](Self::analyze).
+    ///
+    /// ```
+    /// use std::path::Path;
+    ///
+    /// use repo_reaper_documents::StaticQualitySignals;
+    ///
+    /// let mut lines = Vec::new();
+    /// let signals = StaticQualitySignals::analyze_with(
+    ///     Path::new("src/app.py"),
+    ///     "import os\n\n    return 1\n",
+    ///     24,
+    ///     |line| lines.push(line),
+    /// );
+    /// assert_eq!(lines, ["import os", "", "return 1"]);
+    /// assert_eq!(signals.reference_count, 1);
+    /// ```
     #[cfg_attr(
         feature = "tracing",
         tracing::instrument(
@@ -134,6 +240,20 @@ impl StaticQualitySignals {
         }
     }
 
+    /// Returns the static ranking bonus or penalty, to be added to a document's query score.
+    ///
+    /// It can be negative and never exceeds [`MAX_PRIOR`](Self::MAX_PRIOR). It is the sum of the
+    /// contributions from [`visit_prior`](Self::visit_prior).
+    ///
+    /// ```
+    /// use repo_reaper_documents::StaticQualitySignals;
+    ///
+    /// let shallow = StaticQualitySignals { file_depth: 1, ..Default::default() };
+    /// assert_eq!(shallow.prior_score(), 0.10);
+    ///
+    /// let generated = StaticQualitySignals { generated: true, ..shallow };
+    /// assert!((generated.prior_score() + 0.45).abs() < 1e-9);
+    /// ```
     #[inline]
     pub fn prior_score(&self) -> f64 {
         let mut score = 0.0;
@@ -142,6 +262,23 @@ impl StaticQualitySignals {
     }
 
     /// The same contributions drive ranking and score explanations, in order.
+    ///
+    /// `emit` receives the signal name, its raw value (1.0 or 0.0 for flags) and its weighted
+    /// contribution. Inactive signals are emitted too, with a contribution of 0.0. The role is
+    /// not part of the prior.
+    ///
+    /// ```
+    /// use repo_reaper_documents::StaticQualitySignals;
+    ///
+    /// let signals = StaticQualitySignals { vendor: true, file_depth: 3, ..Default::default() };
+    /// let mut active = Vec::new();
+    /// signals.visit_prior(|name, value, contribution| {
+    ///     if value != 0.0 {
+    ///         active.push((name, value, contribution));
+    ///     }
+    /// });
+    /// assert_eq!(active, [("vendor", 1.0, -0.45), ("file_depth", 3.0, 0.0)]);
+    /// ```
     #[inline]
     pub fn visit_prior(&self, mut emit: impl FnMut(&'static str, f64, f64)) {
         let mut flag = |name, active: bool, weight| {
@@ -180,6 +317,20 @@ impl StaticQualitySignals {
         );
     }
 
+    /// Returns the raw signals by name, plus the combined score as `static_prior_score`.
+    ///
+    /// Flags are 1.0 or 0.0. The role is not included.
+    ///
+    /// ```
+    /// use repo_reaper_documents::StaticQualitySignals;
+    ///
+    /// let signals = StaticQualitySignals { readme: true, file_depth: 4, ..Default::default() };
+    /// let features = signals.features();
+    /// assert_eq!(features["readme"], 1.0);
+    /// assert_eq!(features["file_depth"], 4.0);
+    /// assert_eq!(features["vendor"], 0.0);
+    /// assert_eq!(features["static_prior_score"], 0.22);
+    /// ```
     pub fn features(&self) -> HashMap<&'static str, f64> {
         HashMap::from([
             ("file_depth", self.file_depth as f64),

@@ -12,8 +12,22 @@ verus! {
     }
 }
 
-/// Consume as many inputs as fit. A single oversized item makes progress
-/// on its own. The first unconsumed item would exceed the budget.
+/// Returns how many leading items fit in one batch of at most `budget` bytes.
+///
+/// The batch is as long as possible, and a total equal to `budget` fits. An item larger
+/// than the whole budget forms a batch of its own, so the result is zero only for empty
+/// `sizes` and a loop over the remainder always ends.
+///
+/// ```
+/// use repo_reaper_search_kernel::batch_width;
+///
+/// let sizes = [40, 60, 30, 500, 10];
+/// assert_eq!(batch_width(&sizes, 100), 2);
+/// assert_eq!(batch_width(&sizes[2..], 100), 1);
+/// // The 500-byte item exceeds the budget but still makes progress.
+/// assert_eq!(batch_width(&sizes[3..], 100), 1);
+/// assert_eq!(batch_width(&[], 100), 0);
+/// ```
 #[cfg_attr(verus_only, verus_spec(n =>
     ensures
         n <= sizes.len(),

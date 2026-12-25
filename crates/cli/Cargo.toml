@@ -6,9 +6,6 @@ edition.workspace = true
 license.workspace = true
 default-run = "repo-reaper-cli"
 
-[lib]
-doctest = false
-
 [features]
 default = ["tree-sitter"]
 tracing = [

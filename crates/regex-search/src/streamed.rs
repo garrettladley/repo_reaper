@@ -162,6 +162,23 @@ fn scan_lines<const N: usize>(
 }
 
 /// Exercise carry handling at arbitrary block widths in differential tests.
+///
+/// Reads `source` in `N`-byte blocks and returns the 0-based byte offset and
+/// 1-based line of each non-overlapping occurrence of `needle`, in order.
+/// Returns `None` above 2048 hits, where the caller should use a full scan.
+/// Fails if `source` is not valid UTF-8, even after a hit.
+///
+/// Panics if `N` is zero or `needle` is empty.
+///
+/// ```
+/// use repo_reaper_regex_search::literal_offsets;
+///
+/// let source = "add\nsub\nadd\n";
+/// let hits = literal_offsets::<2>(source.as_bytes(), "add")?;
+/// assert_eq!(hits, Some(vec![(0, 1), (8, 3)]));
+/// assert!(literal_offsets::<2>(b"add\xff", "add").is_err());
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[cfg(feature = "test-support")]
 pub fn literal_offsets<const N: usize>(
     source: &[u8],
@@ -173,6 +190,29 @@ pub fn literal_offsets<const N: usize>(
 }
 
 /// Compare the small-buffer path with a whole-source regex in tests.
+///
+/// Matches complete lines through an `N`-byte buffer and returns hits in order,
+/// each with an empty path. Returns `None` when a line does not fit in the
+/// buffer, there are more than 2048 hits, or their text exceeds 256 KiB. Fails
+/// if the text it reads is not valid UTF-8.
+///
+/// Panics if `N` is zero or `regex` could match a line feed, match the empty
+/// string or depend on neighboring text, as `^` and `\b` do.
+///
+/// ```
+/// use regex::Regex;
+/// use repo_reaper_regex_search::line_matches;
+///
+/// let regex = Regex::new("ad+").unwrap();
+/// let hits = line_matches::<8>(b"add\nsub\nad\n", &regex)?.unwrap();
+/// assert_eq!(hits.len(), 2);
+/// assert_eq!(hits[1].byte_range, 8..10);
+/// assert_eq!(hits[1].line_range, 3..=3);
+/// assert_eq!(hits[1].matched_text, "ad");
+///
+/// assert_eq!(line_matches::<8>(b"a line longer than the buffer", &regex)?, None);
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[cfg(feature = "test-support")]
 pub fn line_matches<const N: usize>(
     source: &[u8],

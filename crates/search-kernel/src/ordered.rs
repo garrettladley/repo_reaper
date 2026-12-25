@@ -17,6 +17,17 @@ verus! {
 }
 
 /// The insertion point before any equal keys, or the length if all keys are smaller.
+///
+/// Takes logarithmic time. `rows` must be in ascending key order and may repeat keys.
+///
+/// ```
+/// use repo_reaper_search_kernel::lower_bound;
+///
+/// let rows = [(2, 'a'), (4, 'b'), (4, 'c'), (9, 'd')];
+/// assert_eq!(lower_bound(&rows, 4), 1);
+/// assert_eq!(lower_bound(&rows, 5), 3);
+/// assert_eq!(lower_bound(&rows, 10), 4);
+/// ```
 #[cfg_attr(verus_only, verus_spec(result =>
     requires sorted(rows),
     ensures
@@ -47,8 +58,22 @@ pub fn lower_bound<T>(rows: &[(u32, T)], key: u32) -> usize {
     left
 }
 
-/// First pair of equal keys at or after the two offsets. If either index
-/// reaches the end there are no further pairs. Lists must be ordered.
+/// First pair of equal keys at or after the two offsets, as indexes into `a` and `b`.
+///
+/// If either index equals its list's length, there are no further pairs. To continue
+/// after a match, advance both offsets by one. Both lists must be in ascending key order.
+/// The scan is linear in the rows it passes.
+///
+/// ```
+/// use repo_reaper_search_kernel::next_common;
+///
+/// let a = [(1, 'a'), (4, 'b'), (7, 'c')];
+/// let b = [(2, 'w'), (4, 'x'), (7, 'y'), (9, 'z')];
+/// assert_eq!(next_common(&a, &b, 0, 0), (1, 1));
+/// assert_eq!(next_common(&a, &b, 2, 2), (2, 2));
+/// // The first list is exhausted.
+/// assert_eq!(next_common(&a, &b, 3, 3).0, a.len());
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(pair =>
     requires
@@ -88,7 +113,20 @@ pub fn next_common<T>(
     (i, j)
 }
 
-/// Replace an existing key or insert a new one. Return its index.
+/// Replaces the row for an existing key or inserts a new one. Returns its index.
+///
+/// `rows` must be in strictly ascending key order and stays that way. A key above all
+/// others is appended without a search, which suits bulk indexing. Inserting elsewhere
+/// shifts the later rows.
+///
+/// ```
+/// use repo_reaper_search_kernel::upsert;
+///
+/// let mut rows = vec![(1, "old"), (5, "five")];
+/// assert_eq!(upsert(&mut rows, 3, "three"), 1);
+/// assert_eq!(upsert(&mut rows, 1, "new"), 0);
+/// assert_eq!(rows, [(1, "new"), (3, "three"), (5, "five")]);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(at =>
     requires
@@ -134,7 +172,18 @@ pub fn upsert<T>(rows: &mut Vec<(u32, T)>, key: u32, value: T) -> usize {
     at
 }
 
-/// Remove exactly one key if present. A miss leaves the vector unchanged.
+/// Removes the row for `key` and returns whether it was present.
+///
+/// A miss leaves the vector unchanged. `rows` must be in strictly ascending key order.
+///
+/// ```
+/// use repo_reaper_search_kernel::remove;
+///
+/// let mut rows = vec![(1, 'a'), (3, 'b'), (5, 'c')];
+/// assert!(remove(&mut rows, 3));
+/// assert!(!remove(&mut rows, 4));
+/// assert_eq!(rows, [(1, 'a'), (5, 'c')]);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(removed =>
     requires strict(old(rows)@),

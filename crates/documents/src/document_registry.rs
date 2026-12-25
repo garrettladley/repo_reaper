@@ -1,3 +1,19 @@
+//! Document records, stable identifiers and corpus length statistics.
+//!
+//! [`DocumentRegistry`] assigns a [`DocId`] to each path and keeps the totals that length
+//! normalization needs. Its operations are methods of the [`DocumentCatalog`] trait.
+//!
+//! ```
+//! use repo_reaper_documents::document_registry::{DocumentCatalog, DocumentRegistry};
+//!
+//! let mut registry = DocumentRegistry::new();
+//! let id = registry.insert_or_update("src/lib.rs".into(), 4, 32);
+//!
+//! // The same path keeps its identifier and takes the new sizes.
+//! assert_eq!(registry.insert_or_update("src/lib.rs".into(), 6, 48), id);
+//! assert_eq!(registry.total_token_length(), 6);
+//! ```
+
 mod wire;
 
 use std::{
@@ -10,22 +26,71 @@ use repo_reaper_types::{DocId, DocumentFeature, DocumentField, FileType};
 
 use crate::{FieldLengths, StaticQualitySignals, rows::Rows};
 
+/// Where the text of one document field sits in the source file.
+///
+/// Offsets are 0-based and `end_byte` is exclusive, so the pair slices the file contents directly.
+/// The registry stores spans as given and never checks them against the file.
+///
+/// ```
+/// use repo_reaper_documents::FieldSpan;
+/// use repo_reaper_types::DocumentField;
+///
+/// let source = "fn score() {}";
+/// let span = FieldSpan { field: DocumentField::Symbol, start_byte: 3, end_byte: 8 };
+/// assert_eq!(&source[span.start_byte..span.end_byte], "score");
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FieldSpan {
+    /// Field the text was assigned to.
     pub field: DocumentField,
+    /// Offset of the first byte.
     pub start_byte: usize,
+    /// Offset just past the last byte.
     pub end_byte: usize,
 }
 
+/// Everything a caller supplies to register a document; the catalog adds the [`DocId`].
+///
+/// The path is the document's key. Registering an update for a known path replaces the whole
+/// record, so fields left empty here do not keep their earlier values.
+///
+/// ```
+/// use repo_reaper_documents::{
+///     DocumentCatalog, DocumentMetadataUpdate, DocumentRegistry, StaticQualitySignals,
+/// };
+/// use repo_reaper_types::{DocId, DocumentField, FileType};
+///
+/// let mut registry = DocumentRegistry::new();
+/// let id = registry.insert_or_update_record(DocumentMetadataUpdate {
+///     path: "src/lib.rs".into(),
+///     token_length: 7,
+///     file_size_bytes: 40,
+///     file_type: FileType::Rust,
+///     field_lengths: [(DocumentField::Content, 7)].into_iter().collect(),
+///     field_spans: Vec::new(),
+///     features: Vec::new(),
+///     quality_signals: StaticQualitySignals::default(),
+/// });
+/// assert_eq!(id, DocId::from_u32(0));
+/// assert_eq!(registry.get(id).unwrap().file_type, FileType::Rust);
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DocumentMetadataUpdate {
+    /// Key of the document, compared by path component: `a//b` equals `a/b`.
     pub path: PathBuf,
+    /// Indexed tokens in the whole document. Not checked against `field_lengths`.
     pub token_length: usize,
+    /// Source size in bytes. Not checked against `quality_signals`.
     pub file_size_bytes: u64,
+    /// Detected language or format.
     pub file_type: FileType,
+    /// Token count of each analyzed field.
     pub field_lengths: FieldLengths,
+    /// Source ranges of the extracted fields.
     pub field_spans: Vec<FieldSpan>,
+    /// Extracted text such as symbols and imports.
     pub features: Vec<DocumentFeature>,
+    /// Path and content signals behind the static ranking prior.
     pub quality_signals: StaticQualitySignals,
 }
 
@@ -45,18 +110,45 @@ impl DocumentMetadataUpdate {
     }
 }
 
+/// The record a catalog holds for one document: its [`DocId`] plus the last update.
+///
+/// When deserializing, `field_spans`, `features` and `quality_signals` may be missing and default
+/// to empty.
+///
+/// ```
+/// use std::path::Path;
+///
+/// use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
+///
+/// let mut registry = DocumentRegistry::new();
+/// let id = registry.insert_or_update("src/lib.rs".into(), 12, 80);
+///
+/// let metadata = registry.get(id).unwrap();
+/// assert_eq!(metadata.id, id);
+/// assert_eq!(metadata.path, Path::new("src/lib.rs"));
+/// assert_eq!(metadata.token_length, 12);
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DocumentMetadata {
+    /// Identifier the catalog assigned. Updates to the same path keep it.
     pub id: DocId,
+    /// Key of the document, unique within its catalog.
     pub path: PathBuf,
+    /// Indexed tokens in the whole document.
     pub token_length: usize,
+    /// Source size in bytes.
     pub file_size_bytes: u64,
+    /// Detected language or format.
     pub file_type: FileType,
+    /// Token count of each analyzed field.
     pub field_lengths: FieldLengths,
+    /// Source ranges of the extracted fields.
     #[serde(default)]
     pub field_spans: Vec<FieldSpan>,
+    /// Extracted text such as symbols and imports.
     #[serde(default)]
     pub features: Vec<DocumentFeature>,
+    /// Path and content signals behind the static ranking prior.
     #[serde(default)]
     pub quality_signals: StaticQualitySignals,
 }
@@ -76,6 +168,24 @@ impl DocumentMetadata {
         }
     }
 
+    /// Drops the identifier and returns the rest, ready to register in another catalog.
+    ///
+    /// ```
+    /// use std::path::Path;
+    ///
+    /// use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
+    ///
+    /// let mut source = DocumentRegistry::new();
+    /// source.insert_or_update("a.rs".into(), 3, 10);
+    /// source.insert_or_update("b.rs".into(), 5, 20);
+    /// let moved = source.remove(Path::new("b.rs")).unwrap();
+    /// assert_eq!(moved.id.as_u32(), 1);
+    ///
+    /// let mut target = DocumentRegistry::new();
+    /// let id = target.insert_or_update_record(moved.into_update());
+    /// assert_eq!(id.as_u32(), 0);
+    /// assert_eq!(target.get(id).unwrap().token_length, 5);
+    /// ```
     pub fn into_update(self) -> DocumentMetadataUpdate {
         DocumentMetadataUpdate {
             path: self.path,
@@ -89,11 +199,55 @@ impl DocumentMetadata {
         }
     }
 
+    /// Returns the token count of `field`, or 0 if it was not recorded.
+    ///
+    /// Use [`FieldLengths::get`] to tell a missing field from an empty one.
+    ///
+    /// ```
+    /// use repo_reaper_documents::{DocumentCatalog, DocumentRegistry, StaticQualitySignals};
+    /// use repo_reaper_types::{DocumentField, FileType};
+    ///
+    /// let mut registry = DocumentRegistry::new();
+    /// let id = registry.insert_or_update_with_fields(
+    ///     "a.rs".into(),
+    ///     9,
+    ///     40,
+    ///     FileType::Rust,
+    ///     [(DocumentField::Content, 9)].into(),
+    ///     StaticQualitySignals::default(),
+    /// );
+    ///
+    /// let metadata = registry.get(id).unwrap();
+    /// assert_eq!(metadata.field_length(DocumentField::Content), 9);
+    /// assert_eq!(metadata.field_length(DocumentField::Comment), 0);
+    /// ```
     pub fn field_length(&self, field: DocumentField) -> usize {
         self.field_lengths.get(field).unwrap_or(0)
     }
 }
 
+/// In-memory [`DocumentCatalog`] with constant-time lookup by identifier.
+///
+/// Identifiers count up from 0 in insertion order. Removing a document leaves a gap that later
+/// insertions do not fill. While documents are added in increasing path order, path lookups are
+/// binary searches and need no extra memory. The first insertion out of order, or removal of
+/// anything but the last row, builds a hash map from path to identifier.
+///
+/// Deserialization fails if the rows, path map and token total disagree.
+///
+/// ```
+/// use std::path::Path;
+///
+/// use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
+///
+/// let mut registry = DocumentRegistry::new();
+/// let main = registry.insert_or_update("src/main.rs".into(), 30, 200);
+/// let lib = registry.insert_or_update("src/lib.rs".into(), 10, 90);
+///
+/// assert_eq!(registry.doc_id(Path::new("src/main.rs")), Some(main));
+/// assert_eq!(registry.get(lib).unwrap().token_length, 10);
+/// assert_eq!(registry.avg_doc_length(), 20.0);
+/// ```
 #[derive(Debug, Clone, Default)]
 pub struct DocumentRegistry {
     documents: Rows,
@@ -105,9 +259,65 @@ pub struct DocumentRegistry {
     field_averages: OnceLock<[f64; DocumentField::ALL.len()]>,
 }
 
+/// A set of documents keyed by path, each with a stable identifier and length statistics.
+///
+/// [`DocumentRegistry`] is the implementation used by the index. Code that only needs lookups or
+/// averages can take any catalog.
+///
+/// ```
+/// use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
+///
+/// fn relative_length(catalog: &impl DocumentCatalog, path: &str) -> Option<f64> {
+///     let document = catalog.get_by_path(path.as_ref())?;
+///     Some(document.token_length as f64 / catalog.avg_doc_length())
+/// }
+///
+/// let mut registry = DocumentRegistry::new();
+/// registry.insert_or_update("a.rs".into(), 30, 100);
+/// registry.insert_or_update("b.rs".into(), 10, 50);
+/// assert_eq!(relative_length(&registry, "a.rs"), Some(1.5));
+/// assert_eq!(relative_length(&registry, "missing.rs"), None);
+/// ```
 pub trait DocumentCatalog {
+    /// Stores `update` under its path and returns the document's identifier.
+    ///
+    /// A new path gets a new identifier. A known path keeps its identifier and has its whole record
+    /// replaced.
+    ///
+    /// ```
+    /// use std::path::Path;
+    ///
+    /// use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
+    ///
+    /// let mut registry = DocumentRegistry::new();
+    /// let id = registry.insert_or_update("a.rs".into(), 3, 10);
+    ///
+    /// let mut update = registry.get(id).unwrap().clone().into_update();
+    /// update.token_length = 8;
+    /// assert_eq!(registry.insert_or_update_record(update), id);
+    /// assert_eq!(registry.get_by_path(Path::new("a.rs")).unwrap().token_length, 8);
+    /// assert_eq!(registry.len(), 1);
+    /// ```
     fn insert_or_update_record(&mut self, update: DocumentMetadataUpdate) -> DocId;
 
+    /// Registers a document from its path and sizes alone.
+    ///
+    /// The file type is [`FileType::UnknownText`] whatever the extension, and fields, spans and
+    /// features are empty. Quality signals come from the path and size only. On a known path, this
+    /// discards any richer metadata stored earlier.
+    ///
+    /// ```
+    /// use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
+    /// use repo_reaper_types::FileType;
+    ///
+    /// let mut registry = DocumentRegistry::new();
+    /// let id = registry.insert_or_update("tests/api.rs".into(), 12, 80);
+    ///
+    /// let metadata = registry.get(id).unwrap();
+    /// assert_eq!(metadata.file_type, FileType::UnknownText);
+    /// assert!(metadata.quality_signals.test);
+    /// assert!(metadata.field_lengths.is_empty());
+    /// ```
     fn insert_or_update(
         &mut self,
         path: PathBuf,
@@ -121,6 +331,29 @@ pub trait DocumentCatalog {
         ))
     }
 
+    /// Registers a document with per-field lengths but no spans or features.
+    ///
+    /// `token_length` is stored as given. It is not derived from `field_lengths`.
+    ///
+    /// ```
+    /// use repo_reaper_documents::{DocumentCatalog, DocumentRegistry, StaticQualitySignals};
+    /// use repo_reaper_types::{DocumentField, FileType};
+    ///
+    /// let mut registry = DocumentRegistry::new();
+    /// let id = registry.insert_or_update_with_fields(
+    ///     "src/lib.rs".into(),
+    ///     12,
+    ///     80,
+    ///     FileType::Rust,
+    ///     [(DocumentField::Content, 10), (DocumentField::Symbol, 2)].into(),
+    ///     StaticQualitySignals::default(),
+    /// );
+    ///
+    /// let metadata = registry.get(id).unwrap();
+    /// assert_eq!(metadata.token_length, 12);
+    /// assert_eq!(metadata.field_length(DocumentField::Symbol), 2);
+    /// assert!(metadata.features.is_empty());
+    /// ```
     fn insert_or_update_with_fields(
         &mut self,
         path: PathBuf,
@@ -142,29 +375,224 @@ pub trait DocumentCatalog {
         })
     }
 
+    /// Registers a complete record. By default this is the same as
+    /// [`insert_or_update_record`](Self::insert_or_update_record).
+    ///
+    /// ```
+    /// use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
+    /// use repo_reaper_types::{DocumentFeature, DocumentField};
+    ///
+    /// let mut registry = DocumentRegistry::new();
+    /// let id = registry.insert_or_update("a.rs".into(), 7, 30);
+    ///
+    /// let mut update = registry.get(id).unwrap().clone().into_update();
+    /// update.features.push(DocumentFeature {
+    ///     field: DocumentField::Symbol,
+    ///     text: "score".to_owned(),
+    ///     span: None,
+    /// });
+    /// registry.insert_or_update_with_features(update);
+    /// assert_eq!(registry.get(id).unwrap().features[0].text, "score");
+    /// ```
     fn insert_or_update_with_features(&mut self, update: DocumentMetadataUpdate) -> DocId {
         self.insert_or_update_record(update)
     }
 
+    /// Removes the document at `path` and returns its record, or `None` if the path is unknown.
+    ///
+    /// Other documents keep their identifiers, but iteration order can change.
+    ///
+    /// ```
+    /// use std::path::Path;
+    ///
+    /// use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
+    ///
+    /// let mut registry = DocumentRegistry::new();
+    /// registry.insert_or_update("a.rs".into(), 3, 10);
+    /// let kept = registry.insert_or_update("b.rs".into(), 5, 20);
+    ///
+    /// let removed = registry.remove(Path::new("a.rs")).unwrap();
+    /// assert_eq!(removed.token_length, 3);
+    /// assert_eq!(registry.doc_id(Path::new("b.rs")), Some(kept));
+    /// assert_eq!(registry.total_token_length(), 5);
+    /// assert!(registry.remove(Path::new("a.rs")).is_none());
+    /// ```
     fn remove(&mut self, path: &Path) -> Option<DocumentMetadata>;
+    /// Looks up a document by identifier. `None` if it was never assigned or has been removed.
+    ///
+    /// ```
+    /// use std::path::Path;
+    ///
+    /// use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
+    /// use repo_reaper_types::DocId;
+    ///
+    /// let mut registry = DocumentRegistry::new();
+    /// let id = registry.insert_or_update("a.rs".into(), 3, 10);
+    /// assert_eq!(registry.get(id).unwrap().path, Path::new("a.rs"));
+    /// assert!(registry.get(DocId::from_u32(9)).is_none());
+    /// ```
     fn get(&self, id: DocId) -> Option<&DocumentMetadata>;
+    /// Visits every document once, in no guaranteed order.
+    ///
+    /// [`DocumentRegistry`] yields insertion order until a removal moves the last row into the gap.
+    ///
+    /// ```
+    /// use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
+    ///
+    /// let mut registry = DocumentRegistry::new();
+    /// registry.insert_or_update("b.rs".into(), 3, 10);
+    /// registry.insert_or_update("a.rs".into(), 5, 20);
+    ///
+    /// let mut lengths: Vec<_> = registry.iter().map(|document| document.token_length).collect();
+    /// lengths.sort_unstable();
+    /// assert_eq!(lengths, [3, 5]);
+    /// ```
     fn iter(&self) -> Box<dyn Iterator<Item = &DocumentMetadata> + '_>;
+    /// Looks up a document by path. `None` if the path is unknown.
+    ///
+    /// Paths compare by component, without touching the filesystem, so `./a.rs` and `a.rs` differ.
+    ///
+    /// ```
+    /// use std::path::Path;
+    ///
+    /// use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
+    ///
+    /// let mut registry = DocumentRegistry::new();
+    /// registry.insert_or_update("src/a.rs".into(), 3, 10);
+    /// assert_eq!(registry.get_by_path(Path::new("src//a.rs")).unwrap().token_length, 3);
+    /// assert!(registry.get_by_path(Path::new("./src/a.rs")).is_none());
+    /// ```
     fn get_by_path(&self, path: &Path) -> Option<&DocumentMetadata>;
+    /// Returns the identifier assigned to `path`, or `None` if the path is unknown.
+    ///
+    /// ```
+    /// use std::path::Path;
+    ///
+    /// use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
+    ///
+    /// let mut registry = DocumentRegistry::new();
+    /// let id = registry.insert_or_update("a.rs".into(), 3, 10);
+    /// assert_eq!(registry.doc_id(Path::new("a.rs")), Some(id));
+    /// assert_eq!(registry.doc_id(Path::new("b.rs")), None);
+    /// ```
     fn doc_id(&self, path: &Path) -> Option<DocId>;
+    /// Counts the documents present now. Gaps left by removals do not count, so this is not a bound
+    /// on identifiers.
+    ///
+    /// ```
+    /// use std::path::Path;
+    ///
+    /// use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
+    ///
+    /// let mut registry = DocumentRegistry::new();
+    /// registry.insert_or_update("a.rs".into(), 3, 10);
+    /// let last = registry.insert_or_update("b.rs".into(), 5, 20);
+    /// registry.remove(Path::new("a.rs"));
+    /// assert_eq!(registry.len(), 1);
+    /// assert_eq!(last.as_u32(), 1);
+    /// ```
     fn len(&self) -> usize;
+    /// Returns `true` when no documents are present, including after the last one is removed.
+    ///
+    /// ```
+    /// use std::path::Path;
+    ///
+    /// use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
+    ///
+    /// let mut registry = DocumentRegistry::new();
+    /// registry.insert_or_update("a.rs".into(), 3, 10);
+    /// assert!(!registry.is_empty());
+    /// registry.remove(Path::new("a.rs"));
+    /// assert!(registry.is_empty());
+    /// ```
     fn is_empty(&self) -> bool;
+    /// Sums [`token_length`](DocumentMetadata::token_length) over the documents present now.
+    ///
+    /// ```
+    /// use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
+    ///
+    /// let mut registry = DocumentRegistry::new();
+    /// registry.insert_or_update("a.rs".into(), 3, 10);
+    /// registry.insert_or_update("b.rs".into(), 5, 20);
+    /// registry.insert_or_update("a.rs".into(), 4, 10);
+    /// assert_eq!(registry.total_token_length(), 9);
+    /// ```
     fn total_token_length(&self) -> u64;
+    /// Returns the mean token length per document, or 0.0 for an empty catalog.
+    ///
+    /// ```
+    /// use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
+    ///
+    /// let mut registry = DocumentRegistry::new();
+    /// assert_eq!(registry.avg_doc_length(), 0.0);
+    /// registry.insert_or_update("a.rs".into(), 3, 10);
+    /// registry.insert_or_update("b.rs".into(), 6, 20);
+    /// assert_eq!(registry.avg_doc_length(), 4.5);
+    /// ```
     fn avg_doc_length(&self) -> f64;
+    /// Returns the mean token length of `field` over all documents, or 0.0 for an empty catalog.
+    ///
+    /// Documents without the field count as length 0. [`DocumentRegistry`] scans every document on
+    /// the first call after a change and answers from a cache until the next one.
+    ///
+    /// ```
+    /// use repo_reaper_documents::{DocumentCatalog, DocumentRegistry, StaticQualitySignals};
+    /// use repo_reaper_types::{DocumentField, FileType};
+    ///
+    /// let mut registry = DocumentRegistry::new();
+    /// registry.insert_or_update_with_fields(
+    ///     "a.rs".into(),
+    ///     8,
+    ///     40,
+    ///     FileType::Rust,
+    ///     [(DocumentField::Comment, 8)].into(),
+    ///     StaticQualitySignals::default(),
+    /// );
+    /// registry.insert_or_update("b.rs".into(), 5, 20);
+    /// assert_eq!(registry.avg_field_length(DocumentField::Comment), 4.0);
+    /// ```
     fn avg_field_length(&self, field: DocumentField) -> f64;
 }
 
 impl DocumentRegistry {
+    /// Creates an empty registry. The first document inserted gets identifier 0.
+    ///
+    /// ```
+    /// use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
+    ///
+    /// let mut registry = DocumentRegistry::new();
+    /// assert!(registry.is_empty());
+    /// assert_eq!(registry.insert_or_update("a.rs".into(), 3, 10).as_u32(), 0);
+    /// ```
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Rebuild derived maps without changing identifiers after deletions.
     /// The input can be in any order but paths and IDs must each be unique.
+    ///
+    /// Returns `None` for a duplicate path or ID, an ID of `u32::MAX`, or a token total that
+    /// overflows `u64`. The next insertion gets the highest ID present plus one, so an ID above
+    /// that which was freed before the rebuild can be assigned again.
+    ///
+    /// ```
+    /// use std::path::Path;
+    ///
+    /// use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
+    ///
+    /// let mut registry = DocumentRegistry::new();
+    /// registry.insert_or_update("a.rs".into(), 3, 10);
+    /// let kept = registry.insert_or_update("b.rs".into(), 5, 20);
+    /// registry.remove(Path::new("a.rs"));
+    ///
+    /// let records: Vec<_> = registry.iter().cloned().collect();
+    /// let mut rebuilt = DocumentRegistry::from_records(records.clone()).unwrap();
+    /// assert_eq!(rebuilt.doc_id(Path::new("b.rs")), Some(kept));
+    /// assert_eq!(rebuilt.insert_or_update("c.rs".into(), 1, 4).as_u32(), 2);
+    ///
+    /// let duplicated = [records.clone(), records].concat();
+    /// assert!(DocumentRegistry::from_records(duplicated).is_none());
+    /// ```
     pub fn from_records(records: impl IntoIterator<Item = DocumentMetadata>) -> Option<Self> {
         let mut registry = Self {
             documents: Rows::from_vec(records.into_iter().collect())?,
@@ -222,6 +650,19 @@ impl DocumentRegistry {
         }
     }
 
+    /// Visits every document with its identifier, in the same order as [`DocumentCatalog::iter`].
+    ///
+    /// ```
+    /// use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
+    ///
+    /// let mut registry = DocumentRegistry::new();
+    /// registry.insert_or_update("a.rs".into(), 3, 10);
+    /// registry.insert_or_update("b.rs".into(), 5, 20);
+    ///
+    /// let lengths: Vec<_> =
+    ///     registry.documents_iter().map(|(id, document)| (id.as_u32(), document.token_length)).collect();
+    /// assert_eq!(lengths, [(0, 3), (1, 5)]);
+    /// ```
     pub fn documents_iter(&self) -> impl Iterator<Item = (&DocId, &DocumentMetadata)> {
         self.documents.values().map(|row| (&row.id, row))
     }

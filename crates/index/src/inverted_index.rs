@@ -20,28 +20,156 @@ use crate::{
     processed::{DocumentTerms, ProcessedDocument},
 };
 
+/// Vocabulary and size totals for an index, returned by
+/// [`InvertedIndex::corpus_stats`].
+///
+/// # Examples
+///
+/// ```
+/// # use std::{collections::HashMap, path::Path};
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_types::Term;
+/// # fn words(text: &str) -> HashMap<Term, u32> {
+/// #     let mut counts = HashMap::new();
+/// #     for word in text.split_whitespace() {
+/// #         *counts.entry(Term(word.to_owned())).or_default() += 1;
+/// #     }
+/// #     counts
+/// # }
+/// let dir = tempfile::tempdir()?;
+/// std::fs::write(dir.path().join("a.txt"), "rust rust code")?;
+/// std::fs::write(dir.path().join("b.txt"), "rust")?;
+/// // `words` counts whitespace-separated words.
+/// let index = InvertedIndex::new(dir.path(), words, Some(dir.path()));
+///
+/// let stats = index.corpus_stats(10);
+/// assert_eq!(stats.document_count, 2);
+/// assert_eq!(stats.total_token_count, 4);
+/// assert_eq!(stats.vocabulary_size, 2);
+/// // Only "code" occurs exactly once.
+/// assert_eq!(stats.singleton_term_count, 1);
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CorpusStats {
+    /// Documents in the catalog, including those without any terms.
     pub document_count: usize,
+    /// Sum of all document lengths in tokens. A fielded document counts a token once per field.
     pub total_token_count: u64,
+    /// Distinct terms that have postings.
     pub vocabulary_size: usize,
+    /// Terms whose collection frequency is exactly one.
     pub singleton_term_count: usize,
+    /// Most frequent terms first, up to the requested limit. Ties go to the higher
+    /// document frequency, then to the smaller term in byte order.
     pub high_frequency_terms: Vec<TermFrequencySummary>,
 }
 
+/// How often one term occurs, as listed in [`CorpusStats::high_frequency_terms`].
+///
+/// # Examples
+///
+/// ```
+/// # use std::{collections::HashMap, path::Path};
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_types::Term;
+/// # fn words(text: &str) -> HashMap<Term, u32> {
+/// #     let mut counts = HashMap::new();
+/// #     for word in text.split_whitespace() {
+/// #         *counts.entry(Term(word.to_owned())).or_default() += 1;
+/// #     }
+/// #     counts
+/// # }
+/// let dir = tempfile::tempdir()?;
+/// std::fs::write(dir.path().join("a.txt"), "rust rust code")?;
+/// std::fs::write(dir.path().join("b.txt"), "rust")?;
+/// // `words` counts whitespace-separated words.
+/// let index = InvertedIndex::new(dir.path(), words, Some(dir.path()));
+///
+/// let top = &index.corpus_stats(1).high_frequency_terms[0];
+/// assert_eq!(top.term, "rust");
+/// assert_eq!(top.collection_frequency, 3);
+/// assert_eq!(top.document_frequency, 2);
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TermFrequencySummary {
+    /// The analyzed term text, as stored in the index.
     pub term: String,
+    /// Occurrences summed over every document, and over every field when fielded.
     pub collection_frequency: usize,
+    /// Documents containing the term. Never more than `collection_frequency`.
     pub document_frequency: usize,
 }
 
+/// A new index together with the outcome of reading its corpus.
+///
+/// # Examples
+///
+/// ```
+/// # use std::collections::HashMap;
+/// # use repo_reaper_index::{IndexBuildResult, InvertedIndex};
+/// # use repo_reaper_types::Term;
+/// # fn words(text: &str) -> HashMap<Term, u32> {
+/// #     let mut counts = HashMap::new();
+/// #     for word in text.split_whitespace() {
+/// #         *counts.entry(Term(word.to_owned())).or_default() += 1;
+/// #     }
+/// #     counts
+/// # }
+/// let dir = tempfile::tempdir()?;
+/// std::fs::write(dir.path().join("a.txt"), "rust")?;
+///
+/// let IndexBuildResult { index, report } =
+///     InvertedIndex::build(dir.path(), words, Some(dir.path()));
+/// assert_eq!(index.num_docs(), report.indexed_document_count);
+/// assert!(report.skipped_documents.is_empty());
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug)]
 pub struct IndexBuildResult {
+    /// Every document that could be read.
     pub index: InvertedIndex,
+    /// The number of indexed documents, and each skipped path with its reason.
     pub report: IndexBuildReport,
 }
 
+/// Maps each term to the documents containing it, alongside a document catalog.
+///
+/// Plain indexes hold term counts from a caller-supplied function or the n-gram
+/// analyzer. Fielded indexes also record positions in each [`DocumentField`].
+/// Use the same analysis for every edit, since the index does not remember it.
+///
+/// Document IDs are assigned from zero in insertion order. An ID survives edits
+/// of its path and is not reused after a removal. Serialization keeps the
+/// postings and the catalog but none of the derived caches.
+///
+/// # Examples
+///
+/// ```
+/// # use std::path::Path;
+/// use std::collections::HashMap;
+///
+/// use repo_reaper_index::InvertedIndex;
+/// use repo_reaper_types::Term;
+///
+/// fn words(text: &str) -> HashMap<Term, u32> {
+///     let mut counts = HashMap::new();
+///     for word in text.split_whitespace() {
+///         *counts.entry(Term(word.to_owned())).or_default() += 1;
+///     }
+///     counts
+/// }
+///
+/// let dir = tempfile::tempdir()?;
+/// std::fs::write(dir.path().join("a.txt"), "rust rust code")?;
+/// let index = InvertedIndex::new(dir.path(), words, Some(dir.path()));
+///
+/// let id = index.doc_id(Path::new("a.txt")).unwrap();
+/// let postings = index.get_postings(&Term("rust".into())).unwrap();
+/// assert_eq!(postings.get(&id).unwrap().term_freq(), 2);
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct InvertedIndex<R = DocumentRegistry> {
     postings: HashMap<Term, OwnedPostingList>,
@@ -54,14 +182,108 @@ pub struct InvertedIndex<R = DocumentRegistry> {
 }
 
 /// Term-local replacements for a search over a fixed, edited snapshot.
+///
+/// Returned by [`InvertedIndex::project_changes`]. It holds the postings of the
+/// changed documents and the IDs whose old postings no longer apply.
+///
+/// # Examples
+///
+/// ```
+/// # use std::{collections::{HashMap, HashSet}, convert::Infallible};
+/// # use repo_reaper_corpus::IndexCorpusDocument;
+/// # use repo_reaper_documents::DocumentRegistry;
+/// # use repo_reaper_index::InvertedIndex;
+/// # use repo_reaper_reader::IndexMode;
+/// # use repo_reaper_tokenizer::Config;
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # use repo_reaper_types::Term;
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: HashSet::new(),
+/// # };
+/// # fn file(path: &str, text: &str) -> IndexCorpusDocument {
+/// #     IndexCorpusDocument {
+/// #         path: path.into(),
+/// #         content: text.into(),
+/// #         file_size_bytes: text.len() as u64,
+/// #     }
+/// # }
+/// # let mode = IndexMode::Plain;
+/// let base = InvertedIndex::try_from_paths(
+///     ["a.txt".into(), "b.txt".into()].into(),
+///     |_| Ok::<_, Infallible>("rust".to_owned()),
+///     &config,
+///     mode,
+///     None,
+/// )?;
+/// let catalog = DocumentRegistry::from_records(base.documents().cloned()).unwrap();
+/// let edits = vec![file("a.txt", "go")];
+/// let (_, mut overlay) = InvertedIndex::project_changes(catalog, &[], edits, &config, mode);
+///
+/// // "a.txt" no longer contains "rust", so only "b.txt" remains.
+/// let rust = Term("rust".into());
+/// let list = overlay.resolve(&rust, base.get_postings(&rust).cloned()).unwrap();
+/// assert_eq!(list.len(), 1);
+/// # Ok::<(), Infallible>(())
+/// ```
 pub struct PostingOverlay {
     retired: HashSet<DocId>,
     additions: HashMap<Term, OwnedPostingList>,
 }
 
 impl PostingOverlay {
-    /// Consume the replacements for one term. A removed document may have
-    /// contained a term that occurs nowhere in its replacement.
+    /// Merge the old postings of one term with its replacements.
+    ///
+    /// `base` is the term's list from the snapshot before the edits, or `None` if
+    /// it had none. Returns `None` when no document contains the term any more.
+    ///
+    /// Call this once per term. It consumes the replacements, so a second call
+    /// would only drop the retired documents. A removed document may have contained
+    /// a term that occurs nowhere in its replacement, so resolve such terms too.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::{HashMap, HashSet}, convert::Infallible};
+    /// # use repo_reaper_corpus::IndexCorpusDocument;
+    /// # use repo_reaper_documents::DocumentRegistry;
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_reader::IndexMode;
+    /// # use repo_reaper_tokenizer::Config;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # use repo_reaper_types::Term;
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: HashSet::new(),
+    /// # };
+    /// # fn file(path: &str, text: &str) -> IndexCorpusDocument {
+    /// #     IndexCorpusDocument {
+    /// #         path: path.into(),
+    /// #         content: text.into(),
+    /// #         file_size_bytes: text.len() as u64,
+    /// #     }
+    /// # }
+    /// # let mode = IndexMode::Plain;
+    /// let base = InvertedIndex::try_from_paths(
+    ///     ["a.txt".into(), "b.txt".into()].into(),
+    ///     |_| Ok::<_, Infallible>("rust".to_owned()),
+    ///     &config,
+    ///     mode,
+    ///     None,
+    /// )?;
+    /// let catalog = DocumentRegistry::from_records(base.documents().cloned()).unwrap();
+    /// let edits = vec![file("c.txt", "go")];
+    /// let removed = ["a.txt".into(), "b.txt".into()];
+    /// let (_, mut overlay) =
+    ///     InvertedIndex::project_changes(catalog, &removed, edits, &config, mode);
+    ///
+    /// let (rust, go) = (Term("rust".into()), Term("go".into()));
+    /// assert_eq!(overlay.resolve(&rust, base.get_postings(&rust).cloned()), None);
+    /// assert_eq!(overlay.resolve(&go, None).unwrap().len(), 1);
+    /// # Ok::<(), Infallible>(())
+    /// ```
     pub fn resolve(
         &mut self,
         term: &Term,
@@ -94,6 +316,29 @@ impl PostingOverlay {
 type TestDocumentSpec<'a> = (&'a str, &'a [(&'a str, u32)], u64);
 
 impl InvertedIndex<DocumentRegistry> {
+    /// Assemble an index from existing postings and their catalog.
+    ///
+    /// Every ID in `postings` must be in `documents`, and no list may be empty.
+    /// Neither is checked. [`load_term`](Self::load_term) does check both.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashMap, path::Path};
+    /// use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
+    /// use repo_reaper_index::InvertedIndex;
+    /// use repo_reaper_postings::{OwnedPostingList, TermDocument};
+    /// use repo_reaper_types::Term;
+    ///
+    /// let mut documents = DocumentRegistry::new();
+    /// // Three tokens in 14 bytes.
+    /// let id = documents.insert_or_update("a.txt".into(), 3, 14);
+    /// let list = OwnedPostingList::new(vec![(id, TermDocument::unfielded(3, 2))]);
+    /// let index = InvertedIndex::from_parts(HashMap::from([(Term("rust".into()), list)]), documents);
+    ///
+    /// assert_eq!(index.doc_id(Path::new("a.txt")), Some(id));
+    /// assert_eq!(index.collection_frequency(&Term("rust".into())), 2);
+    /// ```
     pub fn from_parts(
         postings: HashMap<Term, OwnedPostingList>,
         documents: DocumentRegistry,
@@ -107,8 +352,56 @@ impl InvertedIndex<DocumentRegistry> {
     }
 
     /// Apply file changes to the complete catalog without loading the old
-    /// posting lists. The caller must resolve each requested term once with
-    /// the returned overlay before it can be used for ranking.
+    /// posting lists.
+    ///
+    /// The returned index has an up-to-date catalog and no postings. Before ranking,
+    /// the caller must [`resolve`](PostingOverlay::resolve) each requested term once
+    /// with the returned overlay and admit it with [`load_term`](Self::load_term).
+    /// `removed`, `changed` and `mode` work as in [`replace_batch`](Self::replace_batch).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::{HashMap, HashSet}, convert::Infallible};
+    /// # use repo_reaper_corpus::IndexCorpusDocument;
+    /// # use repo_reaper_documents::DocumentRegistry;
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_reader::IndexMode;
+    /// # use repo_reaper_tokenizer::Config;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # use repo_reaper_types::Term;
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: HashSet::new(),
+    /// # };
+    /// # fn file(path: &str, text: &str) -> IndexCorpusDocument {
+    /// #     IndexCorpusDocument {
+    /// #         path: path.into(),
+    /// #         content: text.into(),
+    /// #         file_size_bytes: text.len() as u64,
+    /// #     }
+    /// # }
+    /// # let mode = IndexMode::Plain;
+    /// let base = InvertedIndex::try_from_paths(
+    ///     ["a.txt".into(), "b.txt".into()].into(),
+    ///     |_| Ok::<_, Infallible>("rust".to_owned()),
+    ///     &config,
+    ///     mode,
+    ///     None,
+    /// )?;
+    /// let catalog = DocumentRegistry::from_records(base.documents().cloned()).unwrap();
+    /// let edits = vec![file("a.txt", "rust rust")];
+    /// let (mut index, mut overlay) =
+    ///     InvertedIndex::project_changes(catalog, &["b.txt".into()], edits, &config, mode);
+    /// assert_eq!((index.num_docs(), index.vocabulary_size()), (1, 0));
+    ///
+    /// let rust = Term("rust".into());
+    /// let list = overlay.resolve(&rust, base.get_postings(&rust).cloned()).unwrap();
+    /// assert!(index.load_term(rust.clone(), list));
+    /// assert_eq!(index.collection_frequency(&rust), 2);
+    /// # Ok::<(), Infallible>(())
+    /// ```
     pub fn project_changes(
         documents: DocumentRegistry,
         removed: &[PathBuf],
@@ -122,10 +415,58 @@ impl InvertedIndex<DocumentRegistry> {
         (index, PostingOverlay { retired, additions })
     }
 
+    /// Iterate over each document ID and its metadata.
+    ///
+    /// The order follows insertion until a document is removed, and is unspecified
+    /// after that.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashMap, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn words(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_owned())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "rust rust code")?;
+    /// std::fs::write(dir.path().join("b.txt"), "rust")?;
+    /// // `words` counts whitespace-separated words.
+    /// let index = InvertedIndex::new(dir.path(), words, Some(dir.path()));
+    ///
+    /// let mut ids = index.documents_iter().map(|(id, doc)| (id.as_u32(), doc.path.as_path()));
+    /// assert_eq!(ids.next(), Some((0, Path::new("a.txt"))));
+    /// assert_eq!(ids.next(), Some((1, Path::new("b.txt"))));
+    /// assert_eq!(ids.next(), None);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn documents_iter(&self) -> impl Iterator<Item = (&DocId, &DocumentMetadata)> {
         self.documents.documents_iter()
     }
 
+    /// Build an unfielded test index from paths and term counts.
+    ///
+    /// Paths and the terms within a document must be unique. A document's length is
+    /// the sum of its counts, and its file size is zero.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repo_reaper_index::InvertedIndex;
+    /// use repo_reaper_types::Term;
+    ///
+    /// let index = InvertedIndex::from_documents(&[
+    ///     ("a.rs", &[("rust", 2), ("code", 1)]),
+    ///     ("b.rs", &[("rust", 1)]),
+    /// ]);
+    /// assert_eq!(index.doc_freq(&Term("rust".into())), 2);
+    /// assert_eq!(index.avg_doc_length(), 2.0);
+    /// ```
     #[cfg(any(test, feature = "test-support"))]
     pub fn from_documents(docs: &[(&str, &[(&str, u32)])]) -> Self {
         Self::from_documents_with_sizes(
@@ -136,6 +477,23 @@ impl InvertedIndex<DocumentRegistry> {
         )
     }
 
+    /// Build an unfielded test index from paths, term counts and file sizes in bytes.
+    ///
+    /// Like [`from_documents`](Self::from_documents), but the file size recorded for
+    /// each document is the third tuple element.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::path::Path;
+    /// use repo_reaper_index::InvertedIndex;
+    ///
+    /// let index = InvertedIndex::from_documents_with_sizes(&[("a.rs", &[("rust", 2)], 640)]);
+    /// let id = index.doc_id(Path::new("a.rs")).unwrap();
+    /// let document = index.document(id).unwrap();
+    /// assert_eq!(document.token_length, 2);
+    /// assert_eq!(document.file_size_bytes, 640);
+    /// ```
     #[cfg(any(test, feature = "test-support"))]
     pub fn from_documents_with_sizes(docs: &[TestDocumentSpec<'_>]) -> Self {
         let mut documents = DocumentRegistry::new();
@@ -161,6 +519,34 @@ impl InvertedIndex<DocumentRegistry> {
         }
     }
 
+    /// Index the files under `root`, counting terms with `transform_fn`.
+    ///
+    /// Works like [`build`](Self::build) but discards the report, so unreadable
+    /// files are left out silently.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashMap, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn words(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_owned())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "rust rust code")?;
+    /// std::fs::write(dir.path().join("b.txt"), "rust")?;
+    /// // `words` counts whitespace-separated words.
+    /// let index = InvertedIndex::new(dir.path(), words, Some(dir.path()));
+    ///
+    /// assert_eq!(index.num_docs(), 2);
+    /// assert_eq!(index.doc_freq(&Term("code".into())), 1);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn new<P, F>(root: P, transform_fn: F, drop_prefix: Option<P>) -> Self
     where
         P: AsRef<Path>,
@@ -169,6 +555,36 @@ impl InvertedIndex<DocumentRegistry> {
         Self::build(root, transform_fn, drop_prefix).index
     }
 
+    /// Index the files under `root` and report the ones that were skipped.
+    ///
+    /// `transform_fn` maps a file's text to its term counts. Files are visited in
+    /// path order, honoring `.gitignore`. Paths are stored without `drop_prefix`
+    /// when they start with it, and in full otherwise. Files that are unreadable,
+    /// binary or not UTF-8 are skipped.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashMap, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn words(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_owned())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "rust")?;
+    /// std::fs::write(dir.path().join("logo.bin"), [0xff, 0xfe])?;
+    ///
+    /// let result = InvertedIndex::build(dir.path(), words, Some(dir.path()));
+    /// assert!(result.index.doc_id(Path::new("a.txt")).is_some());
+    /// assert_eq!(result.report.indexed_document_count, 1);
+    /// assert_eq!(result.report.skipped_documents[0].path, dir.path().join("logo.bin"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn build<P, F>(root: P, transform_fn: F, drop_prefix: Option<P>) -> IndexBuildResult
     where
         P: AsRef<Path>,
@@ -178,6 +594,42 @@ impl InvertedIndex<DocumentRegistry> {
         Self::from_corpus(&corpus, transform_fn)
     }
 
+    /// Index any [`IndexCorpus`], counting terms with `transform_fn`.
+    ///
+    /// The corpus must yield each path once. Document IDs follow its order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repo_reaper_corpus::{IndexCorpus, IndexCorpusDocument, IndexCorpusScan};
+    /// # use std::collections::HashMap;
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn words(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_owned())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    ///
+    /// struct Snippet(&'static str);
+    ///
+    /// impl IndexCorpus for Snippet {
+    ///     fn scan(&self) -> IndexCorpusScan {
+    ///         let document = IndexCorpusDocument {
+    ///             path: "snippet".into(),
+    ///             content: self.0.into(),
+    ///             file_size_bytes: self.0.len() as u64,
+    ///         };
+    ///         IndexCorpusScan { documents: vec![document], skipped_documents: vec![] }
+    ///     }
+    /// }
+    ///
+    /// let result = InvertedIndex::from_corpus(&Snippet("rust rust code"), words);
+    /// assert_eq!(result.index.collection_frequency(&Term("rust".into())), 2);
+    /// assert_eq!(result.report.indexed_document_count, 1);
+    /// ```
     pub fn from_corpus<C, F>(corpus: &C, transform_fn: F) -> IndexBuildResult
     where
         C: IndexCorpus,
@@ -186,6 +638,34 @@ impl InvertedIndex<DocumentRegistry> {
         Self::build_with(corpus, |doc| ProcessedDocument::plain(doc, &transform_fn))
     }
 
+    /// Index the files under `root` by field.
+    ///
+    /// Works like [`build_fielded`](Self::build_fielded) but discards the report, so
+    /// unreadable files are left out silently.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashSet, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_tokenizer::Config;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # use repo_reaper_types::DocumentField;
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: HashSet::new(),
+    /// # };
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("retry.rs"), "// wait longer\nfn main() {}")?;
+    ///
+    /// let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
+    /// let id = index.doc_id(Path::new("retry.rs")).unwrap();
+    /// let document = index.document(id).unwrap();
+    /// assert_eq!(document.field_length(DocumentField::Comment), 2);
+    /// assert_eq!(document.field_length(DocumentField::Content), 4);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn new_fielded<P>(root: P, config: &Config, drop_prefix: Option<P>) -> Self
     where
         P: AsRef<Path>,
@@ -193,6 +673,37 @@ impl InvertedIndex<DocumentRegistry> {
         Self::build_fielded(root, config, drop_prefix).index
     }
 
+    /// Index the files under `root` by field and report the ones that were skipped.
+    ///
+    /// Files are chosen, and paths stored, as in [`build`](Self::build). Terms are
+    /// analyzed as in [`IndexMode::Fielded`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::collections::HashSet;
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_tokenizer::Config;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # use repo_reaper_types::{DocumentField, Term};
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: HashSet::new(),
+    /// # };
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("retry.rs"), "fn main() {}")?;
+    ///
+    /// let result = InvertedIndex::build_fielded(dir.path(), &config, Some(dir.path()));
+    /// assert_eq!(result.report.indexed_document_count, 1);
+    ///
+    /// // The term occurs only in the path, not in the content.
+    /// let postings = result.index.get_postings(&Term("retry".into())).unwrap();
+    /// let entry = postings.values().next().unwrap();
+    /// assert_eq!(entry.field_term_freq(DocumentField::FileName), 1);
+    /// assert_eq!(entry.field_term_freq(DocumentField::Content), 0);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn build_fielded<P>(root: P, config: &Config, drop_prefix: Option<P>) -> IndexBuildResult
     where
         P: AsRef<Path>,
@@ -201,6 +712,34 @@ impl InvertedIndex<DocumentRegistry> {
         Self::from_corpus_fielded(&corpus, config)
     }
 
+    /// Index any [`IndexCorpus`] in [`IndexMode::Fielded`].
+    ///
+    /// The corpus must yield each path once. Document IDs follow its order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashSet, path::Path};
+    /// # use repo_reaper_corpus::FileSystemIndexCorpus;
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_tokenizer::Config;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: HashSet::new(),
+    /// # };
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.rs"), "fn main() {}")?;
+    /// std::fs::write(dir.path().join("cache.db"), "scratch")?;
+    ///
+    /// let corpus = FileSystemIndexCorpus::new(dir.path(), Some(dir.path()))
+    ///     .excluding(dir.path().join("cache.db"));
+    /// let index = InvertedIndex::from_corpus_fielded(&corpus, &config).index;
+    /// assert!(index.doc_id(Path::new("a.rs")).is_some());
+    /// assert_eq!(index.num_docs(), 1);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn from_corpus_fielded<C>(corpus: &C, config: &Config) -> IndexBuildResult
     where
         C: IndexCorpus,
@@ -208,6 +747,38 @@ impl InvertedIndex<DocumentRegistry> {
         Self::with_mode(corpus, config, IndexMode::Fielded)
     }
 
+    /// Index any [`IndexCorpus`] with the analysis chosen by `mode`.
+    ///
+    /// `config` applies only to [`IndexMode::Plain`]. The other modes keep exact,
+    /// lowercased code tokens, without stemming or stop words. The corpus must yield
+    /// each path once.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashSet, path::Path};
+    /// # use repo_reaper_corpus::FileSystemIndexCorpus;
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_reader::IndexMode;
+    /// # use repo_reaper_tokenizer::Config;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # use repo_reaper_types::Term;
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: HashSet::new(),
+    /// # };
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "running")?;
+    /// let corpus = FileSystemIndexCorpus::new(dir.path(), Some(dir.path()));
+    ///
+    /// let plain = InvertedIndex::with_mode(&corpus, &config, IndexMode::Plain).index;
+    /// assert_eq!(plain.doc_freq(&Term("run".into())), 1);
+    ///
+    /// let lexical = InvertedIndex::with_mode(&corpus, &config, IndexMode::Lexical).index;
+    /// assert_eq!(lexical.doc_freq(&Term("running".into())), 1);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn with_mode(
         corpus: &impl IndexCorpus,
         config: &Config,
@@ -218,6 +789,38 @@ impl InvertedIndex<DocumentRegistry> {
 
     /// Index only the supplied logical paths, in order. Documents are read in
     /// bounded parallel batches. A failed read never yields a partial index.
+    ///
+    /// `selected` works as in [`with_terms`](Self::with_terms).
+    ///
+    /// # Errors
+    ///
+    /// Returns the error from `read` for the first failing path in path order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::{BTreeSet, HashSet}, io, path::{Path, PathBuf}};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_reader::IndexMode;
+    /// # use repo_reaper_tokenizer::Config;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: HashSet::new(),
+    /// # };
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "rust")?;
+    /// let build = |paths: BTreeSet<PathBuf>| {
+    ///     let read = |path: &Path| std::fs::read_to_string(dir.path().join(path));
+    ///     InvertedIndex::try_from_paths(paths, read, &config, IndexMode::Plain, None)
+    /// };
+    ///
+    /// assert_eq!(build(["a.txt".into()].into())?.num_docs(), 1);
+    /// let error = build(["a.txt".into(), "gone.txt".into()].into()).unwrap_err();
+    /// assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.index.paths", skip_all, fields(files = paths.len())))]
     pub fn try_from_paths<E: Send>(
         paths: BTreeSet<PathBuf>,
@@ -249,10 +852,41 @@ impl InvertedIndex<DocumentRegistry> {
         Ok(Self::from_parts(postings, documents))
     }
 
-    /// For a known fielded vocabulary, omit unrequested postings while
-    /// preserving field lengths and absolute positions. Never use a projection
-    /// for a full snapshot, corpus statistics, feedback or cosine norms.
-    /// Plain mode always constructs the complete n-gram index.
+    /// Index a corpus but keep only the postings of the `selected` terms.
+    ///
+    /// `None` keeps every term. For a known fielded vocabulary, a selection omits
+    /// unrequested postings while preserving field lengths and absolute positions.
+    /// Never use a projection for a full snapshot, corpus statistics, feedback or
+    /// cosine norms. Plain mode ignores the selection and always constructs the
+    /// complete n-gram index.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashSet, path::Path};
+    /// # use repo_reaper_corpus::FileSystemIndexCorpus;
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_reader::IndexMode;
+    /// # use repo_reaper_tokenizer::Config;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # use repo_reaper_types::DocumentField;
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: HashSet::new(),
+    /// # };
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "rust and go")?;
+    /// let corpus = FileSystemIndexCorpus::new(dir.path(), Some(dir.path()));
+    ///
+    /// let selected = HashSet::from(["go"]);
+    /// let index =
+    ///     InvertedIndex::with_terms(&corpus, &config, IndexMode::Lexical, Some(&selected)).index;
+    /// assert_eq!(index.vocabulary_size(), 1);
+    /// // The length still counts all three words.
+    /// assert_eq!(index.avg_field_length(DocumentField::Content), 3.0);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn with_terms(
         corpus: &impl IndexCorpus,
         config: &Config,
@@ -339,12 +973,65 @@ where
         }
     }
 
+    /// Look up the documents containing `term`, in ascending ID order.
+    ///
+    /// The term must already be analyzed as the index was: no stemming or case
+    /// folding happens here. Returns `None` when no document contains it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashMap, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn words(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_owned())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "rust rust code")?;
+    /// std::fs::write(dir.path().join("b.txt"), "rust")?;
+    /// // `words` counts whitespace-separated words.
+    /// let index = InvertedIndex::new(dir.path(), words, Some(dir.path()));
+    ///
+    /// let list = index.get_postings(&Term("rust".into())).unwrap();
+    /// let counts: Vec<_> = list.values().map(|entry| entry.term_freq()).collect();
+    /// assert_eq!(counts, [2, 1]);
+    /// assert!(index.get_postings(&Term("Rust".into())).is_none());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn get_postings(&self, term: &Term) -> Option<&OwnedPostingList> {
         self.postings.get(term)
     }
 
     /// Admit a previously unloaded term from the same snapshot. The catalog
     /// already includes every document and all field lengths.
+    ///
+    /// Returns `false` and changes nothing if the term is already present, `list` is
+    /// empty, or it names a document outside the catalog.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::collections::HashMap;
+    /// use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
+    /// use repo_reaper_index::InvertedIndex;
+    /// use repo_reaper_postings::{OwnedPostingList, TermDocument};
+    /// use repo_reaper_types::Term;
+    ///
+    /// let mut documents = DocumentRegistry::new();
+    /// let id = documents.insert_or_update("a.txt".into(), 3, 14);
+    /// let mut index = InvertedIndex::from_parts(HashMap::new(), documents);
+    ///
+    /// let term = Term("rust".into());
+    /// let list = OwnedPostingList::new(vec![(id, TermDocument::unfielded(3, 2))]);
+    /// assert!(index.load_term(term.clone(), list.clone()));
+    /// assert_eq!(index.doc_freq(&term), 1);
+    /// assert!(!index.load_term(term, list));
+    /// ```
     pub fn load_term(&mut self, term: Term, list: OwnedPostingList) -> bool {
         if list.is_empty() || list.keys().any(|id| self.documents.get(id).is_none()) {
             return false;
@@ -360,10 +1047,70 @@ where
         true
     }
 
+    /// Iterate over every term and its postings, in no particular order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashMap, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn words(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_owned())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "rust rust code")?;
+    /// std::fs::write(dir.path().join("b.txt"), "rust")?;
+    /// // `words` counts whitespace-separated words.
+    /// let index = InvertedIndex::new(dir.path(), words, Some(dir.path()));
+    ///
+    /// let mut frequencies: Vec<_> =
+    ///     index.postings_iter().map(|(term, list)| (term.0.as_str(), list.len())).collect();
+    /// frequencies.sort();
+    /// assert_eq!(frequencies, [("code", 1), ("rust", 2)]);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn postings_iter(&self) -> impl Iterator<Item = (&Term, &OwnedPostingList)> {
         self.postings.iter()
     }
 
+    /// Euclidean length of the document's TF-IDF vector, for cosine scoring.
+    ///
+    /// Each weight is the raw term frequency times [`idf`]. Returns `None` for an
+    /// unknown ID or a document without terms. The first call after a change scans
+    /// all postings and caches the norms of every document.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashMap, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn words(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_owned())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "rust rust code")?;
+    /// std::fs::write(dir.path().join("b.txt"), "rust")?;
+    /// // `words` counts whitespace-separated words.
+    /// let index = InvertedIndex::new(dir.path(), words, Some(dir.path()));
+    ///
+    /// use repo_reaper_reader::idf;
+    ///
+    /// let id = index.doc_id(Path::new("a.txt")).unwrap();
+    /// // "rust" twice, in both documents, and "code" once, in one document.
+    /// let expected = (2.0 * idf(2, 2)).hypot(idf(2, 1));
+    /// assert!((index.document_norm(id).unwrap() - expected).abs() < 1e-12);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn document_norm(&self, doc_id: DocId) -> Option<f64> {
         self.document_norms
             .get_or_init(|| Self::compute_document_norms(&self.postings, self.documents.len()))
@@ -371,18 +1118,127 @@ where
             .copied()
     }
 
+    /// Number of documents in the catalog, including those without any terms.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashMap, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn words(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_owned())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "rust rust code")?;
+    /// std::fs::write(dir.path().join("b.txt"), "rust")?;
+    /// // `words` counts whitespace-separated words.
+    /// let index = InvertedIndex::new(dir.path(), words, Some(dir.path()));
+    ///
+    /// assert_eq!(index.num_docs(), 2);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn num_docs(&self) -> usize {
         self.documents.len()
     }
 
+    /// Mean document length in tokens, or zero for an empty index.
+    ///
+    /// A fielded document's length is the sum of its field lengths.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashMap, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn words(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_owned())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "rust rust code")?;
+    /// std::fs::write(dir.path().join("b.txt"), "rust")?;
+    /// // `words` counts whitespace-separated words.
+    /// let index = InvertedIndex::new(dir.path(), words, Some(dir.path()));
+    ///
+    /// // (3 + 1) / 2
+    /// assert_eq!(index.avg_doc_length(), 2.0);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn avg_doc_length(&self) -> f64 {
         self.documents.avg_doc_length()
     }
 
+    /// Mean length of one field in tokens, over all documents.
+    ///
+    /// Documents lacking the field count as zero. The result is zero for plain
+    /// indexes, which have no fields, and for empty ones.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::collections::HashSet;
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_tokenizer::Config;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # use repo_reaper_types::DocumentField;
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: HashSet::new(),
+    /// # };
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "one two three")?;
+    /// std::fs::write(dir.path().join("Makefile"), "four")?;
+    /// let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
+    ///
+    /// assert_eq!(index.avg_field_length(DocumentField::Content), 2.0);
+    /// // Only one of the two files has an extension.
+    /// assert_eq!(index.avg_field_length(DocumentField::Extension), 0.5);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn avg_field_length(&self, field: DocumentField) -> f64 {
         self.documents.avg_field_length(field)
     }
 
+    /// Summarize the index, listing at most `high_frequency_limit` frequent terms.
+    ///
+    /// The limit affects only the list, not the totals. Costs a pass over all
+    /// postings and a sort of the vocabulary.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashMap, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn words(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_owned())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "rust rust code")?;
+    /// std::fs::write(dir.path().join("b.txt"), "rust")?;
+    /// // `words` counts whitespace-separated words.
+    /// let index = InvertedIndex::new(dir.path(), words, Some(dir.path()));
+    ///
+    /// let stats = index.corpus_stats(1);
+    /// assert_eq!(stats.vocabulary_size, 2);
+    /// assert_eq!(stats.high_frequency_terms.len(), 1);
+    /// assert_eq!(stats.high_frequency_terms[0].term, "rust");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn corpus_stats(&self, high_frequency_limit: usize) -> CorpusStats {
         let mut term_summaries: Vec<TermFrequencySummary> = self
             .postings
@@ -417,33 +1273,222 @@ where
         }
     }
 
+    /// Sum of all document lengths in tokens.
+    ///
+    /// Fielded indexes count a token once in each field that contains it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashMap, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn words(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_owned())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "rust rust code")?;
+    /// std::fs::write(dir.path().join("b.txt"), "rust")?;
+    /// // `words` counts whitespace-separated words.
+    /// let index = InvertedIndex::new(dir.path(), words, Some(dir.path()));
+    ///
+    /// assert_eq!(index.total_token_count(), 4);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn total_token_count(&self) -> u64 {
         self.documents.total_token_length()
     }
 
+    /// Number of distinct terms with postings.
+    ///
+    /// A projection counts only the terms it has loaded.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashMap, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn words(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_owned())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "rust rust code")?;
+    /// std::fs::write(dir.path().join("b.txt"), "rust")?;
+    /// // `words` counts whitespace-separated words.
+    /// let index = InvertedIndex::new(dir.path(), words, Some(dir.path()));
+    ///
+    /// assert_eq!(index.vocabulary_size(), 2);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn vocabulary_size(&self) -> usize {
         self.postings.len()
     }
 
+    /// Occurrences of `term` summed over all documents, or zero if it is absent.
+    ///
+    /// Fielded indexes add up the occurrences in every field. Takes time linear in
+    /// the term's document frequency.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashMap, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn words(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_owned())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "rust rust code")?;
+    /// std::fs::write(dir.path().join("b.txt"), "rust")?;
+    /// // `words` counts whitespace-separated words.
+    /// let index = InvertedIndex::new(dir.path(), words, Some(dir.path()));
+    ///
+    /// assert_eq!(index.collection_frequency(&Term("rust".into())), 3);
+    /// assert_eq!(index.collection_frequency(&Term("go".into())), 0);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn collection_frequency(&self, term: &Term) -> usize {
         self.postings.get(term).map_or(0, |documents| {
             documents.values().map(|doc| doc.term_freq()).sum()
         })
     }
 
+    /// Find the ID of the document stored under exactly this path.
+    ///
+    /// Pass the path as stored, for example relative to the prefix dropped by
+    /// [`build`](Self::build).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashMap, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn words(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_owned())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "rust rust code")?;
+    /// std::fs::write(dir.path().join("b.txt"), "rust")?;
+    /// // `words` counts whitespace-separated words.
+    /// let index = InvertedIndex::new(dir.path(), words, Some(dir.path()));
+    ///
+    /// let id = index.doc_id(Path::new("b.txt")).unwrap();
+    /// assert_eq!(index.document(id).unwrap().path, Path::new("b.txt"));
+    /// assert_eq!(index.doc_id(&dir.path().join("b.txt")), None);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn doc_id(&self, path: &Path) -> Option<DocId> {
         self.documents.doc_id(path)
     }
 
+    /// Metadata of a document, or `None` if the ID is unknown or was removed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashMap, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn words(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_owned())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "rust rust code")?;
+    /// std::fs::write(dir.path().join("b.txt"), "rust")?;
+    /// // `words` counts whitespace-separated words.
+    /// let index = InvertedIndex::new(dir.path(), words, Some(dir.path()));
+    ///
+    /// let id = index.doc_id(Path::new("a.txt")).unwrap();
+    /// let document = index.document(id).unwrap();
+    /// assert_eq!(document.token_length, 3);
+    /// assert_eq!(document.file_size_bytes, 14);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[inline]
     pub fn document(&self, id: DocId) -> Option<&DocumentMetadata> {
         self.documents.get(id)
     }
 
+    /// Iterate over the metadata of all documents.
+    ///
+    /// The order follows insertion until a document is removed, and is unspecified
+    /// after that.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashMap, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn words(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_owned())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "rust rust code")?;
+    /// std::fs::write(dir.path().join("b.txt"), "rust")?;
+    /// // `words` counts whitespace-separated words.
+    /// let index = InvertedIndex::new(dir.path(), words, Some(dir.path()));
+    ///
+    /// let lengths: Vec<_> = index.documents().map(|doc| doc.token_length).collect();
+    /// assert_eq!(lengths, [3, 1]);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn documents(&self) -> impl Iterator<Item = &DocumentMetadata> {
         self.documents.iter()
     }
 
+    /// Number of documents containing `term`, or zero if it is absent.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashMap, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn words(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_owned())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "rust rust code")?;
+    /// std::fs::write(dir.path().join("b.txt"), "rust")?;
+    /// // `words` counts whitespace-separated words.
+    /// let index = InvertedIndex::new(dir.path(), words, Some(dir.path()));
+    ///
+    /// assert_eq!(index.doc_freq(&Term("rust".into())), 2);
+    /// assert_eq!(index.doc_freq(&Term("go".into())), 0);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn doc_freq(&self, term: &Term) -> usize {
         self.postings
             .get(term)
@@ -454,6 +1499,35 @@ where
     /// its terms. Costs one pass over the postings and additional memory
     /// proportional to their count and the vocabulary. Repeated calls reuse
     /// the table. It is derived in memory and omitted from snapshots.
+    ///
+    /// Edits give the same results with or without it. They then visit only the
+    /// affected terms instead of the whole vocabulary.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashMap, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn words(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_owned())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "rust rust code")?;
+    /// std::fs::write(dir.path().join("b.txt"), "rust")?;
+    /// // `words` counts whitespace-separated words.
+    /// let mut index = InvertedIndex::new(dir.path(), words, Some(dir.path()));
+    ///
+    /// index.prepare_updates();
+    /// index.remove_document(Path::new("a.txt"));
+    /// assert_eq!(index.vocabulary_size(), 1);
+    /// assert_eq!(index.collection_frequency(&Term("rust".into())), 1);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[cfg_attr(
         feature = "tracing",
         tracing::instrument(name = "rr.index.prepare_updates", skip_all)
@@ -465,6 +1539,34 @@ where
     }
 
     /// Release the reverse table while retaining all applied edits.
+    ///
+    /// Does nothing unless [`prepare_updates`](Self::prepare_updates) was called.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashMap, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn words(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_owned())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "rust rust code")?;
+    /// std::fs::write(dir.path().join("b.txt"), "rust")?;
+    /// // `words` counts whitespace-separated words.
+    /// let mut index = InvertedIndex::new(dir.path(), words, Some(dir.path()));
+    ///
+    /// index.prepare_updates();
+    /// index.remove_document(Path::new("a.txt"));
+    /// index.clear_update_cache();
+    /// assert_eq!(index.num_docs(), 1);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn clear_update_cache(&mut self) {
         self.updates = None;
     }
@@ -478,6 +1580,42 @@ where
         }
     }
 
+    /// Read `path` again and replace its document, counting terms with `transform_fn`.
+    ///
+    /// `path` is both the file to read and the stored path, so this suits indexes
+    /// built without a dropped prefix. A new path is added, and a replaced document
+    /// keeps its ID. If the file cannot be read for any reason, including being
+    /// binary, its document is removed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashMap, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn words(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_owned())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// let dir = tempfile::tempdir()?;
+    /// let path = dir.path().join("a.txt");
+    /// std::fs::write(&path, "rust")?;
+    /// // Keep full paths, since `update` also reads from them.
+    /// let mut index = InvertedIndex::new(dir.path(), words, None::<&Path>);
+    ///
+    /// std::fs::write(&path, "go go")?;
+    /// index.update(&path, &words);
+    /// assert!(index.get_postings(&Term("rust".into())).is_none());
+    /// assert_eq!(index.collection_frequency(&Term("go".into())), 2);
+    ///
+    /// std::fs::remove_file(&path)?;
+    /// index.update(&path, &words);
+    /// assert_eq!(index.num_docs(), 0);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn update<F>(&mut self, path: &Path, transform_fn: &F)
     where
         F: Fn(&str) -> HashMap<Term, u32> + Sync,
@@ -485,6 +1623,34 @@ where
         self.update_path(path, |doc| ProcessedDocument::plain(doc, transform_fn));
     }
 
+    /// Read `path` again and replace its document using [`IndexMode::Fielded`].
+    ///
+    /// Paths and failed reads are handled as in [`update`](Self::update).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashSet, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_tokenizer::Config;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # use repo_reaper_types::DocumentField;
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: HashSet::new(),
+    /// # };
+    /// let dir = tempfile::tempdir()?;
+    /// let path = dir.path().join("a.txt");
+    /// std::fs::write(&path, "one")?;
+    /// let mut index = InvertedIndex::new_fielded(dir.path(), &config, None::<&Path>);
+    ///
+    /// std::fs::write(&path, "one two three")?;
+    /// index.update_fielded(&path, &config);
+    /// assert_eq!(index.num_docs(), 1);
+    /// assert_eq!(index.avg_field_length(DocumentField::Content), 3.0);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn update_fielded(&mut self, path: &Path, config: &Config) {
         self.update_path(path, |doc| {
             ProcessedDocument::analyze(doc, config, IndexMode::Fielded, None)
@@ -516,6 +1682,45 @@ where
 
     /// Apply a batch of already read files under their logical (root-relative)
     /// paths. Retire stale postings in one pass, retaining IDs on replacements.
+    ///
+    /// Removals apply first, and unknown paths are ignored. When `changed` repeats a
+    /// path, the last entry wins. A path in both lists ends up indexed, under a new
+    /// ID. Pass the `mode` the index was built with.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::{HashMap, HashSet}, path::Path};
+    /// # use repo_reaper_corpus::IndexCorpusDocument;
+    /// # use repo_reaper_documents::DocumentRegistry;
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_reader::IndexMode;
+    /// # use repo_reaper_tokenizer::Config;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # use repo_reaper_types::Term;
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: HashSet::new(),
+    /// # };
+    /// # fn file(path: &str, text: &str) -> IndexCorpusDocument {
+    /// #     IndexCorpusDocument {
+    /// #         path: path.into(),
+    /// #         content: text.into(),
+    /// #         file_size_bytes: text.len() as u64,
+    /// #     }
+    /// # }
+    /// let mut index = InvertedIndex::from_parts(HashMap::new(), DocumentRegistry::new());
+    /// let added = vec![file("a.txt", "rust"), file("b.txt", "rust")];
+    /// index.replace_batch(&[], added, &config, IndexMode::Plain);
+    /// let id = index.doc_id(Path::new("a.txt"));
+    ///
+    /// let changed = vec![file("a.txt", "go")];
+    /// index.replace_batch(&["b.txt".into()], changed, &config, IndexMode::Plain);
+    /// assert_eq!(index.doc_id(Path::new("a.txt")), id);
+    /// assert_eq!(index.doc_freq(&Term("go".into())), 1);
+    /// assert_eq!(index.doc_freq(&Term("rust".into())), 0);
+    /// ```
     pub fn replace_batch(
         &mut self,
         removed: &[PathBuf],
@@ -584,6 +1789,37 @@ where
     /// Add partial candidates to an ephemeral index, preserving any complete
     /// documents already present. Each path has disjoint, ordered regions.
     /// A partial source has no syntax captures or reliable file header.
+    ///
+    /// Paths without regions are ignored. Outside plain mode, a gap of eight
+    /// positions between regions keeps phrases from matching across them. The
+    /// gaps count towards the content length. `selected` works as in
+    /// [`with_terms`](Self::with_terms).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::collections::{BTreeMap, HashMap, HashSet};
+    /// # use repo_reaper_documents::DocumentRegistry;
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_reader::IndexMode;
+    /// # use repo_reaper_tokenizer::Config;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # use repo_reaper_types::{DocumentField, Term};
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: HashSet::new(),
+    /// # };
+    /// let mut index = InvertedIndex::from_parts(HashMap::new(), DocumentRegistry::new());
+    /// let sources = BTreeMap::from([("app.log".into(), vec!["disk full", "disk failed"])]);
+    /// index.add_regions(&sources, &config, IndexMode::Lexical, None);
+    ///
+    /// let postings = index.get_postings(&Term("disk".into())).unwrap();
+    /// let entry = postings.values().next().unwrap();
+    /// // The second region starts at 2 + 8.
+    /// let positions = entry.field_positions(DocumentField::Content).unwrap().positions();
+    /// assert_eq!(positions, [0, 10]);
+    /// ```
     pub fn add_regions(
         &mut self,
         sources: &BTreeMap<PathBuf, Vec<impl AsRef<str> + Sync>>,
@@ -609,6 +1845,37 @@ where
         );
     }
 
+    /// Remove the document stored under `path`, along with its postings.
+    ///
+    /// Unknown paths are ignored. Without [`prepare_updates`](Self::prepare_updates)
+    /// this visits every term. Prefer [`replace_batch`](Self::replace_batch) for
+    /// removing many documents.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::{collections::HashMap, path::Path};
+    /// # use repo_reaper_index::InvertedIndex;
+    /// # use repo_reaper_types::Term;
+    /// # fn words(text: &str) -> HashMap<Term, u32> {
+    /// #     let mut counts = HashMap::new();
+    /// #     for word in text.split_whitespace() {
+    /// #         *counts.entry(Term(word.to_owned())).or_default() += 1;
+    /// #     }
+    /// #     counts
+    /// # }
+    /// let dir = tempfile::tempdir()?;
+    /// std::fs::write(dir.path().join("a.txt"), "rust rust code")?;
+    /// std::fs::write(dir.path().join("b.txt"), "rust")?;
+    /// // `words` counts whitespace-separated words.
+    /// let mut index = InvertedIndex::new(dir.path(), words, Some(dir.path()));
+    ///
+    /// index.remove_document(Path::new("a.txt"));
+    /// assert_eq!(index.doc_id(Path::new("a.txt")), None);
+    /// assert_eq!(index.doc_freq(&Term("code".into())), 0);
+    /// assert_eq!(index.doc_freq(&Term("rust".into())), 1);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn remove_document(&mut self, path: &Path) {
         if let Some(metadata) = self.documents.remove(path) {
             self.remove_postings_for_doc(metadata.id);

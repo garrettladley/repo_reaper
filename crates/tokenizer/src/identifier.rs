@@ -1,4 +1,33 @@
+//! Finding words in text and splitting identifiers into searchable parts.
+//!
+//! # Examples
+//!
+//! ```
+//! use repo_reaper_tokenizer::identifier::{identifier_token_stream, lexemes};
+//!
+//! let tokens: Vec<_> = lexemes("conn.readFile()")
+//!     .flat_map(identifier_token_stream)
+//!     .collect();
+//! assert_eq!(tokens, ["conn", "readfile", "read", "file"]);
+//! ```
+
+/// Returns whether `word` introduces a named declaration in a common language.
+///
+/// Matching is case-sensitive and covers the whole word. The Rust macro keyword
+/// is `macro_rules!`, including the exclamation mark. Variable keywords such as
+/// `let` and `const` don't count.
 /// Shared by source scanning and short queries such as `class Widget`.
+///
+/// # Examples
+///
+/// ```
+/// use repo_reaper_tokenizer::identifier::is_declaration_keyword;
+///
+/// assert!(is_declaration_keyword("class"));
+/// assert!(is_declaration_keyword("macro_rules!"));
+/// assert!(!is_declaration_keyword("Class"));
+/// assert!(!is_declaration_keyword("let"));
+/// ```
 #[inline]
 pub fn is_declaration_keyword(word: &str) -> bool {
     matches!(
@@ -24,13 +53,53 @@ pub fn is_declaration_keyword(word: &str) -> bool {
     )
 }
 
+/// The lowercase forms of one identifier, built by [`tokenize_identifier`].
+///
+/// # Examples
+///
+/// ```
+/// use repo_reaper_tokenizer::{IdentifierTokens, tokenize_identifier};
+///
+/// assert_eq!(
+///     tokenize_identifier("read_HTTPFile"),
+///     Some(IdentifierTokens {
+///         exact: "read_httpfile".to_owned(),
+///         compound: "readhttpfile".to_owned(),
+///         parts: vec!["read".to_owned(), "http".to_owned(), "file".to_owned()],
+///     })
+/// );
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdentifierTokens {
+    /// The trimmed input in lowercase, with separators and punctuation kept.
     pub exact: String,
+    /// All of `parts` joined without a separator.
     pub compound: String,
+    /// Components in source order, including repeats. Never empty when returned
+    /// by [`tokenize_identifier`].
     pub parts: Vec<String>,
 }
 
+/// Splits an identifier at separators and at ASCII case and digit changes.
+///
+/// A run of capitals followed by a lowercase letter ends before its last capital,
+/// so `HTTPServer` gives `http` and `server`. Pass one identifier at a time: words
+/// divided by other characters all land in the same `parts` list. A lone or
+/// repeated trailing separator is itself a part. Returns `None` if the input has
+/// no [lexeme characters](is_lexeme_char).
+///
+/// # Examples
+///
+/// ```
+/// use repo_reaper_tokenizer::tokenize_identifier;
+///
+/// let tokens = tokenize_identifier("HTTPServer_v2").unwrap();
+/// assert_eq!(tokens.exact, "httpserver_v2");
+/// assert_eq!(tokens.compound, "httpserverv2");
+/// assert_eq!(tokens.parts, ["http", "server", "v", "2"]);
+///
+/// assert_eq!(tokenize_identifier("::"), None);
+/// ```
 pub fn tokenize_identifier(identifier: &str) -> Option<IdentifierTokens> {
     let exact = identifier.trim().to_lowercase();
     if exact.is_empty() {
@@ -53,6 +122,22 @@ pub fn tokenize_identifier(identifier: &str) -> Option<IdentifierTokens> {
     })
 }
 
+/// Returns an identifier's exact form, compound form and parts, without repeats.
+///
+/// The order is that of the [`IdentifierTokens`] fields, keeping the first of any
+/// equal tokens. The result is empty when [`tokenize_identifier`] returns `None`.
+///
+/// # Examples
+///
+/// ```
+/// use repo_reaper_tokenizer::identifier_token_stream;
+///
+/// assert_eq!(
+///     identifier_token_stream("user_id_user"),
+///     ["user_id_user", "useriduser", "user", "id"]
+/// );
+/// assert_eq!(identifier_token_stream("parser"), ["parser"]);
+/// ```
 pub fn identifier_token_stream(identifier: &str) -> Vec<String> {
     let Some(tokens) = tokenize_identifier(identifier) else {
         return Vec::new();
@@ -68,13 +153,37 @@ pub fn identifier_token_stream(identifier: &str) -> Vec<String> {
     stream
 }
 
-/// Include digits, combining marks and connector punctuation. Hyphens are
+/// Returns whether `c` can be part of a [lexeme](lexemes).
+///
+/// These are the Unicode `XID_Continue` characters plus the hyphen. They
+/// include digits, combining marks and connector punctuation. Hyphens are
 /// also useful for matching file names and command-line flags.
+///
+/// # Examples
+///
+/// ```
+/// use repo_reaper_tokenizer::identifier::is_lexeme_char;
+///
+/// assert!("aé7_-".chars().all(is_lexeme_char));
+/// assert!(!" .:$".chars().any(is_lexeme_char));
+/// ```
 #[inline]
 pub fn is_lexeme_char(c: char) -> bool {
     c == '-' || unicode_ident::is_xid_continue(c)
 }
 
+/// Iterates over the longest runs of [lexeme characters](is_lexeme_char) in `text`.
+///
+/// Each item is a nonempty slice of `text`, in source order and original case.
+///
+/// # Examples
+///
+/// ```
+/// use repo_reaper_tokenizer::lexemes;
+///
+/// let words: Vec<_> = lexemes("git log --max-count=5; user_id.len()").collect();
+/// assert_eq!(words, ["git", "log", "--max-count", "5", "user_id", "len"]);
+/// ```
 pub fn lexemes(text: &str) -> impl Iterator<Item = &str> {
     scan(text).map(|word| word.raw)
 }
@@ -195,6 +304,25 @@ pub(crate) fn component_ranges(word: &str) -> impl Iterator<Item = std::ops::Ran
     })
 }
 
+/// Returns whether `word` mixes ASCII character classes or has a separator.
+///
+/// True for any `_` or `-`, for both letter cases together, or for a letter with
+/// a digit. This is a cheap test that can accept words with a single component,
+/// such as `Widget`. It looks at the whole string and ignores non-ASCII and
+/// punctuation, so pass one word at a time.
+///
+/// # Examples
+///
+/// ```
+/// use repo_reaper_tokenizer::has_identifier_shape;
+///
+/// for word in ["user_id", "readFile", "utf8", "Widget"] {
+///     assert!(has_identifier_shape(word));
+/// }
+/// for word in ["parser", "HTTP", "2024"] {
+///     assert!(!has_identifier_shape(word));
+/// }
+/// ```
 pub fn has_identifier_shape(word: &str) -> bool {
     repo_reaper_text_kernel::may_split(
         word.bytes()

@@ -1,3 +1,5 @@
+//! Checks that cached indexes match a fresh build after edits and corruption.
+
 use std::{collections::HashSet, fs, path::Path};
 
 use repo_reaper_cache::{Layout, Status, open_frozen, prepare};

@@ -41,7 +41,20 @@ fn shared_limit(budget: usize, hits: usize) -> usize {
 }
 
 /// Track a fixed per-hit limit or a shared budget across a ranked answer.
-/// Call `consume` once per hit, including hits without an excerpt.
+///
+/// For each hit in rank order, read [`limit`](Self::limit), then call
+/// [`consume`](Self::consume) once, including for hits without an excerpt. Lines that a
+/// hit leaves unused go back to the shared budget.
+///
+/// ```
+/// use repo_reaper_search_kernel::LineBudget;
+///
+/// let mut budget = LineBudget::new(21, Some(10), 2);
+/// assert_eq!(budget.limit(), 8);
+/// // The first file had only three lines to show, so seven remain.
+/// budget.consume(3);
+/// assert_eq!(budget.limit(), 7);
+/// ```
 #[derive(Debug)]
 pub struct LineBudget {
     lines: usize,
@@ -60,6 +73,17 @@ verus! {
 
 #[cfg_attr(verus_only, verus_verify)]
 impl LineBudget {
+    /// Creates a budget for `hits` results.
+    ///
+    /// With `total`, all hits share that many lines and `per_hit` is ignored. Without it,
+    /// each hit may use up to `per_hit` lines.
+    ///
+    /// ```
+    /// use repo_reaper_search_kernel::LineBudget;
+    ///
+    /// assert_eq!(LineBudget::new(21, None, 3).limit(), 21);
+    /// assert_eq!(LineBudget::new(21, Some(34), 1).limit(), 34);
+    /// ```
     #[cfg_attr(verus_only, verus_spec(out =>
         ensures out.hits() == hits, out.shared() == total.is_some(),
             total.is_some() ==> out.lines() == total.unwrap(),
@@ -73,6 +97,27 @@ impl LineBudget {
         }
     }
 
+    /// Returns the most lines the current hit may use, or zero once every hit is consumed.
+    ///
+    /// A shared budget reserves one line for each later hit where possible. The current hit
+    /// gets its own line, three fifths of the extra lines, and an equal share of the other
+    /// two fifths, rounded in its favor. The last hit can use the entire balance. If there
+    /// are fewer lines than hits, each hit gets one line until none are left.
+    ///
+    /// ```
+    /// use repo_reaper_search_kernel::LineBudget;
+    ///
+    /// // 31 extra lines: 31 * 3/5 + 31 * 2/5 / 3 rounds up to 23, plus the reserved line.
+    /// assert_eq!(LineBudget::new(21, Some(34), 3).limit(), 24);
+    ///
+    /// let mut scarce = LineBudget::new(21, Some(2), 3);
+    /// let lines = [(); 3].map(|()| {
+    ///     let lines = scarce.limit();
+    ///     scarce.consume(lines);
+    ///     lines
+    /// });
+    /// assert_eq!(lines, [1, 1, 0]);
+    /// ```
     #[cfg_attr(verus_only, verus_spec(out =>
         ensures out <= self.lines(), self.hits() == 0 ==> out == 0,
             self.hits() > 0 && !self.shared() ==> out == self.lines(),
@@ -91,6 +136,24 @@ impl LineBudget {
         }
     }
 
+    /// Finishes the current hit, which displayed `used` lines, and moves to the next.
+    ///
+    /// A shared budget shrinks by `used`, stopping at zero. A per-hit limit ignores `used`.
+    /// Calls after the last hit are harmless.
+    ///
+    /// ```
+    /// use repo_reaper_search_kernel::LineBudget;
+    ///
+    /// let mut shared = LineBudget::new(21, Some(10), 2);
+    /// shared.consume(4);
+    /// assert_eq!(shared.limit(), 6);
+    ///
+    /// let mut fixed = LineBudget::new(21, None, 2);
+    /// fixed.consume(4);
+    /// assert_eq!(fixed.limit(), 21);
+    /// fixed.consume(21);
+    /// assert_eq!(fixed.limit(), 0);
+    /// ```
     #[cfg_attr(verus_only, verus_spec(
         ensures final(self).shared() == old(self).shared(),
             final(self).hits() == if old(self).hits() > 0 { old(self).hits() - 1 } else { 0int },

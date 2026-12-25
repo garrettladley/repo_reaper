@@ -10,9 +10,7 @@ license = "MIT"
 
 [workspace.dependencies]
 repo-reaper-cache = { path = "crates/cache", version = "0.1.0" }
-repo-reaper-cli = { path = "crates/cli", version = "0.1.0" }
 repo-reaper-code-intelligence = { path = "crates/code-intelligence", version = "0.1.0", default-features = false }
-repo-reaper-core = { path = "crates/core", version = "0.1.0" }
 repo-reaper-corpus = { path = "crates/corpus", version = "0.1.0" }
 repo-reaper-documents = { path = "crates/documents", version = "0.1.0" }
 repo-reaper-engine = { path = "crates/engine", version = "0.1.0" }
@@ -78,6 +76,7 @@ tree-sitter-typescript = "0.23.2"
 unicode-ident = "1"
 
 [workspace.lints.rust]
+missing_docs = "warn"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_only)'] }
 
 [workspace.lints.clippy]

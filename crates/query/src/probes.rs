@@ -15,8 +15,32 @@ struct Mentions {
     call: bool,
 }
 
+/// Returns up to `limit` words from `issue` worth searching for as fixed strings, best first.
+///
 /// Prefer the issue title and code-like names over long pasted logs. Return
 /// literal strings for separate fixed searches, never a command line.
+///
+/// The title is the first line with text. Code-like names have an underscore or
+/// camel case, stand in backticks, or precede `(`. Title words rank first, then
+/// code-like names. Remaining ties go to repeated, then longer, then earlier words.
+///
+/// Results are distinct ignoring case. They keep their spelling, except that a
+/// plain capitalized title word is lowercased. Stop words are skipped unless
+/// they look like code or are all uppercase. Short words, numbers and long
+/// hexadecimal IDs are skipped too.
+///
+/// ```
+/// use repo_reaper_query::suggest_literals;
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # use repo_reaper_tokenizer::Config;
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: ["the".to_owned()].into(),
+/// # };
+/// let issue = "# Parsing the `readPacket` header_field\nnoisyException noisyException L214";
+/// assert_eq!(suggest_literals(issue, &config, 3), ["readPacket", "header_field", "parsing"]);
+/// ```
 #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.query.suggest", skip_all, fields(bytes = issue.len(), limit)))]
 pub fn suggest_literals(issue: &str, config: &Config, limit: usize) -> Vec<String> {
     let Some(title) = issue

@@ -55,8 +55,21 @@ verus! {
     }
 }
 
-/// Lane zero is the low byte. Clear each high bit before doing additions
-/// so that no byte carries into its neighbor, then exclude non-ASCII lanes.
+/// Return a mask of the bytes of `raw` that are ASCII letters, digits or `_`.
+/// Bit `i` describes lane `i`.
+///
+/// Lane zero is the low byte, so load text with [`u64::from_le_bytes`] to make
+/// bit `i` describe byte `i`. Non-ASCII bytes are never word bytes.
+///
+/// Clears each high bit before doing additions so that no byte carries into its
+/// neighbor, then excludes non-ASCII lanes.
+///
+/// ```
+/// use repo_reaper_text_kernel::word_lanes;
+///
+/// let raw = u64::from_le_bytes(*b"fn go_1(");
+/// assert_eq!(word_lanes(raw), 0b0111_1011);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures forall|i: u32| i < 8 ==> ((out >> i) & 1 != 0) ==
@@ -86,8 +99,25 @@ pub fn word_lanes(raw: u64) -> u8 {
     out
 }
 
-/// The low three bits are the previous chunk's final lanes. Bit i in
+/// Find the ends of two-byte words in a chunk of eight bytes. Bit i in
 /// the result marks a delimiter preceded by exactly two word bytes.
+///
+/// The low three bits are the previous chunk's final lanes, oldest lowest, and
+/// bits 3 through 10 are this chunk's [`word_lanes`]. Use zero for the previous
+/// lanes at the start of the input. A word that touches the end of the input is
+/// found only if a delimiter lane follows it.
+///
+/// ```
+/// use repo_reaper_text_kernel::{word_ends, word_lanes};
+///
+/// let lanes = |chunk: &[u8; 8]| u16::from(word_lanes(u64::from_le_bytes(*chunk)));
+///
+/// // "if" straddles the two chunks, so its end shows up in the second.
+/// let first = lanes(b"return i") << 3;
+/// assert_eq!(word_ends(first), 0);
+/// let second = (first >> 8) | (lanes(b"f x = 1;") << 3);
+/// assert_eq!(word_ends(second), 0b0000_0010);
+/// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures forall|i: u16| i < 8 ==> (#[trigger] ((out as u16) >> i) & 1 != 0) ==

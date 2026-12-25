@@ -1,4 +1,22 @@
 //! Trigram candidate plans for regex patterns.
+//!
+//! A plan is a necessary condition on a document's trigrams. It never rejects a
+//! document the pattern matches in, but it can admit one the pattern does not
+//! match in, so candidates still need the real matcher.
+//!
+//! Patterns use `regex` syntax with its default flags. Trigrams are three
+//! consecutive `char`s, not bytes.
+//!
+//! ```
+//! use repo_reaper_regex_plan::{plan_admits, plan_pattern};
+//!
+//! let plan = plan_pattern(r"parse_\w+");
+//! assert!(plan_admits(&plan, "fn parse_args()"));
+//! assert!(!plan_admits(&plan, "fn main()"));
+//!
+//! // Admitted, although `\w+` has nothing to match.
+//! assert!(plan_admits(&plan, "parse_"));
+//! ```
 
 use regex_syntax::hir::{Class, Hir, HirKind, Look, Repetition};
 pub use repo_reaper_plan_kernel::{Plan, Shape, Trigram, plan};
@@ -13,7 +31,25 @@ const MAX_UNROLLED_CHARS: usize = 64;
 /// Returns a plan satisfied by every document the pattern matches in.
 ///
 /// A pattern `regex` would reject matches nothing, but gets [`Plan::All`] so
-/// that the matcher stays responsible for reporting the error.
+/// that the matcher stays responsible for reporting the error. A pattern with
+/// no usable trigram, such as `\w+` or `ab`, also gets [`Plan::All`]. A valid
+/// pattern with no possible match, such as `[a&&b]`, gets an empty [`Plan::Or`], which no document
+/// satisfies.
+///
+/// ```
+/// use repo_reaper_regex_plan::{Plan, Trigram, plan_pattern};
+///
+/// let and = |trigrams: &[[char; 3]]| Plan::And(trigrams.iter().copied().map(Trigram).collect());
+/// assert_eq!(
+///     plan_pattern("read|write"),
+///     Plan::Or(vec![
+///         and(&[['e', 'a', 'd'], ['r', 'e', 'a']]),
+///         and(&[['i', 't', 'e'], ['r', 'i', 't'], ['w', 'r', 'i']]),
+///     ])
+/// );
+/// assert_eq!(plan_pattern(r"\w+"), Plan::All);
+/// assert_eq!(plan_pattern("(unclosed"), Plan::All);
+/// ```
 #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.regex.plan", level = "info", skip_all, fields(bytes = pattern.len())))]
 pub fn plan_pattern(pattern: &str) -> Plan {
     match regex_syntax::parse(pattern) {
@@ -24,6 +60,21 @@ pub fn plan_pattern(pattern: &str) -> Plan {
 
 /// Parse once for both the standard plan and one required contiguous
 /// fragment. The fragment can be empty, including for alternation.
+///
+/// The plan equals [`plan_pattern`]'s. The fragment is the longest one found,
+/// the last of equally long ones, and every match contains it. It is empty when none is known to be required.
+/// An invalid pattern returns [`Plan::All`] and an empty fragment.
+///
+/// ```
+/// use repo_reaper_regex_plan::{plan_pattern, plan_with_literal};
+///
+/// let pattern = "get_(?:user|team)_by_id";
+/// let (plan, fragment) = plan_with_literal(pattern);
+/// assert_eq!(plan, plan_pattern(pattern));
+/// assert_eq!(fragment, "_by_id");
+///
+/// assert_eq!(plan_with_literal("user|team").1, "");
+/// ```
 pub fn plan_with_literal(pattern: &str) -> (Plan, String) {
     let Ok(hir) = regex_syntax::parse(pattern) else {
         return (Plan::All, String::new());
@@ -36,6 +87,18 @@ pub fn plan_with_literal(pattern: &str) -> (Plan, String) {
 /// Recognize only two literal ASCII word bytes with a word boundary
 /// on both sides. Either boundary mode excludes a neighboring ASCII
 /// letter, digit or underscore. Leave every other shape unrestricted.
+///
+/// Returns the two bytes in pattern order, or `None` for any other pattern,
+/// including an invalid one.
+///
+/// ```
+/// use repo_reaper_regex_plan::short_word;
+///
+/// assert_eq!(short_word(r"\bfn\b"), Some(*b"fn"));
+/// assert_eq!(short_word("fn"), None);
+/// assert_eq!(short_word(r"\bfor\b"), None);
+/// assert_eq!(short_word(r"\b(fn)\b"), None);
+/// ```
 pub fn short_word(pattern: &str) -> Option<[u8; 2]> {
     let hir = regex_syntax::parse(pattern).ok()?;
     let HirKind::Concat(parts) = hir.kind() else {
@@ -61,6 +124,17 @@ pub fn short_word(pattern: &str) -> Option<[u8; 2]> {
 }
 
 /// Returns the text of a pattern that matches one fixed string and nothing else.
+///
+/// Escapes and flags are already resolved in the text. Returns `None` for an
+/// invalid or empty pattern, and for one with an assertion or capture group.
+///
+/// ```
+/// use repo_reaper_regex_plan::literal_pattern;
+///
+/// assert_eq!(literal_pattern(r"main\.rs").as_deref(), Some("main.rs"));
+/// assert_eq!(literal_pattern("main.rs"), None);
+/// assert_eq!(literal_pattern("(main)"), None);
+/// ```
 pub fn literal_pattern(pattern: &str) -> Option<String> {
     let hir = regex_syntax::parse(pattern).ok()?;
     let HirKind::Literal(literal) = hir.kind() else {
@@ -72,6 +146,18 @@ pub fn literal_pattern(pattern: &str) -> Option<String> {
 /// Sufficient conditions for searching complete lines independently. Every
 /// match consumes at least one byte, cannot cross a line feed and depends
 /// only on its own bytes. Reject assertions even in optional branches.
+///
+/// `false` means independence was not established. It is also the answer for
+/// invalid patterns and patterns that have no possible match, such as `[a&&b]`.
+///
+/// ```
+/// use repo_reaper_regex_plan::line_independent;
+///
+/// assert!(line_independent(r"fn .+\("));
+/// assert!(!line_independent(r"fn\s+main")); // `\s` can match a line feed
+/// assert!(!line_independent("a*")); // can match the empty string
+/// assert!(!line_independent("^fn")); // looks outside the match
+/// ```
 pub fn line_independent(pattern: &str) -> bool {
     fn excludes_lf(hir: &Hir) -> bool {
         match hir.kind() {
@@ -96,6 +182,20 @@ pub fn line_independent(pattern: &str) -> bool {
 }
 
 /// Checks a plan against a document directly, without an index.
+///
+/// Trigrams compare exactly, including case. Each one costs a scan of up to
+/// the whole document.
+///
+/// ```
+/// use repo_reaper_regex_plan::{Plan, Trigram, plan_admits};
+///
+/// let plan = Plan::And(vec![Trigram(['b', 'a', 'r']), Trigram(['f', 'o', 'o'])]);
+/// assert!(plan_admits(&plan, "foo, then bar"));
+/// assert!(!plan_admits(&plan, "foo, then Bar"));
+///
+/// assert!(plan_admits(&Plan::All, ""));
+/// assert!(!plan_admits(&Plan::Or(vec![]), "foo"));
+/// ```
 pub fn plan_admits(plan: &Plan, content: &str) -> bool {
     fn admits(plan: &Plan, chars: &[char]) -> bool {
         match plan {
@@ -111,6 +211,26 @@ pub fn plan_admits(plan: &Plan, content: &str) -> bool {
 }
 
 /// Over-approximates the texts a parsed regex can match.
+///
+/// Assertions become empty literals and capture groups disappear. A class of
+/// more than 8 characters becomes [`Shape::Opaque`], as does anything that is
+/// not UTF-8. Repetitions spell out at most 4 copies of their body.
+///
+/// ```
+/// use repo_reaper_regex_plan::{Shape, shape};
+///
+/// let hir = regex_syntax::parse(r"id[xy]\d")?;
+/// let literal = |text: &str| Shape::Literal(text.chars().collect());
+/// assert_eq!(
+///     shape(&hir),
+///     Shape::Concat(vec![
+///         literal("id"),
+///         Shape::Alternate(vec![literal("x"), literal("y")]),
+///         Shape::Opaque,
+///     ])
+/// );
+/// # Ok::<(), Box<regex_syntax::Error>>(())
+/// ```
 pub fn shape(hir: &Hir) -> Shape {
     match hir.kind() {
         // Look-around restricts where a match can sit, never what it consumes.

@@ -1,3 +1,5 @@
+//! Checks that tracing keeps results the same and source text private.
+
 #![cfg(feature = "tracing")]
 
 use std::{fs, process::Command};

@@ -1,3 +1,11 @@
+//! Microbenchmarks of queries, updates, tokenization and regex postings over a
+//! small deterministic corpus.
+
+#![expect(
+    missing_docs,
+    reason = "`criterion_group!` expands to an undocumented function"
+)]
+
 use std::{collections::HashSet, fs, path::Path};
 
 use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};

@@ -20,6 +20,22 @@ enum Storage {
 
 /// A small map that keeps a zero length distinct from an absent field.
 /// Serialized as the same map of field names to machine-sized counts.
+///
+/// Lengths are token counts. Lengths up to 65,534 are stored inline; a larger one moves the map to
+/// the heap. Equality compares the entries and ignores which storage is in use.
+///
+/// Build one from an iterator of pairs or from a `HashMap`. If a field repeats, the last wins.
+///
+/// ```
+/// use repo_reaper_documents::FieldLengths;
+/// use repo_reaper_types::DocumentField;
+///
+/// let lengths: FieldLengths =
+///     [(DocumentField::Content, 40), (DocumentField::Comment, 0)].into_iter().collect();
+/// assert_eq!(lengths.get(DocumentField::Content), Some(40));
+/// assert_eq!(lengths.get(DocumentField::Comment), Some(0));
+/// assert_eq!(lengths.get(DocumentField::Symbol), None);
+/// ```
 #[derive(Debug, Clone)]
 pub struct FieldLengths(Storage);
 
@@ -30,6 +46,17 @@ impl Default for FieldLengths {
 }
 
 impl FieldLengths {
+    /// Returns the recorded length, or `None` if `field` was never inserted.
+    ///
+    /// ```
+    /// use repo_reaper_documents::FieldLengths;
+    /// use repo_reaper_types::DocumentField;
+    ///
+    /// let mut lengths = FieldLengths::default();
+    /// lengths.insert(DocumentField::Import, 0);
+    /// assert_eq!(lengths.get(DocumentField::Import), Some(0));
+    /// assert_eq!(lengths.get(DocumentField::Symbol), None);
+    /// ```
     #[inline]
     pub fn get(&self, field: DocumentField) -> Option<usize> {
         let i = field as usize;
@@ -39,6 +66,17 @@ impl FieldLengths {
         }
     }
 
+    /// Sets the length of `field` and returns the previous one, or `None` if it was absent.
+    ///
+    /// ```
+    /// use repo_reaper_documents::FieldLengths;
+    /// use repo_reaper_types::DocumentField;
+    ///
+    /// let mut lengths = FieldLengths::default();
+    /// assert_eq!(lengths.insert(DocumentField::Content, 12), None);
+    /// assert_eq!(lengths.insert(DocumentField::Content, 100_000), Some(12));
+    /// assert_eq!(lengths.get(DocumentField::Content), Some(100_000));
+    /// ```
     pub fn insert(&mut self, field: DocumentField, length: usize) -> Option<usize> {
         let i = field as usize;
         match &mut self.0 {
@@ -55,16 +93,49 @@ impl FieldLengths {
         }
     }
 
+    /// Yields the recorded fields in [`DocumentField::ALL`] order, whatever the insertion order.
+    ///
+    /// ```
+    /// use repo_reaper_documents::FieldLengths;
+    /// use repo_reaper_types::DocumentField;
+    ///
+    /// let mut lengths = FieldLengths::default();
+    /// lengths.insert(DocumentField::Comment, 2);
+    /// lengths.insert(DocumentField::Content, 9);
+    /// assert!(lengths.iter().eq([(DocumentField::Content, 9), (DocumentField::Comment, 2)]));
+    /// ```
     pub fn iter(&self) -> impl Iterator<Item = (DocumentField, usize)> {
         DocumentField::ALL
             .into_iter()
             .filter_map(|field| self.get(field).map(|length| (field, length)))
     }
 
+    /// Counts the recorded fields, including those of length 0. This is not a token total.
+    ///
+    /// ```
+    /// use repo_reaper_documents::FieldLengths;
+    /// use repo_reaper_types::DocumentField;
+    ///
+    /// let mut lengths = FieldLengths::default();
+    /// lengths.insert(DocumentField::Content, 9);
+    /// lengths.insert(DocumentField::Comment, 0);
+    /// assert_eq!(lengths.len(), 2);
+    /// ```
     pub fn len(&self) -> usize {
         self.iter().count()
     }
 
+    /// Returns `true` when no field is recorded. A recorded length of 0 makes this `false`.
+    ///
+    /// ```
+    /// use repo_reaper_documents::FieldLengths;
+    /// use repo_reaper_types::DocumentField;
+    ///
+    /// let mut lengths = FieldLengths::default();
+    /// assert!(lengths.is_empty());
+    /// lengths.insert(DocumentField::Content, 0);
+    /// assert!(!lengths.is_empty());
+    /// ```
     pub fn is_empty(&self) -> bool {
         self.iter().next().is_none()
     }

@@ -5,9 +5,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-[lib]
-doctest = false
-
 [dependencies]
 repo-reaper-position-kernel.workspace = true
 repo-reaper-search-kernel.workspace = true

@@ -1,3 +1,30 @@
+//! Code and prose analysis, chosen by file type and document field.
+//!
+//! # Examples
+//!
+//! ```
+//! use std::path::Path;
+//!
+//! use repo_reaper_tokenizer::{Config, analyzer::AnalyzerProfile};
+//! use repo_reaper_types::AnalyzerField;
+//! # use std::collections::HashSet;
+//! # use rust_stemmers::{Algorithm, Stemmer};
+//! # let config = Config {
+//! #     n_grams: 1,
+//! #     stemmer: Stemmer::create(Algorithm::English),
+//! #     stop_words: HashSet::from(["the".to_owned()]),
+//! # };
+//! let analyze = |path| {
+//!     AnalyzerProfile::for_path(Path::new(path)).analyze(
+//!         AnalyzerField::Content,
+//!         "the running parser",
+//!         &config,
+//!     )
+//! };
+//! assert_eq!(analyze("guide.md"), ["run", "parser"]);
+//! assert_eq!(analyze("main.rs"), ["the", "running", "parser"]);
+//! ```
+
 use std::{
     convert::Infallible,
     ops::{ControlFlow, Range},
@@ -11,6 +38,23 @@ use crate::{
     identifier::{Word, component_ranges, scan},
 };
 
+/// Chooses a [`FieldAnalyzer`] for each field of one document.
+///
+/// Only the content field depends on the file. Comments and frontmatter are always
+/// prose, and every other field is always code.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+///
+/// use repo_reaper_tokenizer::{AnalyzerProfile, FieldAnalyzer};
+/// use repo_reaper_types::AnalyzerField;
+///
+/// let source = AnalyzerProfile::for_path(Path::new("src/lib.rs"));
+/// assert_eq!(source.analyzer_for(AnalyzerField::Content), FieldAnalyzer::Code);
+/// assert_eq!(source.analyzer_for(AnalyzerField::Comment), FieldAnalyzer::Prose);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AnalyzerProfile {
     file_type: FileType,
@@ -18,10 +62,46 @@ pub struct AnalyzerProfile {
 }
 
 impl AnalyzerProfile {
+    /// Builds a profile from the file type detected in `path`'s name.
+    ///
+    /// The file is not opened.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    ///
+    /// use repo_reaper_tokenizer::{AnalyzerProfile, FieldAnalyzer};
+    /// use repo_reaper_types::{AnalyzerField, FileType};
+    ///
+    /// let readme = AnalyzerProfile::for_path(Path::new("README.md"));
+    /// assert_eq!(readme.file_type(), FileType::Markdown);
+    /// assert_eq!(readme.analyzer_for(AnalyzerField::Content), FieldAnalyzer::Prose);
+    /// ```
     pub fn for_path(path: &Path) -> Self {
         Self::for_document(path, FileType::detect(path))
     }
 
+    /// Builds a profile for a file whose type is already known.
+    ///
+    /// `path` matters only for [`FileType::UnknownText`]: content is prose if the path
+    /// has no extension or a text one such as `txt`, and code otherwise.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    ///
+    /// use repo_reaper_tokenizer::{AnalyzerProfile, FieldAnalyzer};
+    /// use repo_reaper_types::{AnalyzerField, FileType};
+    ///
+    /// let content = |path| {
+    ///     AnalyzerProfile::for_document(Path::new(path), FileType::UnknownText)
+    ///         .analyzer_for(AnalyzerField::Content)
+    /// };
+    /// assert_eq!(content("notes.txt"), FieldAnalyzer::Prose);
+    /// assert_eq!(content("main.swift"), FieldAnalyzer::Code);
+    /// ```
     pub fn for_document(path: &Path, file_type: FileType) -> Self {
         let content = if file_type.is_prose(path) {
             FieldAnalyzer::Prose
@@ -31,10 +111,42 @@ impl AnalyzerProfile {
         Self { file_type, content }
     }
 
+    /// Builds a profile from a file type alone, as if the path were empty.
+    ///
+    /// [`FileType::UnknownText`] therefore gets prose content. Use
+    /// [`for_document`](Self::for_document) when the path is available.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repo_reaper_tokenizer::{AnalyzerProfile, FieldAnalyzer};
+    /// use repo_reaper_types::{AnalyzerField, FileType};
+    ///
+    /// let content = |file_type| {
+    ///     AnalyzerProfile::for_file_type(file_type).analyzer_for(AnalyzerField::Content)
+    /// };
+    /// assert_eq!(content(FileType::Rust), FieldAnalyzer::Code);
+    /// assert_eq!(content(FileType::UnknownText), FieldAnalyzer::Prose);
+    /// ```
     pub fn for_file_type(file_type: FileType) -> Self {
         Self::for_document(Path::new(""), file_type)
     }
 
+    /// Returns a profile with code content and no particular file type.
+    ///
+    /// Its file type is [`FileType::UnknownText`], but unlike
+    /// [`for_file_type`](Self::for_file_type) it keeps content words exact.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repo_reaper_tokenizer::{AnalyzerProfile, FieldAnalyzer};
+    /// use repo_reaper_types::{AnalyzerField, FileType};
+    ///
+    /// let profile = AnalyzerProfile::code_search();
+    /// assert_eq!(profile.file_type(), FileType::UnknownText);
+    /// assert_eq!(profile.analyzer_for(AnalyzerField::Content), FieldAnalyzer::Code);
+    /// ```
     pub fn code_search() -> Self {
         Self {
             file_type: FileType::UnknownText,
@@ -42,10 +154,35 @@ impl AnalyzerProfile {
         }
     }
 
+    /// Returns the detected or supplied file type.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    ///
+    /// use repo_reaper_tokenizer::AnalyzerProfile;
+    /// use repo_reaper_types::FileType;
+    ///
+    /// let profile = AnalyzerProfile::for_path(Path::new("tools/build.py"));
+    /// assert_eq!(profile.file_type(), FileType::Python);
+    /// ```
     pub fn file_type(self) -> FileType {
         self.file_type
     }
 
+    /// Returns the analyzer to use for `field`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repo_reaper_tokenizer::{AnalyzerProfile, FieldAnalyzer};
+    /// use repo_reaper_types::{AnalyzerField, FileType};
+    ///
+    /// let markdown = AnalyzerProfile::for_file_type(FileType::Markdown);
+    /// assert_eq!(markdown.analyzer_for(AnalyzerField::Content), FieldAnalyzer::Prose);
+    /// assert_eq!(markdown.analyzer_for(AnalyzerField::FileName), FieldAnalyzer::Code);
+    /// ```
     pub fn analyzer_for(self, field: AnalyzerField) -> FieldAnalyzer {
         match field {
             AnalyzerField::Content => self.content,
@@ -54,24 +191,115 @@ impl AnalyzerProfile {
         }
     }
 
+    /// Tokenizes `text` with the analyzer for `field`.
+    ///
+    /// Equivalent to calling [`FieldAnalyzer::analyze`] on
+    /// [`analyzer_for(field)`](Self::analyzer_for).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repo_reaper_tokenizer::{AnalyzerProfile, Config};
+    /// use repo_reaper_types::{AnalyzerField, FileType};
+    /// # use std::collections::HashSet;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: HashSet::from(["the".to_owned()]),
+    /// # };
+    /// let rust = AnalyzerProfile::for_file_type(FileType::Rust);
+    /// let text = "the running parser";
+    /// assert_eq!(rust.analyze(AnalyzerField::Content, text, &config), ["the", "running", "parser"]);
+    /// assert_eq!(rust.analyze(AnalyzerField::Comment, text, &config), ["run", "parser"]);
+    /// ```
     pub fn analyze(self, field: AnalyzerField, text: &str, config: &Config) -> Vec<String> {
         self.analyzer_for(field).analyze(text, config)
     }
 }
 
+/// Turns text into lowercase search tokens, as either code or prose.
+///
+/// Both variants read one [lexeme](crate::lexemes) at a time. A lexeme with several
+/// components emits its exact form, its components joined together, then each
+/// component. Repeats are dropped within a lexeme but kept between lexemes.
+///
+/// # Examples
+///
+/// ```
+/// use repo_reaper_tokenizer::{Config, FieldAnalyzer};
+/// # use std::collections::HashSet;
+/// # use rust_stemmers::{Algorithm, Stemmer};
+/// # let config = Config {
+/// #     n_grams: 1,
+/// #     stemmer: Stemmer::create(Algorithm::English),
+/// #     stop_words: HashSet::from(["the".to_owned()]),
+/// # };
+/// let text = "the runningTotals";
+/// assert_eq!(
+///     FieldAnalyzer::Code.analyze(text, &config),
+///     ["the", "runningtotals", "running", "totals"]
+/// );
+/// assert_eq!(
+///     FieldAnalyzer::Prose.analyze(text, &config),
+///     ["runningtotals", "run", "total"]
+/// );
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldAnalyzer {
+    /// Keeps every word and doesn't stem. Ignores the [`Config`].
     Code,
+    /// Drops stop words and stems the rest. The exact and joined forms of a split
+    /// identifier are neither dropped nor stemmed.
     Prose,
 }
 
 impl FieldAnalyzer {
+    /// Collects the tokens of `text` in emission order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repo_reaper_tokenizer::{Config, FieldAnalyzer};
+    /// # use std::collections::HashSet;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: HashSet::from(["the".to_owned()]),
+    /// # };
+    /// let tokens = FieldAnalyzer::Code.analyze("order_id = nextId", &config);
+    /// assert_eq!(tokens, ["order_id", "orderid", "order", "id", "nextid", "next", "id"]);
+    /// ```
     pub fn analyze(self, text: &str, config: &Config) -> Vec<String> {
         let mut tokens = Vec::new();
         self.for_each_token(text, config, |word| tokens.push(word.to_owned()));
         tokens
     }
 
+    /// Calls `emit` with each token of `text`, without collecting them.
+    ///
+    /// Tokens and their order match [`analyze`](Self::analyze).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repo_reaper_tokenizer::{Config, FieldAnalyzer};
+    /// # use std::collections::HashSet;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: HashSet::from(["the".to_owned()]),
+    /// # };
+    /// let mut longest = String::new();
+    /// FieldAnalyzer::Prose.for_each_token("the running parsers", &config, |token| {
+    ///     if token.len() > longest.len() {
+    ///         longest = token.to_owned();
+    ///     }
+    /// });
+    /// assert_eq!(longest, "parser");
+    /// ```
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.tokenize", level = "trace", skip_all, fields(bytes = text.len())))]
     pub fn for_each_token(self, text: &str, config: &Config, mut emit: impl FnMut(&str)) {
         self.analyze_words(scan(text), config, |_, token| emit(token));
@@ -79,6 +307,33 @@ impl FieldAnalyzer {
 
     /// Visit each analyzer token with the original lexeme that produced it.
     /// A lexeme and all its components share the same source slice.
+    ///
+    /// The callback receives the source slice, then the token.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repo_reaper_tokenizer::{Config, FieldAnalyzer};
+    /// # use std::collections::HashSet;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: HashSet::from(["the".to_owned()]),
+    /// # };
+    /// let mut seen = Vec::new();
+    /// FieldAnalyzer::Prose.for_each_source_token("the userNames", &config, |source, token| {
+    ///     seen.push((source, token.to_owned()));
+    /// });
+    /// assert_eq!(
+    ///     seen,
+    ///     [
+    ///         ("userNames", "usernames".to_owned()),
+    ///         ("userNames", "user".to_owned()),
+    ///         ("userNames", "name".to_owned()),
+    ///     ]
+    /// );
+    /// ```
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.tokenize", level = "trace", skip_all, fields(bytes = text.len())))]
     pub fn for_each_source_token<'a>(
         self,
@@ -91,6 +346,34 @@ impl FieldAnalyzer {
 
     /// Report normalized tokens together with their original lexeme's byte
     /// offset. All components of a compound point to the same source word.
+    ///
+    /// Offsets are 0-based from the start of `text`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repo_reaper_tokenizer::{Config, FieldAnalyzer};
+    /// # use std::collections::HashSet;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: HashSet::from(["the".to_owned()]),
+    /// # };
+    /// let mut seen = Vec::new();
+    /// FieldAnalyzer::Code.for_each_occurrence("let userId", &config, |offset, token| {
+    ///     seen.push((offset, token.to_owned()));
+    /// });
+    /// assert_eq!(
+    ///     seen,
+    ///     [
+    ///         (0, "let".to_owned()),
+    ///         (4, "userid".to_owned()),
+    ///         (4, "user".to_owned()),
+    ///         (4, "id".to_owned()),
+    ///     ]
+    /// );
+    /// ```
     pub fn for_each_occurrence(
         self,
         text: &str,
@@ -106,6 +389,35 @@ impl FieldAnalyzer {
 
     /// Stop visiting tokens as soon as the callback returns a break value,
     /// including partway through an identifier's normalized components.
+    ///
+    /// Otherwise the same as [`for_each_occurrence`](Self::for_each_occurrence).
+    /// Returns the callback's break value, or `Continue(())` after the last token.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::ops::ControlFlow;
+    ///
+    /// use repo_reaper_tokenizer::{Config, FieldAnalyzer};
+    /// # use std::collections::HashSet;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: HashSet::from(["the".to_owned()]),
+    /// # };
+    /// let find = |wanted: &str| {
+    ///     FieldAnalyzer::Code.try_for_each_occurrence("let userId", &config, |offset, token| {
+    ///         if token == wanted {
+    ///             ControlFlow::Break(offset)
+    ///         } else {
+    ///             ControlFlow::Continue(())
+    ///         }
+    ///     })
+    /// };
+    /// assert_eq!(find("user"), ControlFlow::Break(4));
+    /// assert_eq!(find("order"), ControlFlow::Continue(()));
+    /// ```
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.tokenize", level = "trace", skip_all, fields(bytes = text.len())))]
     pub fn try_for_each_occurrence<B>(
         self,
@@ -119,6 +431,28 @@ impl FieldAnalyzer {
         })
     }
 
+    /// Calls `emit` with the tokens of each fragment in turn.
+    ///
+    /// A word never continues from one fragment into the next.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repo_reaper_tokenizer::{Config, FieldAnalyzer};
+    /// # use std::collections::HashSet;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: HashSet::from(["the".to_owned()]),
+    /// # };
+    /// let mut tokens = Vec::new();
+    /// let fragments = ["the open", "files"].into_iter();
+    /// FieldAnalyzer::Prose.for_each_fragment(fragments, &config, |token| {
+    ///     tokens.push(token.to_owned());
+    /// });
+    /// assert_eq!(tokens, ["open", "file"]);
+    /// ```
     pub fn for_each_fragment<'a>(
         self,
         fragments: impl Iterator<Item = &'a str>,
@@ -130,11 +464,60 @@ impl FieldAnalyzer {
 
     /// Emit the content stream and flag the subset belonging to the
     /// identifier stream. A compound and its components share one flag.
+    ///
+    /// Tokens are those of [`FieldAnalyzer::Code`], and flagged ones are those of
+    /// [`identifiers`](Self::identifiers). The config is unused. To reuse scratch
+    /// storage between calls, use [`TokenBuffer::code_tokens`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repo_reaper_tokenizer::{Config, FieldAnalyzer};
+    /// # use std::collections::HashSet;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: HashSet::from(["the".to_owned()]),
+    /// # };
+    /// let mut content = Vec::new();
+    /// let mut identifiers = Vec::new();
+    /// FieldAnalyzer::for_each_code_token("let userId", &config, |token, is_identifier| {
+    ///     content.push(token.to_owned());
+    ///     if is_identifier {
+    ///         identifiers.push(token.to_owned());
+    ///     }
+    /// });
+    /// assert_eq!(content, ["let", "userid", "user", "id"]);
+    /// assert_eq!(identifiers, ["userid", "user", "id"]);
+    /// ```
     pub fn for_each_code_token(text: &str, _config: &Config, emit: impl FnMut(&str, bool)) {
         TokenBuffer::default().code_tokens(text, emit);
     }
 
-    /// The identifier field is a filtered view of the source.
+    /// Emits code tokens only for lexemes that look like identifiers.
+    ///
+    /// The identifier field is a filtered view of the source. It keeps lexemes that
+    /// pass [`has_identifier_shape`](crate::has_identifier_shape), so `Widget` is kept
+    /// but `parser` and `HTTP` are not.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repo_reaper_tokenizer::{Config, FieldAnalyzer};
+    /// # use std::collections::HashSet;
+    /// # use rust_stemmers::{Algorithm, Stemmer};
+    /// # let config = Config {
+    /// #     n_grams: 1,
+    /// #     stemmer: Stemmer::create(Algorithm::English),
+    /// #     stop_words: HashSet::from(["the".to_owned()]),
+    /// # };
+    /// let mut tokens = Vec::new();
+    /// FieldAnalyzer::identifiers("let userId = parser(Widget)", &config, |token| {
+    ///     tokens.push(token.to_owned());
+    /// });
+    /// assert_eq!(tokens, ["userid", "user", "id", "widget"]);
+    /// ```
     pub fn identifiers(text: &str, config: &Config, mut emit: impl FnMut(&str)) {
         Self::Code.analyze_words(scan(text).filter(Word::is_compound), config, |_, token| {
             emit(token)
@@ -165,6 +548,21 @@ impl FieldAnalyzer {
 
 /// Reuse scratch storage across independent fields. Each visit starts
 /// a fresh token stream. No part of a previous input is retained by reference.
+///
+/// Tokens are those of [`FieldAnalyzer::Code`].
+///
+/// # Examples
+///
+/// ```
+/// use repo_reaper_tokenizer::TokenBuffer;
+///
+/// let mut buffer = TokenBuffer::default();
+/// let mut tokens = Vec::new();
+/// for field in ["readFile", "file"] {
+///     buffer.code_tokens(field, |token, _| tokens.push(token.to_owned()));
+/// }
+/// assert_eq!(tokens, ["readfile", "read", "file", "file"]);
+/// ```
 #[derive(Default)]
 pub struct TokenBuffer {
     lower: String,
@@ -174,6 +572,22 @@ pub struct TokenBuffer {
 
 impl TokenBuffer {
     /// Visit exact and component tokens. The flag identifies compound lexemes.
+    ///
+    /// A lexeme is flagged if it passes
+    /// [`has_identifier_shape`](crate::has_identifier_shape), even when it has only one
+    /// component, as `Widget` does.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repo_reaper_tokenizer::TokenBuffer;
+    ///
+    /// let mut tokens = Vec::new();
+    /// TokenBuffer::default().code_tokens("new Widget", |token, compound| {
+    ///     tokens.push((token.to_owned(), compound));
+    /// });
+    /// assert_eq!(tokens, [("new".to_owned(), false), ("widget".to_owned(), true)]);
+    /// ```
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.tokenize.source", level = "trace", skip_all, fields(bytes = text.len())))]
     pub fn code_tokens(&mut self, text: &str, mut emit: impl FnMut(&str, bool)) {
         let _: ControlFlow<Infallible> = self.visit_words(scan(text), None, |word, token| {
@@ -183,6 +597,17 @@ impl TokenBuffer {
     }
 
     /// Tokenize independent fragments without joining across their boundaries.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repo_reaper_tokenizer::TokenBuffer;
+    ///
+    /// let mut tokens = Vec::new();
+    /// let fragments = ["read", "File_id"].into_iter();
+    /// TokenBuffer::default().code_fragments(fragments, |token| tokens.push(token.to_owned()));
+    /// assert_eq!(tokens, ["read", "file_id", "fileid", "file", "id"]);
+    /// ```
     pub fn code_fragments<'a>(
         &mut self,
         fragments: impl Iterator<Item = &'a str>,
