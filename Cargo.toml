@@ -47,7 +47,7 @@ foldhash = "0.2"
 hashbrown = { version = "0.17", default-features = false }
 hegeltest = "^0.54"
 ignore = "^0.4"
-jiff = { version = "1", default-features = false, features = ["std"] }
+jiff = { version = "^1.1", default-features = false, features = ["std"] }
 libc = "0.2"
 memchr = "2.8"
 memmap2 = "^0.9"
