@@ -7,11 +7,11 @@ use repo_reaper_types::{DocumentField, FileType};
 /// Declared names, import lines, comments and strings borrowed from source text.
 ///
 /// One set of rules covers almost every language, so results are approximate.
-/// Only [`Hints::for_file_type`] adapts them, for strings, `#` and nested block
-/// comments in Rust. A name counts as declared when it follows a keyword such as
-/// `fn`, `def` or `class` at the start of a line, after any modifiers such as `pub`
-/// or `async`. Comments open with `//`, `#`, `--` or `/*`. Strings use single,
-/// double, triple or backtick quotes; only triple and backtick strings may span lines.
+/// Only [`Hints::for_file_type`] adapts them, for Rust. A name counts as declared
+/// when it follows a keyword such as `fn`, `def` or `class` at the start of a line,
+/// after any modifiers such as `pub` or `async`. Comments open with `//`, `#`, `--` or
+/// `/*`. Strings use single, double, triple or backtick quotes; only triple and
+/// backtick strings may span lines.
 ///
 /// ```
 /// use repo_reaper_code_intelligence::Hints;
@@ -53,7 +53,7 @@ impl<'a> Hints<'a> {
     /// In Rust, a single quote opens a string only if it starts a char or byte
     /// literal. Lifetimes and loop labels are skipped. A double-quoted string may span
     /// lines, a raw string has no escapes and ends at its own hashes, and either one runs
-    /// to the end of the file if unclosed. `#` does not open a comment. Block comments
+    /// to the end of the file if unclosed. `#` and `--` do not open comments. Block comments
     /// nest, and the text of an outer one keeps the markers of those inside it. Every
     /// other type scans like [`Hints::default`].
     ///
@@ -76,9 +76,12 @@ impl<'a> Hints<'a> {
     /// );
     /// assert_eq!(hints.fragments(DocumentField::Symbol), ["split"]);
     ///
-    /// hints.push_line("/* a /* b */ c */ let s = \"d\";");
+    /// hints.push_line("let x = y - --z; /* a /* b */ c */ // negate");
     ///
-    /// assert_eq!(hints.fragments(DocumentField::Comment), [" parts", " a /* b */ c "]);
+    /// assert_eq!(
+    ///     hints.fragments(DocumentField::Comment),
+    ///     [" parts", " a /* b */ c ", " negate"],
+    /// );
     /// ```
     pub fn for_file_type(file_type: FileType) -> Self {
         Self {
@@ -254,7 +257,8 @@ impl<'a> Hints<'a> {
                             *continued = Some(Continued::Comment(1));
                         }
                         (b'-', Some(b'-'))
-                            if cursor > 0 && !bytes[cursor - 1].is_ascii_whitespace() =>
+                            if self.rust
+                                || cursor > 0 && !bytes[cursor - 1].is_ascii_whitespace() =>
                         {
                             cursor += 2
                         }
@@ -618,6 +622,26 @@ mod tests {
             let hints = scan_as(FileType::Rust, &text);
             assert_eq!(hints.fragments(Comment), [" note"], "{code}");
         }
+    }
+
+    #[test]
+    fn rust_dashes_do_not_open_comments() {
+        for code in [
+            "x = y - --z + \"arg\";",
+            "--\"arg\".len();",
+            "clap!(-- \"arg\")",
+            "clap!(a -- \"arg\" --)",
+            "m!(a --- \"arg\" -- /**/)",
+        ] {
+            let text = format!("{code} // note");
+            let hints = scan_as(FileType::Rust, &text);
+            assert_eq!(hints.fragments(StringLiteral), ["arg"], "{code}");
+            assert_eq!(hints.fragments(Comment).last(), Some(&" note"), "{code}");
+        }
+        // SQL, Lua and Haskell have no file type of their own.
+        let hints = scan_as(FileType::UnknownText, "-- a\nx = 1 -- \"b\"\ny--z");
+        assert_eq!(hints.fragments(Comment), [" a", " \"b\""]);
+        assert!(hints.fragments(StringLiteral).is_empty());
     }
 
     #[test]
