@@ -1,7 +1,6 @@
 name = "postings-kernel-verification"
 defaultTargets = ["PostingsKernel"]
 
-# nightly-2026.12.23-6aaefc2; keep in step with tools.py.
 [[require]]
 name = "aeneas"
 git = "https://github.com/AeneasVerif/aeneas"

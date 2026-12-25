@@ -138,7 +138,6 @@ mod tests {
 
     #[test]
     fn higher_term_density_scores_higher() {
-        // density = term_freq / doc_length
         let index = index_from(&[
             ("dense.rs", &[("rust", 5), ("other", 1)]),
             ("sparse.rs", &[("rust", 1), ("other", 10)]),

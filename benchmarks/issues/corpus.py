@@ -16,7 +16,7 @@ from benchmarks.issues.queries import ripgrep, searches
 
 MAX_BYTES = 1024 * 1024
 CORPUS_POLICY = 'isolated-text-v1'
-# The upstream repository is unavailable. Fetch the same pinned Git object.
+# A mirror changes only the fetch URL. The task still pins the original commit.
 MIRRORS = {'societe-generale/github-crawler': 'PCDevSecOps/societe-generale-github-crawler'}
 
 

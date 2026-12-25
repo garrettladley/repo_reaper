@@ -247,7 +247,7 @@ pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Re
             }
         };
 
-        // Report regressions even if nobody read the comparison.
+        // A broken pipe on stdout must not hide a failed regression check.
         if !comparison.file_retrieval.regressions.is_empty() {
             bail!(
                 "evaluation regressed beyond threshold {}: {}",

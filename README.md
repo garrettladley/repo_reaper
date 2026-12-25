@@ -1,57 +1,49 @@
-<h1 align="center">repo_reaper</h1>
+# repo_reaper
 
-<br />
+[![CI](https://github.com/garrettladley/repo_reaper/actions/workflows/general.yml/badge.svg)](https://github.com/garrettladley/repo_reaper/actions/workflows/general.yml)
+[![Security audit](https://github.com/garrettladley/repo_reaper/actions/workflows/security_audit.yml/badge.svg)](https://github.com/garrettladley/repo_reaper/actions/workflows/security_audit.yml)
 
-<div align="center">
-  <!-- Github Actions -->
-  <a href="https://github.com/garrettladley/repo_reaper/actions/workflows/general.yml">
-    <img src="https://github.com/garrettladley/repo_reaper/actions/workflows/general.yml/badge.svg"
-      alt="General Workflow status" />
-  </a>
-  <a href="https://github.com/garrettladley/repo_reaper/actions/workflows/security_audit.yml">
-    <img src="https://github.com/garrettladley/repo_reaper/actions/workflows/security_audit.yml/badge.svg"
-      alt="Security Audit Workflow status" />
-  </a>
-</div>
-
-Search a local repository by issue description, identifier, path or regex.
+Rank files in a local repository by issue description, identifier or path.
+Use `rr regex` to print every match for a regular expression.
 
 ```sh
-cargo build --release -p repo-reaper-cli --bin rr
-target/release/rr 'where do we rank source files' crates
+cargo build --locked --release -p repo-reaper-cli --bin rr
+target/release/rr 'where is the BM25 score computed' crates
 target/release/rr 'rank_with_explanations' crates -n 3 --json --explain
 target/release/rr regex 'fn (rank|score)' crates
 ```
 
-Ranked search returns the best excerpt from each top file. Omit the
-query for an interactive session. Exit codes are 0 for hits, 1 for no results and
-2 for errors. See `rr --help` for rankers, output formats and line budgets.
+Ranked search returns one excerpt per top file. Limit each excerpt with
+`--lines` or share a line budget across results with `--context-lines`.
+Omit the query to start an interactive session.
 
-JSON line numbers are 1-based and inclusive. Byte offsets are 0-based and
-end-exclusive.
+A single search exits with 0 for hits, 1 for no results and 2 for errors.
+In JSON, line numbers start at 1 and include the last line. Byte offsets
+start at 0 and exclude the end offset.
 
-## Many searches
+## Repeated searches
 
-`--batch` reads one JSON string per line and writes one JSON array per query, in
-order. It also works with `regex`. Restart it after editing files.
+`rr --batch` and `rr regex --batch` read one JSON string per line and return
+one array per query, in order. A miss produces `[]`. A successful batch exits
+with 0 even if every query misses. Restart the batch after editing files.
 
 ```sh
 printf '%s\n' '"find ranker"' '"error\nat src/main.rs:10"' | target/release/rr --batch -d crates
 ```
 
-`--index-dir` saves the ranked index between runs. Each search still checks for
-changed files.
+`--index-dir` saves the ranked index between runs. The next run checks for
+changes before searching.
 
 ```sh
-target/release/rr --index-dir target/index 'order status' crates
+target/release/rr --index-dir target/index 'changed files cache snapshot' crates
 ```
 
-Add `--frozen-index` to skip that check on a checkout that never changes. Rankings
-then describe the last saved snapshot.
+Use `--frozen-index` only on an unchanged checkout. It skips the scan and
+ranks files using the last saved snapshot.
 
 ## With ripgrep
 
-Rank the lines or files that ripgrep finds. Run both commands from the same directory.
+Run ripgrep and `rr` from the same directory so both resolve paths the same way.
 
 ```sh
 rg --json -C 3 -F 'doc_freq' crates | target/release/rr --stdin 'weight rare terms' crates
@@ -59,7 +51,8 @@ rg -l -0 -F 'doc_freq' crates | target/release/rr --paths0 'weight rare terms' c
 ```
 
 `--stdin` ranks only the supplied lines and `--paths0` reads the whole files.
-`--rg-json FILE` searches the directory too. To get search strings from an issue:
+`--rg-json FILE` also searches the directory. Use `--suggest` to extract search
+strings from an issue without opening the repository.
 
 ```sh
 target/release/rr --suggest 'Handle readPacket errors in parse_header'
@@ -67,18 +60,16 @@ target/release/rr --suggest 'Handle readPacket errors in parse_header'
 
 ## Development
 
-Run `just` to list the recipes. Pull requests run `just ci`, `just verify` and the
-fuzz targets.
-
-To list the crates and what each one does:
+Run `just` to list the recipes. Pull requests run `just ci`, `just verify` and
+each target listed by `just fuzz targets`. To see what each crate does, run
 
 ```sh
 cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | "\(.name): \(.description)"'
 ```
 
-Regex search must find every match. Ranked search must return the same order as
-scoring and sorting every candidate. The tests, fuzzers and proofs check these
-rules. The proofs cover specific kernels, not the whole program.
+The tests compare regex results with a direct scan and ranked results with
+a full sort. `just verify` checks individual kernels with Verus and Lean and
+tests whether the proofs reject deliberately faulty variants.
 
 Build with `--features tracing` and pass `--trace` to log phase timings to stderr.
 To measure speed and search quality, see [benchmarks](benchmarks/README.md).

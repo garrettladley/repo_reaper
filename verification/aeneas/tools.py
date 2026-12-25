@@ -15,8 +15,8 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 TOOLS = REPO / '.tools'
 
-# Keep in step with the commit in lakefile.toml. The tarball bundles Charon,
-# whose rust-toolchain file names the nightly.
+# The release suffix identifies the Lean backend in lakefile.toml.
+# Bundled Charon's rust-toolchain file specifies the Rust nightly.
 AENEAS_RELEASE = 'nightly-2026.12.23-6aaefc2'
 RUST_NIGHTLY = 'nightly-2026-11-25'
 ELAN_RELEASE = 'v4.5.0'

@@ -126,7 +126,7 @@ struct Args {
     /// Share a total line budget across hits, favoring earlier ranks (4096 bytes per hit)
     #[arg(long, requires = "excerpts", conflicts_with_all = ["lines", "files", "suggest"], value_parser = positive)]
     context_lines: Option<usize>,
-    /// Evaluate the training set
+    /// Score retrieval against the judgments in --eval-data
     #[clap(short, long, default_value = "false")]
     evaluate: bool,
     /// Evaluation output format
@@ -141,13 +141,13 @@ struct Args {
     /// Allowed negative delta before eval comparison fails
     #[clap(long, default_value = "0")]
     eval_regression_threshold: f64,
-    /// Evaluation data JSON
+    /// JSON file defining the corpus, queries and expected results
     #[clap(long, default_value = "./data/train.json")]
     eval_data: PathBuf,
     /// Directory used for a cloned Git evaluation corpus
     #[clap(long, default_value = "./data/repo")]
     eval_workdir: PathBuf,
-    /// Remove and reclone the Git evaluation workdir before evaluating
+    /// Delete and reclone --eval-workdir for a Git corpus
     #[clap(long, default_value = "false")]
     fresh: bool,
     /// Print corpus statistics for the indexed directory and exit

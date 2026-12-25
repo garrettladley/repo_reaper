@@ -1,7 +1,7 @@
 # Benchmarks
 
-Run from the workspace root. `just bench check` installs the pinned tools in
-`.tools/benchmarks`, then runs the tests and type checks.
+Run from the workspace root. `just bench check` installs the pinned Python
+tools in `.tools/benchmarks`, then runs the tests and type checks.
 
 ```sh
 just bench check
@@ -9,22 +9,31 @@ just bench check
 cargo build --locked --release -p repo-reaper-cli --bin rr
 ```
 
-Time a search on generated files:
+## Time a search
+
+Generate a corpus in a new directory. The optional third argument to
+`just bench corpus` sets the seed. Use the same scale and seed to compare builds.
 
 ```sh
 just bench corpus target/example medium
 python3 -m benchmarks.timing.command target/release/rr -d target/example/tree 'order status job'
 ```
 
-Measure retrieval on real issues. This needs Git, curl and ripgrep, and only
-`fetch` uses the network. Drop `--repo` for the full sample.
+## Find files from issue descriptions
+
+Compare the ranked files with the files changed by each fix. This example
+uses Git, curl and ripgrep. Only `fetch` needs the network.
 
 ```sh
-for step in fetch prepare run; do
-  python3 -m benchmarks.issues $step --split dev --repo gin-gonic/gin --output target/gin.jsonl
-done
+python3 -m benchmarks.issues fetch --split dev --repo gin-gonic/gin
+python3 -m benchmarks.issues prepare --split dev --repo gin-gonic/gin
+python3 -m benchmarks.issues run --split dev --repo gin-gonic/gin --output target/gin.jsonl
 python3 -m benchmarks.issues.report target/gin.jsonl
 ```
 
-Tune on `dev` and keep `test` for a finished design. The other benchmark commands
-also take `--help`. Results depend on the commit and machine, so do not commit them.
+Use the same selection for `fetch`, `prepare` and `run`. Omit `--repo` to include
+every repository in the split. The default sample caps issues per repository.
+Add `--sample all` to remove the cap. Tune on `dev` and reserve `test` for the
+final evaluation.
+
+Choose a new output file for each run. Use `--resume` to finish an interrupted run.

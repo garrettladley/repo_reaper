@@ -17,11 +17,11 @@ mod aeneas 'verification/aeneas'
 default:
     @just --list --list-submodules
 
-# run every CI check. GitHub runs each dependency as its own job
+# run the checks in the CI workflow
 [group("ci")]
 ci: fmt-check lint test doc-check deny bench::check bench::replay
 
-# run every proof and mutation check. GitHub runs each dependency as its own job
+# check the Verus and Lean proofs and run their mutation tests
 [group("ci")]
 verify: verus::check aeneas::check
 
@@ -41,7 +41,7 @@ lint:
 test *ARGS:
     cargo test --workspace "$@"
 
-# require docs and a runnable example on every public item: just doc-check ranking
+# check public API examples in all libraries or one crate, e.g. just doc-check ranking
 [group("ci")]
 doc-check crate="":
     python3 -B -m verification.doc_check "$1"
@@ -73,6 +73,6 @@ build:
 test-crate crate *ARGS:
     cargo test -p "repo-reaper-$1" "${@:2}"
 
-# evaluate ranking on this repository: just eval --ranking-algorithm bm25f
+# evaluate the pinned revision, replacing data/repo unless you pass --eval-workdir
 eval *ARGS:
     cargo run -p repo-reaper-cli -- --evaluate --eval-data data/eval/repo_reaper.json --eval-format pretty --top-n 10 --fresh "$@"

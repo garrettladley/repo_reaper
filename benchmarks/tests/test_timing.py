@@ -66,7 +66,7 @@ class RepositoryTest(unittest.TestCase):
             repos.ratios(samples + samples)
 
     def test_measurement_uses_child_environment_without_mutating_parent(self) -> None:
-        # Use a real directory because Apple's Python writes its bytecode cache under HOME.
+        # Some interpreters write bytecode caches under HOME.
         with tempfile.TemporaryDirectory() as home:
             check = 'import os,sys; sys.exit(os.environ["HOME"] != sys.argv[1])'
             before = os.environ.get('HOME')
