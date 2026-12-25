@@ -2,11 +2,12 @@
 //! analyzer determines which source tokens can be retrieved.
 
 use repo_reaper_text_kernel::{closing_quote, keyword_end, next_delimiter};
-use repo_reaper_types::DocumentField;
+use repo_reaper_types::{DocumentField, FileType};
 
 /// Declared names, import lines, comments and strings borrowed from source text.
 ///
-/// One set of rules covers every language, so results are approximate. A name
+/// One set of rules covers almost every language, so results are approximate.
+/// Only [`Hints::for_file_type`] adapts them, for single quotes in Rust. A name
 /// counts as declared when it follows a keyword such as `fn`, `def` or `class`
 /// at the start of a line, after any modifiers such as `pub` or `async`.
 /// Comments open with `//`, `#`, `--` or `/*`. Strings use single, double, triple
@@ -34,6 +35,7 @@ pub struct Hints<'a> {
     comments: Vec<&'a str>,
     strings: Vec<&'a str>,
     continued: Option<Continued>,
+    rust: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -43,7 +45,33 @@ enum Continued {
 }
 
 impl<'a> Hints<'a> {
+    /// Starts an empty scan for one file, whose lines go to [`push_line`](Self::push_line).
+    ///
+    /// In Rust, a single quote opens a string only if it starts a char or byte
+    /// literal. Lifetimes and loop labels are skipped. Every other type scans like
+    /// [`Hints::default`].
+    ///
+    /// ```
+    /// use repo_reaper_code_intelligence::Hints;
+    /// use repo_reaper_types::{DocumentField, FileType};
+    ///
+    /// let mut hints = Hints::for_file_type(FileType::Rust);
+    /// hints.push_line("fn split<'a>(text: &'a str) { text.split('/') } // parts");
+    ///
+    /// assert_eq!(hints.fragments(DocumentField::StringLiteral), ["/"]);
+    /// assert_eq!(hints.fragments(DocumentField::Comment), [" parts"]);
+    /// ```
+    pub fn for_file_type(file_type: FileType) -> Self {
+        Self {
+            rust: file_type == FileType::Rust,
+            ..Self::default()
+        }
+    }
+
     /// Scans all of `text` in one pass, trimming leading ASCII whitespace per line.
+    ///
+    /// The language is unknown here, so a Rust lifetime can pass for an open quote.
+    /// Use [`Hints::for_file_type`] when the file type is known.
     ///
     /// Malformed input is accepted. An unclosed comment, triple-quoted string or
     /// backtick string runs to the end of the text. Any other unclosed quote
@@ -207,7 +235,14 @@ impl<'a> Hints<'a> {
                             self.comments.push(&line[cursor + 1..]);
                             return;
                         }
-                        (b'\'', _) if cursor != 0 && bytes[cursor - 1].is_ascii_alphanumeric() => {
+                        (b'\'', _) if self.rust && !opens_char_literal(&line[cursor + 1..]) => {
+                            cursor += 1
+                        }
+                        (b'\'', _)
+                            if !self.rust
+                                && cursor != 0
+                                && bytes[cursor - 1].is_ascii_alphanumeric() =>
+                        {
                             cursor += 1
                         }
                         (b'\'' | b'"' | b'`', _) => {
@@ -239,11 +274,105 @@ impl<'a> Hints<'a> {
     }
 }
 
+/// Whether the text after a single quote in Rust continues a char or byte
+/// literal: an escape, or one character and a closing quote. Otherwise the quote
+/// belongs to a lifetime or a label.
+fn opens_char_literal(tail: &str) -> bool {
+    match tail.chars().next() {
+        Some('\\') => true,
+        Some('\'') | None => false,
+        Some(c) => tail.as_bytes().get(c.len_utf8()) == Some(&b'\''),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use repo_reaper_types::DocumentField::*;
+    use repo_reaper_types::{DocumentField::*, FileType};
 
     use super::Hints;
+
+    fn scan_as(file_type: FileType, text: &str) -> Hints<'_> {
+        let mut hints = Hints::for_file_type(file_type);
+        for line in text.lines() {
+            hints.push_line(line.trim_ascii_start());
+        }
+        hints
+    }
+
+    #[test]
+    fn rust_lifetimes_and_labels_do_not_open_strings() {
+        for code in [
+            "fn f(x: &'a str) {}",
+            "fn f<'a>(x: &'a str, y: &'b str) {}",
+            "fn f<'a, 'b: 'a>(x: &'static str, y: Ref<'_, T>) {}",
+            "'outer: loop { break 'outer; }",
+            "impl<'é> Trait for &'é str {}",
+            "where T: 'a,",
+        ] {
+            let text = format!("{code} // note\nlet s = \"after\";");
+            let hints = scan_as(FileType::Rust, &text);
+            assert_eq!(hints.fragments(Comment), [" note"], "{code}");
+            assert_eq!(hints.fragments(StringLiteral), ["after"], "{code}");
+        }
+    }
+
+    #[test]
+    fn rust_char_and_byte_literals_are_strings() {
+        for literal in [
+            "a",
+            r"\'",
+            r"\\",
+            "\"",
+            "/",
+            "#",
+            "`",
+            " ",
+            r"\u{1F600}",
+            "é",
+            "😀",
+        ] {
+            for prefix in ["", "b", "x = ", "&'a T, "] {
+                let text = format!("{prefix}'{literal}' // note\nfn next() {{}}");
+                let hints = scan_as(FileType::Rust, &text);
+                assert_eq!(hints.fragments(StringLiteral), [literal], "{text}");
+                assert_eq!(hints.fragments(Comment), [" note"], "{text}");
+                assert_eq!(hints.fragments(Symbol), ["next"], "{text}");
+            }
+        }
+        let hints = scan_as(
+            FileType::Rust,
+            "'a'..='z' | b'0'..=b'9' => \"it's\", // note",
+        );
+        assert_eq!(hints.fragments(StringLiteral), ["a", "z", "0", "9", "it's"]);
+        assert_eq!(hints.fragments(Comment), [" note"]);
+    }
+
+    #[test]
+    fn unterminated_rust_quotes_end_with_their_line() {
+        for line in [
+            "'", "x '", "b'", "''", "'''", "&'a", "'é", r"'\", r"'\'", r"'\\",
+        ] {
+            let text = format!("{line}\nfn next() {{}} // note");
+            let hints = scan_as(FileType::Rust, &text);
+            assert!(hints.fragments(StringLiteral).is_empty(), "{line}");
+            assert_eq!(hints.fragments(Symbol), ["next"], "{line}");
+            assert_eq!(hints.fragments(Comment), [" note"], "{line}");
+        }
+    }
+
+    #[test]
+    fn other_languages_keep_single_quoted_strings() {
+        let text = "f('one', 'b') # note\nx = '''two\nthree'''\ndon't 'open # hidden";
+        for file_type in [
+            FileType::Python,
+            FileType::JavaScript,
+            FileType::UnknownText,
+        ] {
+            let hints = scan_as(file_type, text);
+            assert_eq!(hints.fragments(StringLiteral), ["one", "b", "two", "three"]);
+            assert_eq!(hints.fragments(Comment), [" note"]);
+        }
+    }
 
     #[test]
     fn declaration_hints_share_one_scanner_across_file_types() {

@@ -6,7 +6,7 @@ use libfuzzer_sys::fuzz_target;
 use repo_reaper_code_intelligence::Hints;
 use repo_reaper_documents::StaticQualitySignals;
 use repo_reaper_text_kernel::{closing_quote, next_delimiter};
-use repo_reaper_types::DocumentField;
+use repo_reaper_types::{DocumentField, FileType};
 
 fuzz_target!(|input: &[u8]| {
     if input.len() > 8192 {
@@ -29,14 +29,20 @@ fuzz_target!(|input: &[u8]| {
         shared.push_line(line);
     });
     assert_eq!(lines.next(), None);
+    let mut rust = Hints::for_file_type(FileType::Rust);
+    for line in source.lines() {
+        rust.push_line(line.trim_ascii_start());
+    }
     for field in DocumentField::ALL {
         assert_eq!(hints.fragments(field), shared.fragments(field));
-        let mut previous = 0;
-        for &fragment in hints.fragments(field) {
-            let start = fragment.as_ptr().addr() - source.as_ptr().addr();
-            assert!(start >= previous);
-            previous = start + fragment.len();
-            assert_eq!(source.get(start..previous), Some(fragment));
+        for hints in [&hints, &rust] {
+            let mut previous = 0;
+            for &fragment in hints.fragments(field) {
+                let start = fragment.as_ptr().addr() - source.as_ptr().addr();
+                assert!(start >= previous);
+                previous = start + fragment.len();
+                assert_eq!(source.get(start..previous), Some(fragment));
+            }
         }
     }
     for delimiter in [b'"', b'\'', b'`'] {

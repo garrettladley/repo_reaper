@@ -40,7 +40,10 @@ impl Fields {
         mode: IndexMode,
         selected: Option<&Selection<'_>>,
     ) -> (Self, StaticQualitySignals) {
-        let mut captures = Captures::default();
+        let mut captures = Captures {
+            lexical: Hints::for_file_type(file_type),
+            ..Default::default()
+        };
         let signals = if mode == IndexMode::Lexical {
             #[cfg(feature = "tracing")]
             let _span = tracing::debug_span!("rr.syntax.hints", bytes = content.len()).entered();
@@ -301,6 +304,26 @@ mod tests {
     use rust_stemmers::{Algorithm, Stemmer};
 
     use super::*;
+
+    #[test]
+    fn lexical_mode_scans_with_the_rules_of_the_file_type() {
+        let source = "fn f(x: &'a str) {} // note";
+        let comments = |path: &str| {
+            let path = Path::new(path);
+            let (fields, _) = Fields::analyze(
+                path,
+                source,
+                source.len() as u64,
+                FileType::detect(path),
+                IndexMode::Lexical,
+                None,
+            );
+            fields.lengths[DocumentField::Comment as usize]
+        };
+        assert_eq!(comments("a.rs"), 1);
+        // Without a known language, the quote may open a string.
+        assert_eq!(comments("a.unseen"), 0);
+    }
 
     #[test]
     fn projection_keeps_first_seen_order_across_the_dictionary_limit() {
