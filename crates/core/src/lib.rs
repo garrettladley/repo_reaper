@@ -210,8 +210,10 @@ pub mod evaluation {
 ///
 /// - [`FileSystemIndexCorpus`](index::FileSystemIndexCorpus) chooses the files.
 ///   Implement [`IndexCorpus`](index::IndexCorpus) to index anything else.
-/// - [`InvertedIndex`](index::InvertedIndex) maps terms to documents, and
-///   [`SearchEngine`](index::SearchEngine) shares one between threads.
+/// - [`InvertedIndex`](index::InvertedIndex) maps terms to documents. Borrow it
+///   for [ranking](ranking::RankingAlgo::rank) and borrow it mutably for updates.
+/// - [`SearchEngine`](index::SearchEngine) lets independent handles search and
+///   update the same index.
 /// - [`snapshot`](index::snapshot) saves a complete index, and
 ///   [`event_log`](index::event_log) records the file changes made since.
 /// - [`inverted_file`](index::inverted_file) exports compressed term frequencies.
@@ -298,7 +300,10 @@ pub mod index {
 
     /// One index shared between searching and updating threads.
     ///
-    /// Searches run concurrently. An update waits for them and blocks new ones.
+    /// Clones can search concurrently. An update has exclusive access, and
+    /// every clone sees the changes when it finishes. If updates happen between
+    /// batches of searches, [scoped threads](std::thread::scope) can borrow
+    /// an [`InvertedIndex`] directly without a lock.
     ///
     /// # Examples
     ///

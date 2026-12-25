@@ -1,10 +1,16 @@
 //! Thread-safe ranked search over a live index.
 //!
-//! [`SearchEngine`] puts an [`InvertedIndex`] behind a read-write lock. Searches
-//! run concurrently, and an update waits for them and then runs alone.
+//! Use [`SearchEngine`] when independent handles need to search and update the
+//! same index. Searches run concurrently and each update has exclusive access.
+//!
+//! If you control when updates run, keep the [`InvertedIndex`] and pass it to
+//! [`RankingAlgo::rank`] by reference. Even parallel searches can borrow the
+//! index without locks or reference counting. Once the threads finish, you
+//! can update it directly.
 //!
 //! ```
-//! use repo_reaper_engine::SearchEngine;
+//! use std::thread;
+//!
 //! use repo_reaper_index::InvertedIndex;
 //! use repo_reaper_query::AnalyzedQuery;
 //! use repo_reaper_ranking::RankingAlgo;
@@ -15,15 +21,24 @@
 //! let source = tempfile::tempdir()?;
 //! let parser = source.path().join("parser.rs");
 //! std::fs::write(&parser, "fn parse_header() {}")?;
-//! std::fs::write(source.path().join("cache.rs"), "fn evict_entry() {}")?;
+//! let cache = source.path().join("cache.rs");
+//! std::fs::write(&cache, "fn evict_entry() {}")?;
 //!
-//! let engine = SearchEngine::new(InvertedIndex::new_fielded(source.path(), &config, None::<&Path>));
-//! let query = AnalyzedQuery::new_code_search("parse header", &config);
-//! let hits = engine.search(&RankingAlgo::Code, &query, 10)?.unwrap();
+//! let mut index = InvertedIndex::new_fielded(source.path(), &config, None::<&Path>);
+//! let algo = RankingAlgo::Code;
+//! let parse = AnalyzedQuery::new_code_search("parse header", &config);
+//! let evict = AnalyzedQuery::new_code_search("evict entry", &config);
 //!
-//! assert_eq!(hits.0.len(), 1);
-//! assert_eq!(hits.0[0].doc_path, parser);
-//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! thread::scope(|scope| {
+//!     let headers = scope.spawn(|| algo.rank(&index, &parse, 10).unwrap());
+//!     let entries = algo.rank(&index, &evict, 10).unwrap();
+//!     assert_eq!(entries.0[0].doc_path, cache);
+//!     assert_eq!(headers.join().unwrap().0[0].doc_path, parser);
+//! });
+//!
+//! index.remove_document(&parser);
+//! assert_eq!(index.num_docs(), 1);
+//! # Ok::<(), std::io::Error>(())
 //! ```
 
 use std::{
@@ -42,9 +57,9 @@ use repo_reaper_types::Term;
 /// A shared handle to one in-memory index.
 ///
 /// The default engine starts with an empty index.
-/// Cloning is cheap and does not copy the index: every clone sees the updates
-/// made through any other. A panic during a write poisons the lock, and every
-/// later call on any clone then returns a [`SearchEngineError`].
+/// Clones share one index and see each other's updates. A panic during a
+/// write poisons the lock, and every later access through any clone returns
+/// a [`SearchEngineError`].
 ///
 /// ```
 /// use repo_reaper_engine::SearchEngine;
@@ -97,7 +112,7 @@ pub enum SearchEngineError {
 }
 
 impl SearchEngine {
-    /// Takes ownership of an already built index and makes it searchable.
+    /// Takes ownership of an index and shares it behind a read-write lock.
     ///
     /// ```
     /// use repo_reaper_engine::SearchEngine;
@@ -135,11 +150,7 @@ impl SearchEngine {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn num_docs(&self) -> Result<usize, SearchEngineError> {
-        let index = self
-            .index
-            .read()
-            .map_err(|_| SearchEngineError::ReadLockPoisoned)?;
-        Ok(index.num_docs())
+        self.with_read(InvertedIndex::num_docs)
     }
 
     /// Ranks the index against `query` and returns at most `top_n` documents.
@@ -185,11 +196,7 @@ impl SearchEngine {
         query: &AnalyzedQuery,
         top_n: usize,
     ) -> Result<Option<Scored>, SearchEngineError> {
-        let index = self
-            .index
-            .read()
-            .map_err(|_| SearchEngineError::ReadLockPoisoned)?;
-        Ok(algo.rank(&*index, query, top_n))
+        self.with_read(|index| algo.rank(index, query, top_n))
     }
 
     /// Rereads the file at `path` and replaces its document, adding it if new.
@@ -238,16 +245,13 @@ impl SearchEngine {
     where
         F: Fn(&str) -> HashMap<Term, u32> + Sync,
     {
-        let mut index = self
-            .index
-            .write()
-            .map_err(|_| SearchEngineError::WriteLockPoisoned)?;
-        if fielded {
-            index.update_fielded(path, config);
-        } else {
-            index.update(path, transform_fn);
-        }
-        Ok(())
+        self.with_write(|index| {
+            if fielded {
+                index.update_fielded(path, config);
+            } else {
+                index.update(path, transform_fn);
+            }
+        })
     }
 
     /// Applies one file change to the index.
@@ -292,12 +296,9 @@ impl SearchEngine {
     where
         F: Fn(&str) -> HashMap<Term, u32> + Sync,
     {
-        let mut index = self
-            .index
-            .write()
-            .map_err(|_| SearchEngineError::WriteLockPoisoned)?;
-        repo_reaper_event_log::apply_event(&mut index, event, transform_fn, config, fielded);
-        Ok(())
+        self.with_write(|index| {
+            repo_reaper_event_log::apply_event(index, event, transform_fn, config, fielded)
+        })
     }
 
     /// Runs `f` with exclusive access to the index and returns its result.
@@ -372,15 +373,21 @@ impl SearchEngine {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashMap, sync::Arc, thread};
+    use std::{
+        collections::HashMap,
+        sync::{TryLockError, mpsc},
+        thread,
+        time::Duration,
+    };
 
+    use repo_reaper_event_log::IndexEvent;
     use repo_reaper_index::InvertedIndex;
     use repo_reaper_query::AnalyzedQuery;
     use repo_reaper_ranking::RankingAlgo;
     use repo_reaper_tokenizer::Config;
     use repo_reaper_types::Term;
 
-    use crate::SearchEngine;
+    use crate::{SearchEngine, SearchEngineError};
 
     fn transform(content: &str) -> HashMap<Term, u32> {
         content
@@ -392,30 +399,53 @@ mod tests {
     }
 
     #[test]
-    fn searches_can_hold_shared_access_concurrently() {
-        let engine = Arc::new(SearchEngine::new(InvertedIndex::from_documents(&[
+    fn search_completes_while_another_reader_holds_the_index() {
+        let engine = SearchEngine::new(InvertedIndex::from_documents(&[
             ("a.rs", &[("rust", 2)]),
             ("b.rs", &[("rust", 1)]),
-        ])));
+        ]));
         let algo = RankingAlgo::BM25(Default::default());
         let query = AnalyzedQuery::new("rust", &Config::default());
+        let (send, receive) = mpsc::channel();
 
-        let handles = (0..4)
-            .map(|_| {
-                let engine = Arc::clone(&engine);
-                let algo = algo.clone();
-                let query = query.clone();
-                thread::spawn(move || engine.search(&algo, &query, 10).unwrap())
-            })
-            .collect::<Vec<_>>();
-
-        for handle in handles {
-            assert!(handle.join().unwrap().is_some());
-        }
+        thread::scope(|scope| {
+            engine
+                .with_read(|index| {
+                    scope.spawn(|| send.send(engine.search(&algo, &query, 10)).unwrap());
+                    let hits = receive
+                        .recv_timeout(Duration::from_secs(5))
+                        .expect("search blocked on another reader")
+                        .unwrap();
+                    assert_eq!(hits, algo.rank(index, &query, 10));
+                })
+                .unwrap();
+        });
     }
 
     #[test]
-    fn updates_take_exclusive_access_and_preserve_search_behavior() {
+    fn write_excludes_readers_and_writers_on_other_handles() {
+        let engine = SearchEngine::default();
+        let other = engine.clone();
+        engine
+            .with_write(|_| {
+                thread::scope(|scope| {
+                    scope.spawn(|| {
+                        assert!(matches!(
+                            other.index.try_read(),
+                            Err(TryLockError::WouldBlock)
+                        ));
+                        assert!(matches!(
+                            other.index.try_write(),
+                            Err(TryLockError::WouldBlock)
+                        ));
+                    });
+                });
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn clones_see_updates_and_deletions_in_search_results() {
         let source = tempfile::tempdir().unwrap();
         let path = source.path().join("a.rs");
         std::fs::write(&path, "old").unwrap();
@@ -424,16 +454,57 @@ mod tests {
             transform,
             None::<&std::path::Path>,
         ));
-        std::fs::write(&path, "new").unwrap();
-
-        engine
-            .update(&path, &transform, &Config::default(), false)
-            .unwrap();
-
-        assert!(
+        let writer = engine.clone();
+        let config = Config::default();
+        let algo = RankingAlgo::BM25(Default::default());
+        let search = |text| {
             engine
-                .with_read(|index| index.get_postings(&Term("old".to_string())).is_none())
+                .search(&algo, &AnalyzedQuery::new(text, &config), 10)
                 .unwrap()
-        );
+        };
+        assert!(search("old").is_some());
+
+        std::fs::write(&path, "new").unwrap();
+        writer.update(&path, &transform, &config, false).unwrap();
+        assert_eq!(search("old"), None);
+        assert_eq!(search("new").unwrap().0[0].doc_path, path);
+
+        let deleted = IndexEvent::FileDeleted { path };
+        writer
+            .apply_event(&deleted, &transform, &config, false)
+            .unwrap();
+        assert_eq!(search("new"), None);
+        assert_eq!(engine.num_docs().unwrap(), 0);
+    }
+
+    #[test]
+    fn only_a_writer_panic_poisons_access_across_clones() {
+        let engine = SearchEngine::default();
+        let other = engine.clone();
+        thread::scope(|scope| {
+            let reader = scope.spawn(|| other.with_read(|_| panic!("reader failed")));
+            assert!(reader.join().is_err());
+            assert_eq!(engine.num_docs().unwrap(), 0);
+
+            let writer = scope.spawn(|| other.with_write(|_| panic!("writer failed")));
+            assert!(writer.join().is_err());
+        });
+
+        let config = Config::default();
+        let query = AnalyzedQuery::new("rust", &config);
+        assert!(matches!(
+            engine.search(&RankingAlgo::Code, &query, 10),
+            Err(SearchEngineError::ReadLockPoisoned)
+        ));
+        let path = std::path::PathBuf::from("a.rs");
+        assert!(matches!(
+            engine.update(&path, &transform, &config, false),
+            Err(SearchEngineError::WriteLockPoisoned)
+        ));
+        let deleted = IndexEvent::FileDeleted { path };
+        assert!(matches!(
+            engine.apply_event(&deleted, &transform, &config, false),
+            Err(SearchEngineError::WriteLockPoisoned)
+        ));
     }
 }
