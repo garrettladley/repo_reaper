@@ -7,11 +7,11 @@ use repo_reaper_types::{DocumentField, FileType};
 /// Declared names, import lines, comments and strings borrowed from source text.
 ///
 /// One set of rules covers almost every language, so results are approximate.
-/// Only [`Hints::for_file_type`] adapts them, for Rust. A name counts as declared
+/// Only [`Hints::for_file_type`] adapts them to a language. A name counts as declared
 /// when it follows a keyword such as `fn`, `def` or `class` at the start of a line,
-/// after any modifiers such as `pub` or `async`. Comments open with `//`, `#`, `--` or
-/// `/*`. Strings use single, double, triple or backtick quotes; only triple and
-/// backtick strings may span lines.
+/// after any modifiers such as `pub` or `async`. Comments open with `//`, `#` or `/*`,
+/// or with `--` at the start of a line or after whitespace. Strings use single, double,
+/// triple or backtick quotes; only triple and backtick strings may span lines.
 ///
 /// ```
 /// use repo_reaper_code_intelligence::Hints;
@@ -28,14 +28,20 @@ use repo_reaper_types::{DocumentField, FileType};
 /// assert_eq!(hints.fragments(DocumentField::Comment), [" read it"]);
 /// assert_eq!(hints.fragments(DocumentField::StringLiteral), ["rb"]);
 /// ```
-#[derive(Default)]
 pub struct Hints<'a> {
     symbols: Vec<&'a str>,
     imports: Vec<&'a str>,
     comments: Vec<&'a str>,
     strings: Vec<&'a str>,
     continued: Option<Continued>,
-    rust: bool,
+    file_type: FileType,
+}
+
+/// Scans as [`FileType::UnknownText`], so `--` can open a comment.
+impl Default for Hints<'_> {
+    fn default() -> Self {
+        Self::for_file_type(FileType::UnknownText)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -53,10 +59,13 @@ impl<'a> Hints<'a> {
     /// In Rust, a single quote opens a string only if it starts a char or byte
     /// literal. Lifetimes and loop labels are skipped. A double-quoted string may span
     /// lines, a raw string has no escapes and ends at its own hashes, and either one runs
-    /// to the end of the file if unclosed. `#` and `--` do not open comments. Block comments
+    /// to the end of the file if unclosed. `#` does not open a comment. Block comments
     /// nest, and the text of an outer one keeps the markers of those inside it. A raw
-    /// identifier such as `r#type` is declared as `type`. Every other type scans like
-    /// [`Hints::default`].
+    /// identifier such as `r#type` is declared as `type`.
+    ///
+    /// `--` opens a comment only in [`FileType::UnknownText`], the type of SQL, Lua and
+    /// Haskell files. In every other type it is an operator, a flag or plain text. The
+    /// remaining rules are the same for every type but Rust.
     ///
     /// ```
     /// use repo_reaper_code_intelligence::Hints;
@@ -86,18 +95,29 @@ impl<'a> Hints<'a> {
     ///
     /// hints.push_line("fn r#type() {}");
     /// assert_eq!(hints.fragments(DocumentField::Symbol), ["split", "type"]);
+    ///
+    /// let mut shell = Hints::for_file_type(FileType::Shell);
+    /// shell.push_line("grep --include \"*.rs\" # search");
+    ///
+    /// assert_eq!(shell.fragments(DocumentField::StringLiteral), ["*.rs"]);
+    /// assert_eq!(shell.fragments(DocumentField::Comment), [" search"]);
     /// ```
     pub fn for_file_type(file_type: FileType) -> Self {
         Self {
-            rust: file_type == FileType::Rust,
-            ..Self::default()
+            symbols: Vec::new(),
+            imports: Vec::new(),
+            comments: Vec::new(),
+            strings: Vec::new(),
+            continued: None,
+            file_type,
         }
     }
 
     /// Scans all of `text` in one pass, trimming leading ASCII whitespace per line.
     ///
-    /// The language is unknown here, so a Rust lifetime can pass for an open quote, a
-    /// raw string for a comment and the end of a nested comment for code. Use
+    /// The language is unknown here, so the text scans as [`FileType::UnknownText`]. A
+    /// shell flag such as `--name` can pass for a comment, a Rust lifetime for an open
+    /// quote, a raw string for a comment and the end of a nested comment for code. Use
     /// [`Hints::for_file_type`] when the file type is known.
     ///
     /// Malformed input is accepted. An unclosed comment, triple-quoted string or
@@ -206,7 +226,7 @@ impl<'a> Hints<'a> {
                     if tail.starts_with(['(', '{', '[']) {
                         return;
                     }
-                    if self.rust {
+                    if self.file_type == FileType::Rust {
                         tail = tail.strip_prefix("r#").unwrap_or(tail);
                     }
                     if let Some(name) = repo_reaper_tokenizer::lexemes(tail).next() {
@@ -220,12 +240,13 @@ impl<'a> Hints<'a> {
     }
 
     fn scan_line(&mut self, line: &'a str, mut cursor: usize) {
+        let rust = self.file_type == FileType::Rust;
         let continued = &mut self.continued;
         let bytes = line.as_bytes();
         while cursor < bytes.len() {
             match *continued {
                 Some(Continued::Comment(depth)) => {
-                    let end = match closing_comment(bytes, cursor, depth, self.rust) {
+                    let end = match closing_comment(bytes, cursor, depth, rust) {
                         Ok(end) => end,
                         Err(depth) => {
                             self.comments.push(&line[cursor..]);
@@ -264,7 +285,7 @@ impl<'a> Hints<'a> {
                             *continued = Some(Continued::Comment(1));
                         }
                         (b'-', Some(b'-'))
-                            if self.rust
+                            if self.file_type != FileType::UnknownText
                                 || cursor > 0 && !bytes[cursor - 1].is_ascii_whitespace() =>
                         {
                             cursor += 2
@@ -274,24 +295,24 @@ impl<'a> Hints<'a> {
                             return;
                         }
                         (b'#', _)
-                            if !self.rust
+                            if !rust
                                 && next != Some(b'[')
                                 && !bytes[cursor..].starts_with(b"#include") =>
                         {
                             self.comments.push(&line[cursor + 1..]);
                             return;
                         }
-                        (b'\'', _) if self.rust && !opens_char_literal(&line[cursor + 1..]) => {
+                        (b'\'', _) if rust && !opens_char_literal(&line[cursor + 1..]) => {
                             cursor += 1
                         }
                         (b'\'', _)
-                            if !self.rust
+                            if !rust
                                 && cursor != 0
                                 && bytes[cursor - 1].is_ascii_alphanumeric() =>
                         {
                             cursor += 1
                         }
-                        (b'"', _) if self.rust => {
+                        (b'"', _) if rust => {
                             *continued = Some(match raw_string_hashes(&line[..cursor]) {
                                 Some(hashes) => Continued::RawString(hashes),
                                 None => Continued::String(b, 1),
@@ -645,10 +666,32 @@ mod tests {
             assert_eq!(hints.fragments(StringLiteral), ["arg"], "{code}");
             assert_eq!(hints.fragments(Comment).last(), Some(&" note"), "{code}");
         }
+    }
+
+    #[test]
+    fn dashes_open_comments_only_in_unknown_text() {
+        for (file_type, code) in [
+            (FileType::Shell, "cargo run -- --flag \"arg\" #"),
+            (FileType::JavaScript, "--n; f(\"arg\"); //"),
+            (FileType::TypeScript, "return x - --y + \"arg\"; //"),
+            (FileType::Go, "x = - --y + \"arg\" //"),
+            (FileType::Python, "x = - --y + \"arg\" #"),
+            (FileType::Toml, "-- \"arg\" #"),
+            (FileType::Yaml, "run: test --name \"arg\" #"),
+            (FileType::Json, "-- \"arg\" //"),
+            (FileType::Markdown, "Pass --name \"arg\" #"),
+        ] {
+            let text = format!("{code} note");
+            let hints = scan_as(file_type, &text);
+            assert_eq!(hints.fragments(StringLiteral), ["arg"], "{file_type:?}");
+            assert_eq!(hints.fragments(Comment), [" note"], "{file_type:?}");
+        }
         // SQL, Lua and Haskell have no file type of their own.
-        let hints = scan_as(FileType::UnknownText, "-- a\nx = 1 -- \"b\"\ny--z");
-        assert_eq!(hints.fragments(Comment), [" a", " \"b\""]);
-        assert!(hints.fragments(StringLiteral).is_empty());
+        let text = "-- a\nx = 1 -- \"b\"\ny--z";
+        for hints in [scan_as(FileType::UnknownText, text), Hints::scan(text)] {
+            assert_eq!(hints.fragments(Comment), [" a", " \"b\""]);
+            assert!(hints.fragments(StringLiteral).is_empty());
+        }
     }
 
     #[test]
