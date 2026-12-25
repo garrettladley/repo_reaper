@@ -1,6 +1,9 @@
+import hashlib
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from zipfile import ZipFile
 
 from verification.verus import proofs
 from verification.verus.cases import MUTANTS, Mutant
@@ -69,13 +72,21 @@ class ProofsTest(unittest.TestCase):
         command = proofs.command(Path('verus'), 'text', Path('src'))
         self.assertLessEqual({'--no-cheating', '--no-external-by-default'}, set(command))
 
-    def test_rejects_a_changed_archive(self) -> None:
+    def test_install_checks_the_whole_archive_and_preserves_executable_bits(self) -> None:
         with TemporaryDirectory() as directory:
+            binary = Path(directory, 'verus')
+            binary.write_bytes(b'x' * (1 << 20) + b'end')
+            binary.chmod(0o755)
             archive = Path(directory, 'verus.zip')
-            archive.write_bytes(b'abc')
-            proofs.check_sha256(archive, 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
+            with ZipFile(archive, 'w') as output:
+                output.write(binary, 'release/verus')
+            release = Path(directory, 'tools/release')
+            proofs.fetch(archive.as_uri(), hashlib.sha256(archive.read_bytes()).hexdigest(), release)
+            self.assertTrue(os.access(release / 'verus', os.X_OK))
             with self.assertRaisesRegex(SystemExit, 'sha256 mismatch'):
-                proofs.check_sha256(archive, '0' * 64)
+                proofs.fetch(archive.as_uri(), '0' * 64, release)
+            self.assertEqual((release / 'verus').read_bytes(), binary.read_bytes())
+            self.assertEqual(list(release.parent.iterdir()), [release])
 
 
 if __name__ == '__main__':

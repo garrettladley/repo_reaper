@@ -1,12 +1,12 @@
 """Check the kernel proofs with a pinned Verus, installing it if it is missing."""
-import hashlib
 import os
 from pathlib import Path
 import platform
 import shutil
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+
+from verification.download import verified_archive
 
 VERSION = '0.2026.12.20.7c69201'
 TOOLCHAIN = '1.100.1'
@@ -19,10 +19,16 @@ KERNELS = ('plan', 'position', 'search', 'text')
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def check_sha256(path: Path, expected: str) -> None:
-    actual = hashlib.sha256(path.read_bytes()).hexdigest()
-    if actual != expected:
-        raise SystemExit(f'error: sha256 mismatch for {path.name}: expected {expected}, got {actual}')
+def fetch(url: str, sha256: str, release: Path) -> None:
+    with verified_archive(url, sha256, release.parent) as archive:
+        # unzip preserves the executable bits on the binaries in the release.
+        subprocess.run(['unzip', '-q', archive, '-d', archive.parent], check=True)
+        unpacked = archive.parent / release.name
+        if not os.access(unpacked / 'verus', os.X_OK):
+            raise SystemExit(f'error: no executable at {release.name}/verus in {url}')
+        if release.exists():
+            shutil.rmtree(release)
+        unpacked.rename(release)
 
 
 def install() -> Path:
@@ -35,17 +41,8 @@ def install() -> Path:
     release = directory / f'verus-{name}'
     if not os.access(release / 'verus', os.X_OK):
         print(f'installing Verus {VERSION} into {directory}', file=sys.stderr)
-        directory.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(prefix='download.', dir=directory) as download:
-            archive = Path(download, f'verus-{VERSION}-{name}.zip')
-            url = f'https://github.com/verus-lang/verus/releases/download/release/{VERSION}/{archive.name}'
-            subprocess.run(['curl', '--fail', '--silent', '--show-error', '--location', '--retry', '3',
-                            '--output', archive, url], check=True)
-            check_sha256(archive, sha256)
-            # Unlike zipfile, unzip keeps the executable bits.
-            subprocess.run(['unzip', '-q', archive, '-d', download], check=True)
-            shutil.rmtree(release, ignore_errors=True)
-            Path(download, release.name).rename(release)
+        url = f'https://github.com/verus-lang/verus/releases/download/release/{VERSION}/verus-{VERSION}-{name}.zip'
+        fetch(url, sha256, release)
     if subprocess.run(['rustup', 'run', TOOLCHAIN, 'rustc', '--version'],
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
         subprocess.run(['rustup', 'toolchain', 'install', TOOLCHAIN, '--profile', 'minimal', '--no-self-update'],

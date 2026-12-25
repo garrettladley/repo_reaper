@@ -1,6 +1,5 @@
 """Pinned verification tools and the steps that proofs.py and mutants.py share."""
 from collections.abc import Mapping, Sequence
-import hashlib
 import os
 from pathlib import Path
 import platform
@@ -8,7 +7,9 @@ import re
 import shlex
 import shutil
 import subprocess
-from typing import NamedTuple, NoReturn, Union
+from typing import NamedTuple, NoReturn, Optional, Union
+
+from verification.download import verified_archive
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -64,10 +65,13 @@ def fail(message: str) -> NoReturn:
 
 
 def attempt(command: Command, cwd: Path = REPO, *, echo: bool = False,
-            env: Mapping[str, str] = {}) -> 'subprocess.CompletedProcess[str]':
+            env: Optional[Mapping[str, str]] = None) -> 'subprocess.CompletedProcess[str]':
     """Run a command and collect stdout and stderr together. With echo, also print them as they arrive."""
+    environment = tool_environment(os.environ)
+    if env:
+        environment.update(env)
     lines = []
-    with subprocess.Popen(command, cwd=cwd, env={**tool_environment(os.environ), **env}, encoding='utf-8',
+    with subprocess.Popen(command, cwd=cwd, env=environment, encoding='utf-8',
                           errors='replace', stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
         assert process.stdout is not None
         for line in process.stdout:
@@ -77,7 +81,7 @@ def attempt(command: Command, cwd: Path = REPO, *, echo: bool = False,
     return subprocess.CompletedProcess(command, process.returncode, ''.join(lines))
 
 
-def run(command: Command, cwd: Path = REPO, *, echo: bool = True, env: Mapping[str, str] = {}) -> str:
+def run(command: Command, cwd: Path = REPO, *, echo: bool = True, env: Optional[Mapping[str, str]] = None) -> str:
     """Return the output of a command that must succeed. Without echo, it is printed only on failure."""
     result = attempt(command, cwd, echo=echo, env=env)
     if result.returncode != 0:
@@ -89,19 +93,13 @@ def run(command: Command, cwd: Path = REPO, *, echo: bool = True, env: Mapping[s
 
 def fetch(url: str, sha256: str, dest: Path) -> None:
     """Replace dest with the contents of a tarball, once its checksum matches."""
-    partial = dest.with_name(f'{dest.name}.partial')
-    archive, unpacked = partial / 'archive', partial / 'unpacked'
-    shutil.rmtree(partial, ignore_errors=True)
-    unpacked.mkdir(parents=True)
-    run(['curl', '--fail', '--silent', '--show-error', '--location', '--retry', '3', '--output', archive, url])
-    actual = hashlib.sha256(archive.read_bytes()).hexdigest()
-    if actual != sha256:
-        fail(f'sha256 mismatch for {url}: expected {sha256}, got {actual}')
-    run(['tar', '-xzf', archive, '-C', unpacked])
-    if dest.exists():
-        shutil.rmtree(dest)
-    unpacked.rename(dest)
-    shutil.rmtree(partial)
+    with verified_archive(url, sha256, dest.parent) as archive:
+        unpacked = archive.parent / 'unpacked'
+        unpacked.mkdir()
+        run(['tar', '-xzf', archive, '-C', unpacked])
+        if dest.exists():
+            shutil.rmtree(dest)
+        unpacked.rename(dest)
 
 
 def install_tools() -> None:

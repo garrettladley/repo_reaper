@@ -43,10 +43,12 @@ class FetchTest(unittest.TestCase):
         self.dest.mkdir()
         (self.dest / 'stale').touch()
 
+    def tearDown(self) -> None:
+        self.assertCountEqual(self.work.iterdir(), [self.work / 'tool', self.archive, self.dest])
+
     def test_replaces_the_destination(self) -> None:
         fetch(self.archive.as_uri(), hashlib.sha256(self.archive.read_bytes()).hexdigest(), self.dest)
         self.assertEqual([(path.name, path.read_text()) for path in self.dest.iterdir()], [('tool', 'new')])
-        self.assertFalse((self.work / 'nightly-1.2.partial').exists())
 
     def test_a_bad_checksum_installs_nothing(self) -> None:
         with self.assertRaisesRegex(SystemExit, 'sha256 mismatch'):
