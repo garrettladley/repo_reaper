@@ -104,7 +104,7 @@ pub enum IndexEvent {
 #[derive(Debug, thiserror::Error)]
 pub enum EventLogError {
     #[error("event log io failed for {path}: {source}")]
-    /// Creating, opening, reading or clearing the log failed.
+    /// Creating, opening, reading, writing or clearing the log failed.
     Io {
         /// The log file, or the index directory if creating that failed.
         path: PathBuf,
@@ -113,14 +113,13 @@ pub enum EventLogError {
         source: io::Error,
     },
     #[error("event log json failed for {path} line {line}: {source}")]
-    /// A line could not be decoded, or an event could not be encoded and
-    /// written.
+    /// A line could not be decoded, or an event could not be encoded.
     Json {
         /// The log file.
         path: PathBuf,
-        /// 1-based line that failed to decode, or 0 when appending failed.
+        /// 1-based line that failed to decode, or 0 when encoding failed.
         line: usize,
-        /// The underlying JSON error. When appending, it may wrap an I/O error.
+        /// The underlying JSON error.
         #[source]
         source: serde_json::Error,
     },
@@ -143,15 +142,17 @@ pub fn event_log_path(index_dir: &Path) -> PathBuf {
 /// Adds one event to the end of the log, creating `index_dir` and the log file
 /// if they are missing.
 ///
-/// The write is neither atomic nor synced to disk, and concurrent writers can
-/// interleave. A failed append may leave a partial line, which makes later
-/// [`read_events`] calls fail.
+/// The event is encoded before anything is created or written, so one that
+/// cannot be encoded leaves the log unchanged. The write itself is neither
+/// atomic nor synced to disk, and concurrent writers can interleave. A crash or
+/// full disk may leave a partial line, which makes later [`read_events`] calls
+/// fail rather than skip a lost event.
 ///
 /// # Errors
 ///
-/// [`EventLogError::Io`] if the directory or file cannot be created or opened,
-/// or the final newline cannot be written. [`EventLogError::Json`] with line 0
-/// if the event cannot be written or its path is not valid UTF-8.
+/// [`EventLogError::Json`] with line 0 if the event cannot be encoded because
+/// its path is not valid UTF-8. [`EventLogError::Io`] if the directory or file
+/// cannot be created or opened, or the event cannot be written.
 ///
 /// ```
 /// use repo_reaper_event_log::{IndexEvent, append_event, read_events};
@@ -168,11 +169,18 @@ pub fn event_log_path(index_dir: &Path) -> PathBuf {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn append_event(index_dir: &Path, event: &IndexEvent) -> Result<(), EventLogError> {
+    let path = event_log_path(index_dir);
+    let mut line = serde_json::to_vec(event).map_err(|source| EventLogError::Json {
+        path: path.clone(),
+        line: 0,
+        source,
+    })?;
+    line.push(b'\n');
+
     fs::create_dir_all(index_dir).map_err(|source| EventLogError::Io {
         path: index_dir.to_path_buf(),
         source,
     })?;
-    let path = event_log_path(index_dir);
     let mut file = OpenOptions::new()
         .append(true)
         .create(true)
@@ -181,12 +189,7 @@ pub fn append_event(index_dir: &Path, event: &IndexEvent) -> Result<(), EventLog
             path: path.clone(),
             source,
         })?;
-    serde_json::to_writer(&mut file, event).map_err(|source| EventLogError::Json {
-        path: path.clone(),
-        line: 0,
-        source,
-    })?;
-    file.write_all(b"\n")
+    file.write_all(&line)
         .map_err(|source| EventLogError::Io { path, source })
 }
 
@@ -380,7 +383,10 @@ mod tests {
     use repo_reaper_tokenizer::Config;
     use repo_reaper_types::Term;
 
-    use super::{IndexEvent, append_event, clear_events, read_events, replay_events};
+    use super::{
+        EventLogError, IndexEvent, append_event, clear_events, event_log_path, read_events,
+        replay_events,
+    };
 
     fn transform(content: &str) -> HashMap<Term, u32> {
         content
@@ -430,5 +436,32 @@ mod tests {
         clear_events(index_dir.path()).unwrap();
 
         assert!(read_events(index_dir.path()).unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_serialization_leaves_the_log_unchanged() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let index_dir = tempfile::tempdir().unwrap();
+        let log = event_log_path(index_dir.path());
+        let before = IndexEvent::FileAdded {
+            path: "a.rs".into(),
+        };
+        let unencodable = IndexEvent::FileModified {
+            path: OsStr::from_bytes(b"x\xff").into(),
+        };
+        let after = IndexEvent::FileDeleted {
+            path: "a.rs".into(),
+        };
+        append_event(index_dir.path(), &before).unwrap();
+        let contents = fs::read(&log).unwrap();
+
+        let error = append_event(index_dir.path(), &unencodable).unwrap_err();
+
+        assert!(matches!(error, EventLogError::Json { path, line: 0, .. } if path == log));
+        assert_eq!(fs::read(&log).unwrap(), contents);
+        append_event(index_dir.path(), &after).unwrap();
+        assert_eq!(read_events(index_dir.path()).unwrap(), [before, after]);
     }
 }
