@@ -76,12 +76,7 @@ pub use weighting::idf;
 /// use repo_reaper_reader::IndexMode;
 /// use repo_reaper_types::DocumentField;
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 ///
 /// // Returns the comment length in tokens and the number of captures kept.
 /// let analyze = |mode| {
@@ -439,13 +434,8 @@ pub trait RankedIndexReader {
     /// # use repo_reaper_index::InvertedIndex;
     /// # use repo_reaper_reader::IndexMode;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
     /// # fn lexical_index(files: &[(&str, &str)]) -> std::io::Result<impl RankedIndexReader + use<>> {
-    /// #     let config = Config {
-    /// #         n_grams: 1,
-    /// #         stemmer: Stemmer::create(Algorithm::English),
-    /// #         stop_words: Default::default(),
-    /// #     };
+    /// #     let config = Config::default();
     /// #     let dir = tempfile::tempdir()?;
     /// #     for (path, text) in files {
     /// #         std::fs::write(dir.path().join(path), text)?;

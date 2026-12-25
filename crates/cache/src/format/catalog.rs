@@ -59,7 +59,6 @@ impl<K> Decoded<K> {
 #[cfg(test)]
 mod tests {
     use repo_reaper_documents::{DocumentCatalog, DocumentRegistry};
-    use repo_reaper_reader::IndexMode;
 
     use super::*;
 
@@ -67,10 +66,7 @@ mod tests {
     fn decode_catalog_pairs_without_reordering_or_accepting_truncated_records() {
         let key = Key {
             root: "checkout".into(),
-            layout: crate::Layout {
-                mode: IndexMode::Lexical,
-                respect_gitignore: true,
-            },
+            layout: crate::Layout::default(),
             tokenizer: 7,
             syntax: false,
         };

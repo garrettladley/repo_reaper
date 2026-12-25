@@ -200,8 +200,6 @@ fn extract_features(path: &Path, content: &str, file_type: FileType) -> Vec<Docu
 mod tests {
     use std::collections::HashSet;
 
-    use rust_stemmers::{Algorithm, Stemmer};
-
     use super::*;
 
     #[test]
@@ -389,11 +387,7 @@ mod tests {
     }
 
     fn check_streams(text: &str) {
-        let config = Config {
-            n_grams: 1,
-            stemmer: Stemmer::create(Algorithm::English),
-            stop_words: HashSet::new(),
-        };
+        let config = Config::default();
         let fields = Fields::analyze(
             Path::new("file.unseen"),
             text,
@@ -460,11 +454,7 @@ mod tests {
         }
 
         fn disjoint_sources_preserve_internal_positions(left: String, right: String) -> bool {
-            let config = Config {
-                n_grams: 1,
-                stemmer: Stemmer::create(Algorithm::English),
-                stop_words: HashSet::new(),
-            };
+            let config = Config::default();
             let path = Path::new("file.rs");
             let fields = Fields::fragments(path, &[&left, &right], left.len() + right.len(), None);
             let mut expected: Vec<_> = FieldAnalyzer::Code.analyze(&left, &config).into_iter().map(Some).collect();

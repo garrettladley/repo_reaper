@@ -8,7 +8,6 @@ use repo_reaper_index::InvertedIndex;
 use repo_reaper_reader::IndexMode;
 use repo_reaper_tokenizer::{Config, FieldAnalyzer};
 use repo_reaper_types::DocumentField;
-use rust_stemmers::{Algorithm, Stemmer};
 
 struct Corpus(Vec<IndexCorpusDocument>);
 
@@ -16,7 +15,7 @@ impl IndexCorpus for Corpus {
     fn scan(&self) -> IndexCorpusScan {
         IndexCorpusScan {
             documents: self.0.clone(),
-            skipped_documents: Vec::new(),
+            ..Default::default()
         }
     }
 }
@@ -25,11 +24,7 @@ fuzz_target!(|input: &[u8]| {
     if input.len() > 4096 {
         return;
     }
-    let config = Config {
-        n_grams: 1,
-        stemmer: Stemmer::create(Algorithm::English),
-        stop_words: HashSet::new(),
-    };
+    let config = Config::default();
     let text = String::from_utf8_lossy(input);
     let docs = text
         .splitn(4, '\0')

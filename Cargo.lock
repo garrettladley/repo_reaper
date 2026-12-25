@@ -1101,11 +1101,9 @@ dependencies = [
  "repo-reaper-rg-input",
  "repo-reaper-tokenizer",
  "repo-reaper-types",
- "rust-stemmers",
  "rustix",
  "serde",
  "serde_json",
- "stop-words",
  "tempfile",
  "tracing",
  "tracing-subscriber",
@@ -1161,10 +1159,8 @@ dependencies = [
  "repo-reaper-tokenizer",
  "repo-reaper-types",
  "repo-reaper-workload",
- "rust-stemmers",
  "serde",
  "serde_json",
- "stop-words",
  "tempfile",
 ]
 
@@ -1204,7 +1200,6 @@ dependencies = [
  "repo-reaper-ranking",
  "repo-reaper-tokenizer",
  "repo-reaper-types",
- "rust-stemmers",
  "tempfile",
  "thiserror",
  "tracing",
@@ -1222,10 +1217,8 @@ dependencies = [
  "repo-reaper-reader",
  "repo-reaper-tokenizer",
  "repo-reaper-types",
- "rust-stemmers",
  "serde",
  "serde_json",
- "stop-words",
  "tempfile",
  "thiserror",
  "tracing",
@@ -1238,7 +1231,6 @@ dependencies = [
  "repo-reaper-index",
  "repo-reaper-tokenizer",
  "repo-reaper-types",
- "rust-stemmers",
  "serde",
  "serde_json",
  "tempfile",
@@ -1289,10 +1281,8 @@ dependencies = [
  "repo-reaper-search-kernel",
  "repo-reaper-tokenizer",
  "repo-reaper-types",
- "rust-stemmers",
  "serde",
  "serde_json",
- "stop-words",
  "tempfile",
  "tracing",
 ]
@@ -1326,7 +1316,6 @@ dependencies = [
  "repo-reaper-search-kernel",
  "repo-reaper-text-kernel",
  "repo-reaper-tokenizer",
- "rust-stemmers",
  "serde",
  "tracing",
 ]
@@ -1366,12 +1355,9 @@ name = "repo-reaper-query"
 version = "0.1.0"
 dependencies = [
  "quickcheck",
- "rayon",
  "repo-reaper-tokenizer",
  "repo-reaper-types",
- "rust-stemmers",
  "serde",
- "stop-words",
  "tracing",
 ]
 
@@ -1381,7 +1367,6 @@ version = "0.1.0"
 dependencies = [
  "hegeltest",
  "quickcheck",
- "rayon",
  "repo-reaper-corpus",
  "repo-reaper-documents",
  "repo-reaper-index",
@@ -1393,10 +1378,8 @@ dependencies = [
  "repo-reaper-snapshot",
  "repo-reaper-tokenizer",
  "repo-reaper-types",
- "rust-stemmers",
  "serde",
  "serde_json",
- "stop-words",
  "tempfile",
  "tracing",
 ]
@@ -1410,7 +1393,6 @@ dependencies = [
  "repo-reaper-postings",
  "repo-reaper-tokenizer",
  "repo-reaper-types",
- "rust-stemmers",
  "serde",
  "tempfile",
 ]
@@ -1506,7 +1488,6 @@ name = "repo-reaper-tokenizer"
 version = "0.1.0"
 dependencies = [
  "quickcheck",
- "rayon",
  "repo-reaper-text-kernel",
  "repo-reaper-types",
  "rust-stemmers",

@@ -25,7 +25,7 @@ impl IndexCorpus for Input {
     fn scan(&self) -> IndexCorpusScan {
         IndexCorpusScan {
             documents: self.files.iter().map(document).collect(),
-            skipped_documents: Vec::new(),
+            ..Default::default()
         }
     }
 }

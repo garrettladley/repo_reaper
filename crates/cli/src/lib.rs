@@ -52,7 +52,6 @@
 //! ```
 
 use std::{
-    collections::HashSet,
     io::{self, BufWriter, IsTerminal, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -65,7 +64,6 @@ use eval::{EvalOutputFormat, evaluate};
 use repo_reaper_index::{CorpusStats, InvertedIndex};
 use repo_reaper_ranking::RankingAlgo;
 use repo_reaper_tokenizer::{Config as ReaperConfig, n_gram_transform};
-use rust_stemmers::{Algorithm, Stemmer};
 
 mod batch;
 mod color;
@@ -684,12 +682,7 @@ pub fn run_cli() -> Result<ExitCode> {
     let config = || {
         Arc::new(ReaperConfig {
             n_grams: args.n_grams,
-            stemmer: Stemmer::create(Algorithm::English),
-            stop_words: stop_words::get(stop_words::LANGUAGE::English)
-                .iter()
-                .copied()
-                .map(str::to_owned)
-                .collect::<HashSet<String>>(),
+            ..ReaperConfig::with_english_stop_words()
         })
     };
 

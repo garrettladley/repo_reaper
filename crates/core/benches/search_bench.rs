@@ -6,20 +6,17 @@
     reason = "`criterion_group!` expands to an undocumented function"
 )]
 
-use std::{collections::HashSet, fs, path::Path};
+use std::{fs, path::Path};
 
 use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
 use repo_reaper_core::{
     config::Config,
     index::InvertedIndex,
     query::AnalyzedQuery,
-    ranking::{
-        BM25FHyperParams, BM25HyperParams, ProximityConfig, QueryLikelihoodParams, RankingAlgo,
-    },
+    ranking::{BM25HyperParams, ProximityConfig, QueryLikelihoodParams, RankingAlgo},
     regex_search::{RegexSearchEngine, TrigramIndex},
     tokenizer::n_gram_transform,
 };
-use rust_stemmers::{Algorithm, Stemmer};
 use tempfile::TempDir;
 
 const CORPUS_SEED: u64 = 0x5eed_cafe;
@@ -27,30 +24,16 @@ const DOC_COUNT: usize = 256;
 const TOKENS_PER_DOC: usize = 240;
 const REGEX_LITERAL: &str = "rare_literal_7";
 
-fn bench_config() -> Config {
-    Config {
-        n_grams: 1,
-        stemmer: Stemmer::create(Algorithm::English),
-        stop_words: stop_words::get(stop_words::LANGUAGE::English)
-            .iter()
-            .map(|word| word.to_string())
-            .collect::<HashSet<_>>(),
-    }
-}
-
 fn bm25() -> RankingAlgo {
-    RankingAlgo::BM25(BM25HyperParams { k1: 1.2, b: 0.75 })
+    RankingAlgo::BM25(Default::default())
 }
 
 fn bm25f() -> RankingAlgo {
-    RankingAlgo::BM25F(BM25FHyperParams::code_search_defaults())
+    RankingAlgo::BM25F(Default::default())
 }
 
 fn bm25_proximity() -> RankingAlgo {
-    RankingAlgo::BM25Proximity(
-        BM25HyperParams { k1: 1.2, b: 0.75 },
-        ProximityConfig::default(),
-    )
+    RankingAlgo::BM25Proximity(BM25HyperParams::default(), ProximityConfig::default())
 }
 
 fn query_likelihood() -> RankingAlgo {
@@ -144,7 +127,7 @@ fn build_fielded_index(root: &Path, config: &Config) -> InvertedIndex {
 }
 
 fn bench_tokenization(c: &mut Criterion) {
-    let config = bench_config();
+    let config = Config::with_english_stop_words();
     let docs = deterministic_corpus(1, TOKENS_PER_DOC * 8, CORPUS_SEED);
     let content = docs.first().expect("synthetic corpus has one document");
 
@@ -154,7 +137,7 @@ fn bench_tokenization(c: &mut Criterion) {
 }
 
 fn bench_index_build(c: &mut Criterion) {
-    let config = bench_config();
+    let config = Config::with_english_stop_words();
     let corpus = corpus_fixture();
 
     c.bench_with_input(
@@ -167,7 +150,7 @@ fn bench_index_build(c: &mut Criterion) {
 }
 
 fn bench_ranked_search(c: &mut Criterion) {
-    let config = bench_config();
+    let config = Config::with_english_stop_words();
     let corpus = corpus_fixture();
     let index = build_index(corpus.path(), &config);
     let fielded_index = build_fielded_index(corpus.path(), &config);
@@ -209,7 +192,7 @@ fn bench_ranked_search(c: &mut Criterion) {
 }
 
 fn bench_search_comparison(c: &mut Criterion) {
-    let config = bench_config();
+    let config = Config::with_english_stop_words();
     let corpus = corpus_fixture();
     let ranked_index = build_index(corpus.path(), &config);
     let fielded_index = build_fielded_index(corpus.path(), &config);
@@ -302,7 +285,7 @@ fn bench_search_comparison(c: &mut Criterion) {
 }
 
 fn bench_index_update(c: &mut Criterion) {
-    let config = bench_config();
+    let config = Config::with_english_stop_words();
 
     let corpus = corpus_fixture();
     let path = corpus.path().join("src/module_0.rs");

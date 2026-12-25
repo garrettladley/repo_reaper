@@ -7,13 +7,8 @@
 //!
 //! use repo_reaper_tokenizer::{Config, analyzer::AnalyzerProfile};
 //! use repo_reaper_types::AnalyzerField;
-//! # use std::collections::HashSet;
-//! # use rust_stemmers::{Algorithm, Stemmer};
-//! # let config = Config {
-//! #     n_grams: 1,
-//! #     stemmer: Stemmer::create(Algorithm::English),
-//! #     stop_words: HashSet::from(["the".to_owned()]),
-//! # };
+//!
+//! let config = Config { stop_words: ["the".to_owned()].into(), ..Default::default() };
 //! let analyze = |path| {
 //!     AnalyzerProfile::for_path(Path::new(path)).analyze(
 //!         AnalyzerField::Content,
@@ -201,13 +196,8 @@ impl AnalyzerProfile {
     /// ```
     /// use repo_reaper_tokenizer::{AnalyzerProfile, Config};
     /// use repo_reaper_types::{AnalyzerField, FileType};
-    /// # use std::collections::HashSet;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::from(["the".to_owned()]),
-    /// # };
+    ///
+    /// let config = Config { stop_words: ["the".to_owned()].into(), ..Default::default() };
     /// let rust = AnalyzerProfile::for_file_type(FileType::Rust);
     /// let text = "the running parser";
     /// assert_eq!(rust.analyze(AnalyzerField::Content, text, &config), ["the", "running", "parser"]);
@@ -228,13 +218,8 @@ impl AnalyzerProfile {
 ///
 /// ```
 /// use repo_reaper_tokenizer::{Config, FieldAnalyzer};
-/// # use std::collections::HashSet;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: HashSet::from(["the".to_owned()]),
-/// # };
+///
+/// let config = Config { stop_words: ["the".to_owned()].into(), ..Default::default() };
 /// let text = "the runningTotals";
 /// assert_eq!(
 ///     FieldAnalyzer::Code.analyze(text, &config),
@@ -261,13 +246,8 @@ impl FieldAnalyzer {
     ///
     /// ```
     /// use repo_reaper_tokenizer::{Config, FieldAnalyzer};
-    /// # use std::collections::HashSet;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::from(["the".to_owned()]),
-    /// # };
+    ///
+    /// let config = Config::default();
     /// let tokens = FieldAnalyzer::Code.analyze("order_id = nextId", &config);
     /// assert_eq!(tokens, ["order_id", "orderid", "order", "id", "nextid", "next", "id"]);
     /// ```
@@ -285,13 +265,8 @@ impl FieldAnalyzer {
     ///
     /// ```
     /// use repo_reaper_tokenizer::{Config, FieldAnalyzer};
-    /// # use std::collections::HashSet;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::from(["the".to_owned()]),
-    /// # };
+    ///
+    /// let config = Config { stop_words: ["the".to_owned()].into(), ..Default::default() };
     /// let mut longest = String::new();
     /// FieldAnalyzer::Prose.for_each_token("the running parsers", &config, |token| {
     ///     if token.len() > longest.len() {
@@ -314,13 +289,8 @@ impl FieldAnalyzer {
     ///
     /// ```
     /// use repo_reaper_tokenizer::{Config, FieldAnalyzer};
-    /// # use std::collections::HashSet;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::from(["the".to_owned()]),
-    /// # };
+    ///
+    /// let config = Config { stop_words: ["the".to_owned()].into(), ..Default::default() };
     /// let mut seen = Vec::new();
     /// FieldAnalyzer::Prose.for_each_source_token("the userNames", &config, |source, token| {
     ///     seen.push((source, token.to_owned()));
@@ -353,13 +323,8 @@ impl FieldAnalyzer {
     ///
     /// ```
     /// use repo_reaper_tokenizer::{Config, FieldAnalyzer};
-    /// # use std::collections::HashSet;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::from(["the".to_owned()]),
-    /// # };
+    ///
+    /// let config = Config::default();
     /// let mut seen = Vec::new();
     /// FieldAnalyzer::Code.for_each_occurrence("let userId", &config, |offset, token| {
     ///     seen.push((offset, token.to_owned()));
@@ -399,13 +364,8 @@ impl FieldAnalyzer {
     /// use std::ops::ControlFlow;
     ///
     /// use repo_reaper_tokenizer::{Config, FieldAnalyzer};
-    /// # use std::collections::HashSet;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::from(["the".to_owned()]),
-    /// # };
+    ///
+    /// let config = Config::default();
     /// let find = |wanted: &str| {
     ///     FieldAnalyzer::Code.try_for_each_occurrence("let userId", &config, |offset, token| {
     ///         if token == wanted {
@@ -439,13 +399,8 @@ impl FieldAnalyzer {
     ///
     /// ```
     /// use repo_reaper_tokenizer::{Config, FieldAnalyzer};
-    /// # use std::collections::HashSet;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::from(["the".to_owned()]),
-    /// # };
+    ///
+    /// let config = Config { stop_words: ["the".to_owned()].into(), ..Default::default() };
     /// let mut tokens = Vec::new();
     /// let fragments = ["the open", "files"].into_iter();
     /// FieldAnalyzer::Prose.for_each_fragment(fragments, &config, |token| {
@@ -473,13 +428,8 @@ impl FieldAnalyzer {
     ///
     /// ```
     /// use repo_reaper_tokenizer::{Config, FieldAnalyzer};
-    /// # use std::collections::HashSet;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::from(["the".to_owned()]),
-    /// # };
+    ///
+    /// let config = Config::default();
     /// let mut content = Vec::new();
     /// let mut identifiers = Vec::new();
     /// FieldAnalyzer::for_each_code_token("let userId", &config, |token, is_identifier| {
@@ -505,13 +455,8 @@ impl FieldAnalyzer {
     ///
     /// ```
     /// use repo_reaper_tokenizer::{Config, FieldAnalyzer};
-    /// # use std::collections::HashSet;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: HashSet::from(["the".to_owned()]),
-    /// # };
+    ///
+    /// let config = Config::default();
     /// let mut tokens = Vec::new();
     /// FieldAnalyzer::identifiers("let userId = parser(Widget)", &config, |token| {
     ///     tokens.push(token.to_owned());
@@ -798,11 +743,9 @@ fn emit_short<B>(
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashSet, path::Path};
+    use std::path::Path;
 
-    use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
     use repo_reaper_types::{AnalyzerField, FileType};
-    use rust_stemmers::{Algorithm, Stemmer};
 
     use super::AnalyzerProfile;
     use crate::Config;
@@ -811,7 +754,7 @@ mod tests {
     fn interruptible_scans_can_stop_at_every_token_boundary() {
         use std::ops::ControlFlow::{Break, Continue};
 
-        let config = test_config();
+        let config = Config::with_english_stop_words();
         let long = (0..41)
             .map(|i| format!("part{i}"))
             .collect::<Vec<_>>()
@@ -882,7 +825,7 @@ mod tests {
     #[test]
     fn unknown_language_extensions_keep_exact_terms() {
         use std::path::Path;
-        let config = test_config();
+        let config = Config::with_english_stop_words();
         for name in [
             "main.RS",
             "index.unseen",
@@ -910,7 +853,7 @@ mod tests {
 
     quickcheck::quickcheck! {
         fn unicode_occurrences_keep_source_offsets(text: String) -> bool {
-            let config = Config { n_grams: 1, stemmer: Stemmer::create(Algorithm::English), stop_words: HashSet::new() };
+            let config = Config::default();
             let expected = crate::lexemes(&text).flat_map(|word| {
                 let offset = word.as_ptr().addr() - text.as_ptr().addr();
                 crate::identifier_token_stream(word).into_iter().map(move |token| (offset, token))
@@ -928,14 +871,14 @@ mod tests {
             let text: String = raw.into_iter().map(|b| alphabet[b as usize % alphabet.len()] as char).collect();
             let expected = crate::lexemes(&text)
                 .flat_map(crate::identifier_token_stream).collect::<Vec<_>>();
-            let config = Config { n_grams: 1, stemmer: Stemmer::create(Algorithm::English), stop_words: HashSet::new() };
+            let config = Config::default();
             super::FieldAnalyzer::Code.analyze(&text, &config) == expected
         }
     }
 
     #[test]
     fn expanded_lowercase_and_combining_marks_keep_component_boundaries() {
-        let config = test_config();
+        let config = Config::with_english_stop_words();
         let word = "İsim_ÖğeParser";
         let tokens = super::FieldAnalyzer::Code.analyze(word, &config);
         assert_eq!(
@@ -963,7 +906,7 @@ mod tests {
 
     #[test]
     fn many_parts_stay_ordered_and_duplicate_parts_are_per_lexeme() {
-        let config = test_config();
+        let config = Config::with_english_stop_words();
         let word = "HydrateSockets_".repeat(300);
         for analyzer in [super::FieldAnalyzer::Code, super::FieldAnalyzer::Prose] {
             let once = analyzer.analyze(&word, &config);
@@ -976,17 +919,6 @@ mod tests {
                 analyzer.analyze("- -- ___ _", &config),
                 ["-", "--", "-", "___", "_", "_"]
             );
-        }
-    }
-
-    fn test_config() -> Config {
-        Config {
-            n_grams: 1,
-            stemmer: Stemmer::create(Algorithm::English),
-            stop_words: stop_words::get(stop_words::LANGUAGE::English)
-                .par_iter()
-                .map(|word| word.to_string())
-                .collect::<HashSet<String>>(),
         }
     }
 
@@ -1016,7 +948,7 @@ mod tests {
 
     #[test]
     fn markdown_content_uses_prose_analysis_but_rust_content_keeps_code_terms() {
-        let config = test_config();
+        let config = Config::with_english_stop_words();
         let markdown = AnalyzerProfile::for_file_type(FileType::Markdown).analyze(
             AnalyzerField::Content,
             "the running parser",
@@ -1034,7 +966,7 @@ mod tests {
 
     #[test]
     fn exact_code_fields_do_not_stem_or_drop_keywords() {
-        let config = test_config();
+        let config = Config::with_english_stop_words();
         let tokens = AnalyzerProfile::for_file_type(FileType::Rust).analyze(
             AnalyzerField::Identifier,
             "matchRunning",
@@ -1046,7 +978,7 @@ mod tests {
 
     #[test]
     fn filename_and_path_fields_preserve_exact_forms() {
-        let config = test_config();
+        let config = Config::with_english_stop_words();
         let profile = AnalyzerProfile::for_file_type(FileType::Python);
 
         assert_eq!(

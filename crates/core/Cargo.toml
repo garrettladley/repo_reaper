@@ -7,6 +7,7 @@ license.workspace = true
 
 [features]
 default = ["tree-sitter"]
+english-stop-words = ["repo-reaper-tokenizer/english-stop-words"]
 tracing = [
     "repo-reaper-code-intelligence/tracing",
     "repo-reaper-corpus/tracing",
@@ -52,6 +53,7 @@ repo-reaper-types.workspace = true
 [dev-dependencies]
 repo-reaper-cache.workspace = true
 repo-reaper-rg-input.workspace = true
+repo-reaper-tokenizer = { workspace = true, features = ["english-stop-words"] }
 repo-reaper-workload.workspace = true
 
 anyhow.workspace = true
@@ -60,10 +62,8 @@ clap.workspace = true
 criterion.workspace = true
 rayon.workspace = true
 regex.workspace = true
-rust-stemmers.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-stop-words.workspace = true
 tempfile.workspace = true
 
 [[example]]

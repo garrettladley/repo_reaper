@@ -13,13 +13,8 @@ use repo_reaper_ranking::{RankingAlgo, RankingAlgorithm, Scored};
 use repo_reaper_reader::IndexMode;
 use repo_reaper_tokenizer::Config;
 use repo_reaper_workload::synthetic::{MIN_BYTES, generate};
-use rust_stemmers::{Algorithm, Stemmer};
 
-static CONFIG: LazyLock<Config> = LazyLock::new(|| Config {
-    n_grams: 1,
-    stemmer: Stemmer::create(Algorithm::English),
-    stop_words: Default::default(),
-});
+static CONFIG: LazyLock<Config> = LazyLock::new(Config::default);
 
 fn rebuild(files: &BTreeMap<PathBuf, &str>, mode: IndexMode) -> InvertedIndex {
     InvertedIndex::try_from_paths(

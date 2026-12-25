@@ -8,7 +8,7 @@
 //! use repo_reaper_ranking::bm25f::BM25FHyperParams;
 //! use repo_reaper_types::DocumentField;
 //!
-//! let params = BM25FHyperParams::code_search_defaults();
+//! let params = BM25FHyperParams::default();
 //! let weight = |field| params.intent_field_weight(field, QueryIntent::Path);
 //! assert!(weight(DocumentField::FileName) > weight(DocumentField::Content));
 //! ```
@@ -24,6 +24,8 @@ use crate::{ScoreAccumulator, scorer::Scorer};
 
 /// Tuning constants and per-field weights for BM25F.
 ///
+/// The default uses [code search weights](Self::code_search_defaults).
+///
 /// ```
 /// use std::collections::HashMap;
 ///
@@ -32,7 +34,7 @@ use crate::{ScoreAccumulator, scorer::Scorer};
 ///
 /// let params = BM25FHyperParams {
 ///     field_weights: HashMap::from([(DocumentField::Symbol, 6.0)]),
-///     ..BM25FHyperParams::code_search_defaults()
+///     ..Default::default()
 /// };
 /// assert_eq!(params.field_weight(DocumentField::Symbol), 6.0);
 /// ```
@@ -44,6 +46,12 @@ pub struct BM25FHyperParams {
     pub b: f64,
     /// Multiplier for matches in each field, before the intent adjustment. A missing field weighs 1.0.
     pub field_weights: HashMap<DocumentField, f64>,
+}
+
+impl Default for BM25FHyperParams {
+    fn default() -> Self {
+        Self::code_search_defaults()
+    }
 }
 
 impl BM25FHyperParams {
@@ -86,9 +94,8 @@ impl BM25FHyperParams {
     /// use repo_reaper_types::DocumentField;
     ///
     /// let params = BM25FHyperParams {
-    ///     k1: 1.2,
-    ///     b: 0.75,
     ///     field_weights: HashMap::from([(DocumentField::Comment, 0.5)]),
+    ///     ..Default::default()
     /// };
     /// assert_eq!(params.field_weight(DocumentField::Comment), 0.5);
     /// assert_eq!(params.field_weight(DocumentField::Content), 1.0);
@@ -106,7 +113,7 @@ impl BM25FHyperParams {
     /// use repo_reaper_ranking::BM25FHyperParams;
     /// use repo_reaper_types::DocumentField;
     ///
-    /// let params = BM25FHyperParams::code_search_defaults();
+    /// let params = BM25FHyperParams::default();
     /// let weight = params.intent_field_weight(DocumentField::FileName, QueryIntent::Path);
     /// assert_eq!(weight, 12.0); // 8.0 configured * 1.5 for path queries
     /// ```
@@ -183,12 +190,7 @@ impl BM25FHyperParams {
 /// # use repo_reaper_query::AnalyzedQuery;
 /// # use repo_reaper_reader::IndexMode;
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// # let build_index = |files: &[(&str, &str)], mode| {
 /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
 /// #     let read = |path: &Path| {
@@ -198,18 +200,19 @@ impl BM25FHyperParams {
 /// #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
 /// #     index
 /// # };
-/// use repo_reaper_ranking::{BM25FHyperParams, RankingAlgo};
+/// use repo_reaper_ranking::RankingAlgo;
 ///
 /// // Both files mention the term once, but one of them is named after it.
 /// let index = build_index(
 ///     &[("lock.txt", "acquire"), ("other.txt", "lock")],
 ///     IndexMode::Ranked,
 /// );
-/// let algo = RankingAlgo::BM25F(BM25FHyperParams::code_search_defaults());
+/// let algo = RankingAlgo::BM25F(Default::default());
 /// let query = AnalyzedQuery::new_code_search("lock", &config);
 /// let hits = algo.rank(&index, &query, 10).unwrap().0;
 /// assert_eq!(hits[0].doc_path, Path::new("lock.txt"));
 /// ```
+#[derive(Default)]
 pub struct BM25F {
     /// Constants and field weights used for every term.
     pub hyper_params: BM25FHyperParams,
@@ -227,12 +230,7 @@ impl BM25F {
     /// # use repo_reaper_query::AnalyzedQuery;
     /// # use repo_reaper_reader::IndexMode;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: Default::default(),
-    /// # };
+    /// # let config = Config::default();
     /// # let build_index = |files: &[(&str, &str)], mode| {
     /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
     /// #     let read = |path: &Path| {
@@ -244,13 +242,13 @@ impl BM25F {
     /// # };
     /// use repo_reaper_postings::PostingList;
     /// use repo_reaper_query::QueryIntent;
-    /// use repo_reaper_ranking::{BM25F, BM25FHyperParams};
+    /// use repo_reaper_ranking::BM25F;
     /// use repo_reaper_types::Term;
     ///
     /// // With one file, every field has average length.
     /// let index = build_index(&[("a.txt", "lock lock lock")], IndexMode::Lexical);
     /// let (_, posting) = index.get_postings(&Term("lock".into())).unwrap().iter().next().unwrap();
-    /// let bm25f = BM25F { hyper_params: BM25FHyperParams::code_search_defaults() };
+    /// let bm25f = BM25F::default();
     ///
     /// let tf = bm25f.weighted_term_frequency(&index, posting, QueryIntent::NaturalLanguage);
     /// assert!((tf - 3.0 * 1.1).abs() < 1e-12); // three body matches at 1.0 * 1.1
@@ -300,9 +298,9 @@ impl BM25F {
     /// `weighted_tf` is zero.
     ///
     /// ```
-    /// use repo_reaper_ranking::{BM25F, BM25FHyperParams};
+    /// use repo_reaper_ranking::BM25F;
     ///
-    /// let bm25f = BM25F { hyper_params: BM25FHyperParams::code_search_defaults() };
+    /// let bm25f = BM25F::default();
     /// assert_eq!(bm25f.score_weighted_tf(1.0, 2.0, 1.0), 2.0); // weight * idf
     /// assert_eq!(bm25f.score_weighted_tf(1.0, 2.0, 0.0), 0.0);
     ///
@@ -346,30 +344,14 @@ impl Scorer for BM25F {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::HashSet,
-        path::{Path, PathBuf},
-    };
+    use std::path::{Path, PathBuf};
 
-    use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
     use repo_reaper_index::InvertedIndex;
     use repo_reaper_query::{AnalyzedQuery, QueryIntent};
     use repo_reaper_tokenizer::Config;
-    use rust_stemmers::{Algorithm, Stemmer};
 
-    use super::{BM25F, BM25FHyperParams};
-    use crate::{BM25HyperParams, RankingAlgo};
-
-    fn test_config() -> Config {
-        Config {
-            n_grams: 1,
-            stemmer: Stemmer::create(Algorithm::English),
-            stop_words: stop_words::get(stop_words::LANGUAGE::English)
-                .par_iter()
-                .map(|word| word.to_string())
-                .collect::<HashSet<String>>(),
-        }
-    }
+    use super::BM25F;
+    use crate::RankingAlgo;
 
     fn write_temp_file(dir: &Path, name: &str, content: &str) {
         let path = dir.join(name);
@@ -377,10 +359,6 @@ mod tests {
             std::fs::create_dir_all(parent).unwrap();
         }
         std::fs::write(path, content).unwrap();
-    }
-
-    fn bm25f() -> RankingAlgo {
-        RankingAlgo::BM25F(BM25FHyperParams::code_search_defaults())
     }
 
     #[test]
@@ -393,10 +371,14 @@ mod tests {
             "inverted index inverted index inverted index",
         );
 
-        let index = InvertedIndex::new_fielded(dir.path(), &test_config(), Some(dir.path()));
-        let query = AnalyzedQuery::new_code_search("inverted index", &test_config());
+        let config = Config::with_english_stop_words();
+        let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
+        let query = AnalyzedQuery::new_code_search("inverted index", &config);
 
-        let ranked = bm25f().rank(&index, &query, 2).unwrap().0;
+        let ranked = RankingAlgo::BM25F(Default::default())
+            .rank(&index, &query, 2)
+            .unwrap()
+            .0;
 
         assert_eq!(ranked[0].doc_path, PathBuf::from("src/inverted_index.rs"));
     }
@@ -405,12 +387,14 @@ mod tests {
     fn bm25f_keeps_plain_bm25_available_for_comparison() {
         let index =
             InvertedIndex::from_documents(&[("a.rs", &[("rust", 3)]), ("b.rs", &[("rust", 1)])]);
-        let query = AnalyzedQuery::new("rust", &test_config());
+        let query = AnalyzedQuery::new("rust", &Config::with_english_stop_words());
 
-        let bm25 = RankingAlgo::BM25(BM25HyperParams { k1: 1.2, b: 0.75 })
+        let bm25 = RankingAlgo::BM25(Default::default())
             .rank(&index, &query, 2)
             .unwrap();
-        let bm25f = bm25f().rank(&index, &query, 2).unwrap();
+        let bm25f = RankingAlgo::BM25F(Default::default())
+            .rank(&index, &query, 2)
+            .unwrap();
 
         assert_eq!(bm25.0[0].doc_path, bm25f.0[0].doc_path);
     }
@@ -420,17 +404,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_temp_file(dir.path(), "src/query_id.rs", "fn unrelated() {}");
 
-        let index = InvertedIndex::new_fielded(dir.path(), &test_config(), Some(dir.path()));
+        let config = Config::with_english_stop_words();
+        let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
         let doc_id = index.doc_id(Path::new("src/query_id.rs")).unwrap();
         let term_doc = index
             .get_postings(&repo_reaper_types::Term("query_id".to_string()))
             .unwrap()
             .get(&doc_id)
             .unwrap();
-        let weighted_tf = BM25F {
-            hyper_params: BM25FHyperParams::code_search_defaults(),
-        }
-        .weighted_term_frequency(&index, term_doc, QueryIntent::Identifier);
+        let weighted_tf =
+            BM25F::default().weighted_term_frequency(&index, term_doc, QueryIntent::Identifier);
 
         assert!(weighted_tf > term_doc.term_freq() as f64);
     }

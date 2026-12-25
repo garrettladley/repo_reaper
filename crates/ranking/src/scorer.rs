@@ -6,12 +6,7 @@
 //! # use repo_reaper_query::AnalyzedQuery;
 //! # use repo_reaper_reader::IndexMode;
 //! # use repo_reaper_tokenizer::Config;
-//! # use rust_stemmers::{Algorithm, Stemmer};
-//! # let config = Config {
-//! #     n_grams: 1,
-//! #     stemmer: Stemmer::create(Algorithm::English),
-//! #     stop_words: Default::default(),
-//! # };
+//! # let config = Config::default();
 //! # let build_index = |files: &[(&str, &str)], mode| {
 //! #     let paths = files.iter().map(|(path, _)| path.into()).collect();
 //! #     let read = |path: &Path| {
@@ -138,12 +133,7 @@ pub enum RankingAlgo {
 /// # use repo_reaper_query::AnalyzedQuery;
 /// # use repo_reaper_reader::IndexMode;
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// # let build_index = |files: &[(&str, &str)], mode| {
 /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
 /// #     let read = |path: &Path| {
@@ -185,12 +175,7 @@ pub trait RankingAlgorithm {
     /// # use repo_reaper_query::AnalyzedQuery;
     /// # use repo_reaper_reader::IndexMode;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: Default::default(),
-    /// # };
+    /// # let config = Config::default();
     /// # let build_index = |files: &[(&str, &str)], mode| {
     /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
     /// #     let read = |path: &Path| {
@@ -227,12 +212,7 @@ pub trait RankingAlgorithm {
 /// # use repo_reaper_query::AnalyzedQuery;
 /// # use repo_reaper_reader::IndexMode;
 /// # use repo_reaper_tokenizer::Config;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// # let build_index = |files: &[(&str, &str)], mode| {
 /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
 /// #     let read = |path: &Path| {
@@ -287,12 +267,7 @@ pub trait Scorer: Send + Sync {
     /// # use repo_reaper_query::AnalyzedQuery;
     /// # use repo_reaper_reader::IndexMode;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: Default::default(),
-    /// # };
+    /// # let config = Config::default();
     /// # let build_index = |files: &[(&str, &str)], mode| {
     /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
     /// #     let read = |path: &Path| {
@@ -302,7 +277,7 @@ pub trait Scorer: Send + Sync {
     /// #     let Ok(index) = InvertedIndex::try_from_paths(paths, read, &config, mode, None);
     /// #     index
     /// # };
-    /// use repo_reaper_ranking::{BM25, BM25HyperParams, ScoreAccumulator, Scorer};
+    /// use repo_reaper_ranking::{BM25, ScoreAccumulator, Scorer};
     ///
     /// let index = build_index(&[("a.txt", "lock lock"), ("b.txt", "lock heap")], IndexMode::Plain);
     /// let query = AnalyzedQuery::new("lock", &config);
@@ -310,7 +285,7 @@ pub trait Scorer: Send + Sync {
     /// let postings = index.get_postings(term).unwrap();
     ///
     /// let mut scores = ScoreAccumulator::default();
-    /// let bm25 = BM25 { hyper_params: BM25HyperParams::default() };
+    /// let bm25 = BM25::default();
     /// bm25.score(&index, &query, term, *info, postings, &mut scores);
     ///
     /// let score = |path: &str| scores.get(&index.doc_id(Path::new(path)).unwrap()).unwrap();
@@ -459,12 +434,7 @@ impl RankingAlgo {
     /// # use repo_reaper_query::AnalyzedQuery;
     /// # use repo_reaper_reader::IndexMode;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: Default::default(),
-    /// # };
+    /// # let config = Config::default();
     /// # let build_index = |files: &[(&str, &str)], mode| {
     /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
     /// #     let read = |path: &Path| {
@@ -519,12 +489,7 @@ impl RankingAlgo {
     /// # use repo_reaper_query::AnalyzedQuery;
     /// # use repo_reaper_reader::IndexMode;
     /// # use repo_reaper_tokenizer::Config;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: Default::default(),
-    /// # };
+    /// # let config = Config::default();
     /// # let build_index = |files: &[(&str, &str)], mode| {
     /// #     let paths = files.iter().map(|(path, _)| path.into()).collect();
     /// #     let read = |path: &Path| {
@@ -583,10 +548,10 @@ impl RankingAlgo {
     /// Returns the cheapest index mode that supplies everything the algorithm uses.
     ///
     /// ```
-    /// use repo_reaper_ranking::{BM25FHyperParams, RankingAlgo};
+    /// use repo_reaper_ranking::RankingAlgo;
     /// use repo_reaper_reader::IndexMode;
     ///
-    /// let bm25f = RankingAlgo::BM25F(BM25FHyperParams::code_search_defaults());
+    /// let bm25f = RankingAlgo::BM25F(Default::default());
     /// assert_eq!(bm25f.index_mode(), IndexMode::Ranked);
     /// assert_eq!(RankingAlgo::Code.index_mode(), IndexMode::Lexical);
     /// assert_eq!(RankingAlgo::TFIDF.index_mode(), IndexMode::Plain);
@@ -607,8 +572,8 @@ impl FromStr for RankingAlgo {
         match s {
             "code" => Ok(Self::Code),
             "cosim" => Ok(RankingAlgo::CosineSimilarity),
-            "bm25" => Ok(RankingAlgo::BM25(BM25HyperParams::default())),
-            "bm25f" => Ok(RankingAlgo::BM25F(BM25FHyperParams::code_search_defaults())),
+            "bm25" => Ok(RankingAlgo::BM25(Default::default())),
+            "bm25f" => Ok(RankingAlgo::BM25F(Default::default())),
             "bm25-proximity" | "proximity" => Ok(RankingAlgo::BM25Proximity(
                 BM25HyperParams::default(),
                 ProximityConfig::default(),
@@ -633,7 +598,6 @@ mod tests {
         sync::atomic::{AtomicUsize, Ordering},
     };
 
-    use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
     use repo_reaper_documents::DocumentMetadata;
     use repo_reaper_index::InvertedIndex;
     use repo_reaper_postings::{OwnedPostingList, PostingList, TermDocument};
@@ -641,16 +605,15 @@ mod tests {
     use repo_reaper_reader::RankedIndexReader;
     use repo_reaper_tokenizer::Config;
     use repo_reaper_types::{DocId, DocumentField, FileType, Term};
-    use rust_stemmers::{Algorithm, Stemmer};
 
-    use super::{BM25FHyperParams, BM25HyperParams, ProximityConfig, RankingAlgo};
+    use super::{ProximityConfig, RankingAlgo};
 
     quickcheck::quickcheck! {
         fn phrase_score_matches_per_file_explanation(samples: Vec<u8>, variant: u8) -> bool {
             use std::{collections::BTreeMap, sync::OnceLock};
             use repo_reaper_reader::IndexMode;
             static CONFIG: OnceLock<Config> = OnceLock::new();
-            let config = CONFIG.get_or_init(test_config);
+            let config = CONFIG.get_or_init(Config::with_english_stop_words);
             let phrases: &[&[&str]] = &[
                 &["red blue red blue"], &["blue red"], &["red"], &["blue"],
                 &["red", "blue"], &["red red red"], &["red green blue"], &["green"],
@@ -659,7 +622,7 @@ mod tests {
                 let text = phrases[usize::from(s) % phrases.len()];
                 (PathBuf::from(format!("{i}.text")), text.to_vec())
             }).collect::<BTreeMap<_,_>>();
-            let mut index = InvertedIndex::from_documents(&[]);
+            let mut index = InvertedIndex::default();
             index.add_regions(&sources, config, IndexMode::Lexical, None);
             let cases = [
                 r#"green "red blue""#, r#"green "blue red""#, r#"green "red red""#,
@@ -692,7 +655,7 @@ mod tests {
             let input: Vec<_> = rows.iter().map(|(path,terms)| (path.as_str(), terms.as_slice())).collect();
             let index = InvertedIndex::from_documents(&input);
             let query = AnalyzedQuery::from_frequencies("key", HashMap::from([(Term("key".to_owned()), 1)]));
-            let ranker = RankingAlgo::BM25(BM25HyperParams::default());
+            let ranker = RankingAlgo::BM25(Default::default());
             let mut reference = ranker.score(&index, &query).0;
             for row in &mut reference {
                 let id = index.doc_id(&row.doc_path).unwrap();
@@ -711,7 +674,7 @@ mod tests {
         for name in ["src/parser.unseen", "tests/parser.unseen", "docs/parser.md"] {
             write_temp_file(dir.path(), name, "class parseRequest { parseRequest() }");
         }
-        let config = test_config();
+        let config = Config::with_english_stop_words();
         let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
         let ranker = RankingAlgo::Code;
         let query = AnalyzedQuery::new_code_search("parseRequest", &config);
@@ -757,7 +720,7 @@ mod tests {
         ] {
             write_temp_file(dir.path(), path, content);
         }
-        let config = test_config();
+        let config = Config::with_english_stop_words();
         let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
         let search = |text| {
             RankingAlgo::Code
@@ -796,7 +759,7 @@ mod tests {
         for n in 1..=3 {
             write_temp_file(dir.path(), &format!("{n}.dsl"), &"quota warning ".repeat(n));
         }
-        let config = test_config();
+        let config = Config::with_english_stop_words();
         let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
         for (query, factor) in [
             (r#" "quota warning" "#, 5.0),
@@ -831,7 +794,7 @@ mod tests {
         ] {
             write_temp_file(dir.path(), name, text);
         }
-        let config = test_config();
+        let config = Config::with_english_stop_words();
         let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
         let search = |text| {
             RankingAlgo::Code
@@ -857,8 +820,8 @@ mod tests {
     fn opening_matches_require_an_issue_and_complete_source() {
         use std::collections::BTreeMap;
 
-        let config = test_config();
-        let mut index = InvertedIndex::from_documents(&[]);
+        let config = Config::with_english_stop_words();
+        let mut index = InvertedIndex::default();
         let sources = BTreeMap::from([
             (
                 PathBuf::from("a.dsl"),
@@ -906,8 +869,8 @@ mod tests {
         use std::collections::BTreeMap;
 
         use repo_reaper_reader::IndexMode;
-        let mut config = test_config();
-        let mut index = InvertedIndex::from_documents(&[]);
+        let mut config = Config::with_english_stop_words();
+        let mut index = InvertedIndex::default();
         let mut sources = BTreeMap::from([
             (
                 PathBuf::from("close.dsl"),
@@ -1095,7 +1058,7 @@ mod tests {
     #[test]
     fn proximity_reuses_owned_lists_without_reordering_term_scores() {
         use super::RankingAlgorithm;
-        let config = test_config();
+        let config = Config::with_english_stop_words();
         // Query order differs from posting frequency order. Repeated
         // contents exercise tied cutoffs on both selection paths.
         let files = (0..44)
@@ -1109,7 +1072,7 @@ mod tests {
                 (PathBuf::from(format!("{i}.txt")), vec![text])
             })
             .collect();
-        let mut index = InvertedIndex::from_documents(&[]);
+        let mut index = InvertedIndex::default();
         index.add_regions(&files, &config, repo_reaper_reader::IndexMode::Ranked, None);
         let reader = OwnedPostingsReader {
             reads: AtomicUsize::new(0),
@@ -1175,7 +1138,7 @@ mod tests {
 
     #[test]
     fn deleted_metadata_does_not_shift_phrase_credit() {
-        let config = test_config();
+        let config = Config::with_english_stop_words();
         let dir = tempfile::tempdir().unwrap();
         for (name, text) in [
             ("a.dsl", "alpha"),
@@ -1229,18 +1192,7 @@ mod tests {
     }
 
     fn bm25() -> RankingAlgo {
-        RankingAlgo::BM25(BM25HyperParams { k1: 1.2, b: 0.75 })
-    }
-
-    fn test_config() -> Config {
-        Config {
-            n_grams: 1,
-            stemmer: Stemmer::create(Algorithm::English),
-            stop_words: stop_words::get(stop_words::LANGUAGE::English)
-                .par_iter()
-                .map(|word| word.to_string())
-                .collect::<HashSet<String>>(),
-        }
+        RankingAlgo::BM25(Default::default())
     }
 
     fn write_temp_file(dir: &Path, name: &str, content: &str) {
@@ -1259,7 +1211,8 @@ mod tests {
         for file in files {
             write_temp_file(dir.path(), file, "parser δελτα consumer");
         }
-        let index = InvertedIndex::new_fielded(dir.path(), &test_config(), Some(dir.path()));
+        let config = Config::with_english_stop_words();
+        let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
         let scores = |text: &str, term: &str| {
             let query = AnalyzedQuery::from_weights_with_intent(
                 text,
@@ -1388,7 +1341,8 @@ mod tests {
             "fn unrelated() { let value = \"needle\"; }",
         );
 
-        let index = InvertedIndex::new_fielded(dir.path(), &test_config(), Some(dir.path()));
+        let config = Config::with_english_stop_words();
+        let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
         let query = AnalyzedQuery::from_weights(
             "inverted index",
             HashMap::from([(Term("inverted_index".to_string()), 1.0)]),
@@ -1429,10 +1383,11 @@ mod tests {
             "// generated\nneedle needle",
         );
 
-        let index = InvertedIndex::new_fielded(dir.path(), &test_config(), Some(dir.path()));
-        let query = AnalyzedQuery::new_code_search("needle", &test_config());
+        let config = Config::with_english_stop_words();
+        let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
+        let query = AnalyzedQuery::new_code_search("needle", &config);
 
-        let ranked = RankingAlgo::BM25F(BM25FHyperParams::code_search_defaults())
+        let ranked = RankingAlgo::BM25F(Default::default())
             .rank(&index, &query, 2)
             .unwrap()
             .0;
@@ -1449,10 +1404,11 @@ mod tests {
             "fn main() { println!(\"needle\"); }",
         );
 
-        let index = InvertedIndex::new_fielded(dir.path(), &test_config(), Some(dir.path()));
-        let query = AnalyzedQuery::new_code_search("needle", &test_config());
+        let config = Config::with_english_stop_words();
+        let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
+        let query = AnalyzedQuery::new_code_search("needle", &config);
 
-        let explanations = RankingAlgo::BM25F(BM25FHyperParams::code_search_defaults())
+        let explanations = RankingAlgo::BM25F(Default::default())
             .rank_with_explanations(&index, &query, 1)
             .unwrap();
         let explanation = &explanations.results[0].explanation;
@@ -1472,8 +1428,9 @@ mod tests {
         write_temp_file(dir.path(), "phrase.rs", "// mean average precision");
         write_temp_file(dir.path(), "split.rs", "// mean average\nfn precision() {}");
 
-        let index = InvertedIndex::new_fielded(dir.path(), &test_config(), Some(dir.path()));
-        let query = AnalyzedQuery::new_code_search("\"mean average precision\"", &test_config());
+        let config = Config::with_english_stop_words();
+        let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
+        let query = AnalyzedQuery::new_code_search("\"mean average precision\"", &config);
         let phrase = query.phrases().first().unwrap();
 
         let phrase_doc = index.doc_id(Path::new("phrase.rs")).unwrap();
@@ -1499,10 +1456,11 @@ mod tests {
             "// alpha filler filler filler filler filler filler beta gamma",
         );
 
-        let index = InvertedIndex::new_fielded(dir.path(), &test_config(), Some(dir.path()));
-        let query = AnalyzedQuery::new_code_search("alpha gamma", &test_config());
+        let config = Config::with_english_stop_words();
+        let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
+        let query = AnalyzedQuery::new_code_search("alpha gamma", &config);
         let ranking = RankingAlgo::BM25Proximity(
-            BM25HyperParams { k1: 1.2, b: 0.75 },
+            Default::default(),
             ProximityConfig {
                 window: 4,
                 phrase_boost: 0.0,
@@ -1525,7 +1483,7 @@ mod tests {
             "pairs.rs",
             "// alpha beta\nconst S: &str = \"alpha beta\";",
         );
-        let config = test_config();
+        let config = Config::with_english_stop_words();
         let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
         let query = AnalyzedQuery::new_code_search("\"alpha beta\"", &config);
         let count = |path: &str| {
@@ -1542,8 +1500,9 @@ mod tests {
         write_temp_file(dir.path(), "alpha.rs", "// alpha");
         write_temp_file(dir.path(), "beta.rs", "// beta");
 
-        let index = InvertedIndex::new_fielded(dir.path(), &test_config(), Some(dir.path()));
-        let query = AnalyzedQuery::new_code_search("\"alpha beta\"", &test_config());
+        let config = Config::with_english_stop_words();
+        let index = InvertedIndex::new_fielded(dir.path(), &config, Some(dir.path()));
+        let query = AnalyzedQuery::new_code_search("\"alpha beta\"", &config);
         let phrase = query.phrases().first().unwrap();
 
         for metadata in index.documents() {

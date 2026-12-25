@@ -23,12 +23,7 @@
 //! # use std::path::PathBuf;
 //! # use repo_reaper_index::InvertedIndex;
 //! # use repo_reaper_reader::IndexMode;
-//! # use rust_stemmers::{Algorithm, Stemmer};
-//! # let config = Config {
-//! #     n_grams: 1,
-//! #     stemmer: Stemmer::create(Algorithm::English),
-//! #     stop_words: Default::default(),
-//! # };
+//! # let config = Config::default();
 //! # let index = InvertedIndex::try_from_paths(
 //! #     [PathBuf::from("src/net.rs")].into(),
 //! #     |_| Ok::<_, std::io::Error>(source.to_owned()),
@@ -85,12 +80,7 @@ pub const MAX_BYTES: usize = 4096;
 /// # use std::path::PathBuf;
 /// # use repo_reaper_index::InvertedIndex;
 /// # use repo_reaper_reader::IndexMode;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// # let index = InvertedIndex::try_from_paths(
 /// #     [PathBuf::from("src/net.rs")].into(),
 /// #     |_| Ok::<_, std::io::Error>(source.to_owned()),
@@ -166,12 +156,7 @@ impl Passage<'_> {
 /// # use std::path::PathBuf;
 /// # use repo_reaper_index::InvertedIndex;
 /// # use repo_reaper_reader::IndexMode;
-/// # use rust_stemmers::{Algorithm, Stemmer};
-/// # let config = Config {
-/// #     n_grams: 1,
-/// #     stemmer: Stemmer::create(Algorithm::English),
-/// #     stop_words: Default::default(),
-/// # };
+/// # let config = Config::default();
 /// # let index = InvertedIndex::try_from_paths(
 /// #     [PathBuf::from("src/net.rs")].into(),
 /// #     |_| Ok::<_, std::io::Error>(source.to_owned()),
@@ -221,12 +206,7 @@ impl<'a> PassageQuery<'a> {
     /// # use std::path::PathBuf;
     /// # use repo_reaper_index::InvertedIndex;
     /// # use repo_reaper_reader::IndexMode;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: Default::default(),
-    /// # };
+    /// # let config = Config::default();
     /// # let index = InvertedIndex::try_from_paths(
     /// #     [PathBuf::from("src/net.rs")].into(),
     /// #     |_| Ok::<_, std::io::Error>(source.to_owned()),
@@ -270,12 +250,7 @@ impl<'a> PassageQuery<'a> {
     /// # use std::path::PathBuf;
     /// # use repo_reaper_index::InvertedIndex;
     /// # use repo_reaper_reader::IndexMode;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: Default::default(),
-    /// # };
+    /// # let config = Config::default();
     /// # let index = InvertedIndex::try_from_paths(
     /// #     [PathBuf::from("src/net.rs")].into(),
     /// #     |_| Ok::<_, std::io::Error>(source.to_owned()),
@@ -318,12 +293,7 @@ impl<'a> PassageQuery<'a> {
     /// # use std::path::PathBuf;
     /// # use repo_reaper_index::InvertedIndex;
     /// # use repo_reaper_reader::IndexMode;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: Default::default(),
-    /// # };
+    /// # let config = Config::default();
     /// # let index = InvertedIndex::try_from_paths(
     /// #     [PathBuf::from("src/net.rs")].into(),
     /// #     |_| Ok::<_, std::io::Error>(source.to_owned()),
@@ -372,12 +342,7 @@ impl<'a> PassageQuery<'a> {
     /// # use std::path::PathBuf;
     /// # use repo_reaper_index::InvertedIndex;
     /// # use repo_reaper_reader::IndexMode;
-    /// # use rust_stemmers::{Algorithm, Stemmer};
-    /// # let config = Config {
-    /// #     n_grams: 1,
-    /// #     stemmer: Stemmer::create(Algorithm::English),
-    /// #     stop_words: Default::default(),
-    /// # };
+    /// # let config = Config::default();
     /// # let index = InvertedIndex::try_from_paths(
     /// #     [PathBuf::from("src/net.rs")].into(),
     /// #     |_| Ok::<_, std::io::Error>(source.to_owned()),

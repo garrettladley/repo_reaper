@@ -4,17 +4,16 @@
 //! [`FieldAnalyzer`] applies code or prose rules, [`AnalyzerProfile`] picks the rules
 //! for a document field, and [`n_gram_transform`] counts the resulting terms.
 //!
+//! [`Config::default()`] keeps every word. Enable the `english-stop-words`
+//! feature to also get `Config::with_english_stop_words()`, which filters
+//! prose using the same list as the CLI.
+//!
 //! # Examples
 //!
 //! ```
 //! use repo_reaper_tokenizer::{Config, FieldAnalyzer};
-//! # use std::collections::HashSet;
-//! # use rust_stemmers::{Algorithm, Stemmer};
-//! # let config = Config {
-//! #     n_grams: 1,
-//! #     stemmer: Stemmer::create(Algorithm::English),
-//! #     stop_words: HashSet::from(["the".to_owned()]),
-//! # };
+//!
+//! let config = Config { stop_words: ["the".to_owned()].into(), ..Default::default() };
 //! let text = "the HTTPSConnection";
 //! assert_eq!(
 //!     FieldAnalyzer::Code.analyze(text, &config),

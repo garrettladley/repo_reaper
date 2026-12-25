@@ -11,7 +11,6 @@ use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::RankingAlgo;
 use repo_reaper_reader::IndexMode;
 use repo_reaper_tokenizer::{Config, n_gram_transform};
-use rust_stemmers::{Algorithm, Stemmer};
 
 #[derive(Default)]
 struct Source(BTreeMap<PathBuf, IndexCorpusDocument>);
@@ -20,7 +19,7 @@ impl IndexCorpus for Source {
     fn scan(&self) -> IndexCorpusScan {
         IndexCorpusScan {
             documents: self.0.values().cloned().collect(),
-            skipped_documents: Vec::new(),
+            ..Default::default()
         }
     }
 }
@@ -59,11 +58,7 @@ fn matches_rebuild(actual: &InvertedIndex, rebuilt: &InvertedIndex, config: &Con
 }
 
 fn check_batches(raw: &[u8], mode: IndexMode) -> bool {
-    let config = Config {
-        n_grams: 1,
-        stop_words: HashSet::new(),
-        stemmer: Stemmer::create(Algorithm::English),
-    };
+    let config = Config::default();
     let mut source = Source::default();
     let build = |s: &Source| {
         if mode == IndexMode::Plain {

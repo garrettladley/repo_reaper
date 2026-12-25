@@ -10,7 +10,6 @@ use repo_reaper_index::InvertedIndex;
 use repo_reaper_passages::{MAX_BYTES, PassageQuery};
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_tokenizer::{Config, FieldAnalyzer};
-use rust_stemmers::{Algorithm, Stemmer};
 
 fuzz_target!(|input: &[u8]| {
     let &[budget, cap, reference, pad, ref raw @ ..] = input else {
@@ -21,11 +20,7 @@ fuzz_target!(|input: &[u8]| {
     }
     static FIXTURE: OnceLock<(Config, InvertedIndex)> = OnceLock::new();
     let (config, index) = FIXTURE.get_or_init(|| {
-        let config = Config {
-            n_grams: 1,
-            stemmer: Stemmer::create(Algorithm::English),
-            stop_words: Default::default(),
-        };
+        let config = Config::default();
         // The three equal-weight terms collide in the query table.
         let index =
             InvertedIndex::from_documents(&[("x", &[("alpha", 1), ("atlas", 1), ("axial", 1)])]);
