@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use chrono::Utc;
+use jiff::Timestamp;
 use notify::{
     Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
     event::{ModifyKind, RemoveKind},
@@ -563,7 +563,7 @@ fn log_query(
     query_log.insert("ranking_algo".to_string(), format!("{algo:?}"));
     query_log.insert(
         "timestamp".to_string(),
-        Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        Timestamp::now().strftime("%Y-%m-%d %H:%M:%S").to_string(),
     );
 
     let query_log = serde_json::to_string(&query_log).context("failed to serialize query log")?;
