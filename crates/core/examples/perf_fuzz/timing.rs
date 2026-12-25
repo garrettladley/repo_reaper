@@ -35,7 +35,7 @@ fn sample<T>(f: &mut impl FnMut() -> T, repeats: u32) -> u64 {
 }
 
 fn repeats<T>(f: &mut impl FnMut() -> T) -> u32 {
-    // Cap short groups so a cheap miss doesn't dominate the campaign.
+    // Cap short groups so a cheap miss doesn't dominate the run.
     (12_000 / sample(f, 1)).clamp(1, 32) as u32
 }
 

@@ -38,7 +38,7 @@ pub struct AgentTask {
     pub files: Vec<File>,
     /// Bug report text. It names the public operation and profile, but no file paths.
     pub issue: String,
-    /// A fixed replay of simulated tool calls, not a transcript from a model.
+    /// A fixed sequence of simulated searches, to run in order.
     /// There are eight, and the first four need only the issue text.
     pub steps: Vec<Step>,
     /// Distinct, sorted file indices. A file may need several separate edits.
