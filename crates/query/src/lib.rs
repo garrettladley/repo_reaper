@@ -47,12 +47,21 @@ use repo_reaper_types::{AnalyzerField, FileType, Term};
 /// ```
 #[derive(Clone, Debug)]
 pub struct AnalyzedQuery {
-    original_text: String,
-    hints: OnceLock<Arc<CodeHints>>,
-    intent: QueryIntent,
+    analysis: Arc<QueryAnalysis>,
     implicit_proximity: bool,
-    terms: BTreeMap<Term, QueryTerm>,
+    // Only added or reweighted terms are local to a feedback query.
+    feedback: BTreeMap<Term, QueryTerm>,
+    len: usize,
+}
+
+// Feedback changes weights, never the evidence from the original request.
+#[derive(Debug)]
+struct QueryAnalysis {
+    original_text: String,
+    hints: OnceLock<CodeHints>,
+    intent: QueryIntent,
     phrases: Vec<QueryPhrase>,
+    terms: Vec<(Term, QueryTerm)>,
 }
 
 /// How often a term was asked for, how much it counts, and where it came from.
@@ -191,9 +200,8 @@ impl AnalyzedQuery {
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.query.analyze", level = "info", skip_all, fields(bytes = query.len())))]
     pub fn new(query: &str, config: &Config) -> Self {
         let profile = AnalyzerProfile::for_file_type(FileType::UnknownText);
-        Self::from_frequencies_and_phrases_with_intent(
-            query.to_string(),
-            classify_query_intent(query),
+        Self::from_frequencies_and_phrases(
+            query,
             n_gram_transform(query, config),
             parse_quoted_phrases(query, |phrase| {
                 content_tokens_for_query(profile, phrase, config)
@@ -263,21 +271,19 @@ impl AnalyzedQuery {
                 }
             });
 
-        let mut query = Self::from_frequencies_and_phrases_with_intent(
-            query.to_string(),
+        let mut terms = original_terms(frequencies);
+        if expansion.controlled && intent.allows_controlled_expansion() {
+            expand_abbreviations(&mut terms);
+        }
+        Self::from_parts(
+            query.to_owned(),
             intent,
-            frequencies,
+            terms,
             parse_quoted_phrases(query, |phrase| {
                 content_tokens_for_query(profile, phrase, config)
             }),
-        );
-        query.hints = OnceLock::from(Arc::new(hints));
-        if expansion.controlled && query.intent.allows_controlled_expansion() {
-            let additions = controlled_expansions(query.terms.keys().map(|term| term.0.as_str()));
-            query.add_weighted_terms(additions, QueryTermProvenance::ControlledExpansion);
-        }
-
-        query
+            OnceLock::from(hints),
+        )
     }
 
     /// Builds a query from analyzed term counts, without phrases.
@@ -299,13 +305,7 @@ impl AnalyzedQuery {
         original_text: impl Into<String>,
         frequencies: HashMap<Term, u32>,
     ) -> Self {
-        let original_text = original_text.into();
-        Self::from_frequencies_and_phrases_with_intent(
-            original_text.clone(),
-            classify_query_intent(&original_text),
-            frequencies,
-            Vec::new(),
-        )
+        Self::from_frequencies_and_phrases(original_text, frequencies, Vec::new())
     }
 
     /// Builds a query from analyzed term counts and phrases.
@@ -334,12 +334,8 @@ impl AnalyzedQuery {
         phrases: Vec<QueryPhrase>,
     ) -> Self {
         let original_text = original_text.into();
-        Self::from_frequencies_and_phrases_with_intent(
-            original_text.clone(),
-            classify_query_intent(&original_text),
-            frequencies,
-            phrases,
-        )
+        let intent = classify_query_intent(&original_text);
+        Self::from_frequencies_and_phrases_with_intent(original_text, intent, frequencies, phrases)
     }
 
     /// Builds a query from term counts and phrases with an `intent` chosen by the caller.
@@ -366,29 +362,13 @@ impl AnalyzedQuery {
         frequencies: HashMap<Term, u32>,
         phrases: Vec<QueryPhrase>,
     ) -> Self {
-        let terms = frequencies
-            .into_iter()
-            .filter(|(_, frequency)| *frequency > 0)
-            .map(|(term, frequency)| {
-                (
-                    term,
-                    QueryTerm {
-                        frequency,
-                        weight: frequency as f64,
-                        provenance: QueryTermProvenance::Original,
-                    },
-                )
-            })
-            .collect();
-
-        Self {
-            original_text: original_text.into(),
-            hints: OnceLock::new(),
-            implicit_proximity: true,
+        Self::from_parts(
+            original_text.into(),
             intent,
-            terms,
+            original_terms(frequencies),
             phrases,
-        }
+            OnceLock::new(),
+        )
     }
 
     /// Builds a query from term weights, classifying the intent from `original_text`.
@@ -409,11 +389,8 @@ impl AnalyzedQuery {
     /// ```
     pub fn from_weights(original_text: impl Into<String>, weights: HashMap<Term, f64>) -> Self {
         let original_text = original_text.into();
-        Self::from_weights_with_intent(
-            original_text.clone(),
-            classify_query_intent(&original_text),
-            weights,
-        )
+        let intent = classify_query_intent(&original_text);
+        Self::from_weights_with_intent(original_text, intent, weights)
     }
 
     /// Builds a query from term weights with an `intent` chosen by the caller.
@@ -453,13 +430,34 @@ impl AnalyzedQuery {
             })
             .collect();
 
-        Self {
-            original_text: original_text.into(),
-            hints: OnceLock::new(),
-            implicit_proximity: true,
+        Self::from_parts(
+            original_text.into(),
             intent,
             terms,
-            phrases: Vec::new(),
+            Vec::new(),
+            OnceLock::new(),
+        )
+    }
+
+    fn from_parts(
+        original_text: String,
+        intent: QueryIntent,
+        mut terms: Vec<(Term, QueryTerm)>,
+        phrases: Vec<QueryPhrase>,
+        hints: OnceLock<CodeHints>,
+    ) -> Self {
+        terms.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        Self {
+            len: terms.len(),
+            analysis: Arc::new(QueryAnalysis {
+                original_text,
+                hints,
+                intent,
+                phrases,
+                terms,
+            }),
+            implicit_proximity: true,
+            feedback: BTreeMap::new(),
         }
     }
 
@@ -474,7 +472,7 @@ impl AnalyzedQuery {
     /// assert_eq!(query.original_text(), " Read  Packet ");
     /// ```
     pub fn original_text(&self) -> &str {
-        &self.original_text
+        &self.analysis.original_text
     }
 
     /// Returns the evidence found in the original text.
@@ -484,6 +482,7 @@ impl AnalyzedQuery {
     ///
     /// Queries built by the code search constructors already hold it. Others parse
     /// the text with [`CodeHints::parse`] on the first call and keep the result.
+    /// Clones share this analysis, even when cloned before the first call.
     ///
     /// ```
     /// use std::collections::HashMap;
@@ -494,8 +493,9 @@ impl AnalyzedQuery {
     /// ```
     #[inline]
     pub fn code_hints(&self) -> &CodeHints {
-        self.hints
-            .get_or_init(|| Arc::new(CodeHints::parse(&self.original_text)))
+        self.analysis
+            .hints
+            .get_or_init(|| CodeHints::parse(self.original_text()))
     }
 
     /// Restrict proximity scoring to quoted phrases when an upstream search
@@ -541,7 +541,7 @@ impl AnalyzedQuery {
     /// assert_eq!(query.intent(), QueryIntent::Path);
     /// ```
     pub fn intent(&self) -> QueryIntent {
-        self.intent
+        self.analysis.intent
     }
 
     /// Iterates over the distinct terms in lexicographic order, including added ones.
@@ -556,7 +556,18 @@ impl AnalyzedQuery {
     /// assert_eq!(counts, [("packet", 1), ("scan", 2)]);
     /// ```
     pub fn terms(&self) -> impl Iterator<Item = (&Term, &QueryTerm)> {
-        self.terms.iter()
+        // Feedback entries replace matching originals and add new keys in order.
+        let mut original = self.analysis.terms.iter().peekable();
+        let mut feedback = self.feedback.iter().peekable();
+        std::iter::from_fn(move || {
+            if let Some(&(key, _)) = feedback.peek()
+                && original.peek().is_none_or(|(term, _)| term >= key)
+            {
+                original.next_if(|(term, _)| term == key);
+                return feedback.next();
+            }
+            original.next().map(|(term, info)| (term, info))
+        })
     }
 
     /// Returns the quoted phrases in text order.
@@ -573,7 +584,7 @@ impl AnalyzedQuery {
     /// assert_eq!(query.phrases()[0].raw, "open file");
     /// ```
     pub fn phrases(&self) -> &[QueryPhrase] {
-        &self.phrases
+        &self.analysis.phrases
     }
 
     /// Adds weighted terms, usually taken from the best results of a first search.
@@ -596,7 +607,26 @@ impl AnalyzedQuery {
     /// );
     /// ```
     pub fn add_feedback_terms(&mut self, weights: HashMap<Term, f64>) {
-        self.add_weighted_terms(weights, QueryTermProvenance::Feedback);
+        let original = &self.analysis.terms;
+        for (term, weight) in weights {
+            if weight <= 0.0 {
+                continue;
+            }
+            let row = self.feedback.entry(term).or_insert_with_key(|key| {
+                match original.binary_search_by(|(term, _)| term.cmp(key)) {
+                    Ok(index) => original[index].1,
+                    Err(_) => {
+                        self.len += 1;
+                        QueryTerm {
+                            frequency: 1,
+                            weight: 0.0,
+                            provenance: QueryTermProvenance::Feedback,
+                        }
+                    }
+                }
+            });
+            row.weight += weight;
+        }
     }
 
     /// Returns whether the query has no terms. The original text may still be nonempty.
@@ -611,7 +641,7 @@ impl AnalyzedQuery {
     /// assert_eq!(query.original_text(), "the");
     /// ```
     pub fn is_empty(&self) -> bool {
-        self.terms.is_empty()
+        self.len == 0
     }
 
     /// Returns the number of distinct terms, including added ones.
@@ -625,24 +655,7 @@ impl AnalyzedQuery {
     /// assert_eq!(query.len(), 2);
     /// ```
     pub fn len(&self) -> usize {
-        self.terms.len()
-    }
-
-    fn add_weighted_terms(&mut self, weights: HashMap<Term, f64>, provenance: QueryTermProvenance) {
-        for (term, weight) in weights {
-            if weight <= 0.0 {
-                continue;
-            }
-
-            self.terms
-                .entry(term)
-                .and_modify(|existing| existing.weight += weight)
-                .or_insert(QueryTerm {
-                    frequency: 1,
-                    weight,
-                    provenance,
-                });
-        }
+        self.len
     }
 }
 
@@ -707,15 +720,24 @@ impl QueryTermProvenance {
 /// ```
 pub fn classify_query_intent(query: &str) -> QueryIntent {
     let trimmed = query.trim();
-    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return QueryIntent::NaturalLanguage;
+    }
+    let lowercase;
+    let lower = if trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+        lowercase = trimmed.to_ascii_lowercase();
+        &lowercase
+    } else {
+        trimmed
+    };
 
-    if looks_config_like(trimmed, &lower) {
+    if looks_config_like(trimmed, lower) {
         return QueryIntent::Config;
     }
     if looks_path_like(trimmed) {
         return QueryIntent::Path;
     }
-    if looks_error_like(trimmed, &lower) {
+    if looks_error_like(trimmed, lower) {
         return QueryIntent::ErrorMessage;
     }
     if looks_identifier_like(trimmed) {
@@ -762,23 +784,52 @@ fn looks_config_like(query: &str, lower: &str) -> bool {
     lower.contains("cargo.toml")
         || lower.contains("package.json")
         || lower.contains("config")
-        || lower.contains("configuration")
         || lower.contains("setting")
         || lower.contains("env")
         || query.contains('=')
         || query.contains(':') && !query.contains(char::is_whitespace)
 }
 
-fn controlled_expansions<'a>(terms: impl Iterator<Item = &'a str>) -> HashMap<Term, f64> {
-    let mut expansions = HashMap::new();
+fn original_terms(frequencies: HashMap<Term, u32>) -> Vec<(Term, QueryTerm)> {
+    frequencies
+        .into_iter()
+        .filter(|(_, frequency)| *frequency > 0)
+        .map(|(term, frequency)| {
+            (
+                term,
+                QueryTerm {
+                    frequency,
+                    weight: frequency as f64,
+                    provenance: QueryTermProvenance::Original,
+                },
+            )
+        })
+        .collect()
+}
 
-    for term in terms {
-        for expansion in expansions_for(term) {
-            expansions.insert(Term(expansion.to_string()), 0.35);
+fn expand_abbreviations(terms: &mut Vec<(Term, QueryTerm)>) {
+    let mut additions = Vec::new();
+    for (term, _) in terms.iter() {
+        for &word in expansions_for(&term.0) {
+            if !additions.contains(&word) {
+                additions.push(word);
+            }
         }
     }
-
-    expansions
+    for word in additions {
+        if let Some((_, info)) = terms.iter_mut().find(|(term, _)| term.0 == word) {
+            info.weight += 0.35;
+        } else {
+            terms.push((
+                Term(word.to_owned()),
+                QueryTerm {
+                    frequency: 1,
+                    weight: 0.35,
+                    provenance: QueryTermProvenance::ControlledExpansion,
+                },
+            ));
+        }
+    }
 }
 
 fn expansions_for(term: &str) -> &'static [&'static str] {
@@ -830,27 +881,52 @@ fn content_tokens_for_query(
 
 impl std::fmt::Display for AnalyzedQuery {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut terms = self
-            .terms
-            .keys()
-            .map(|term| term.0.as_str())
-            .collect::<Vec<_>>();
-        terms.sort_unstable();
-
-        write!(f, "{}", terms.join(" "))
+        let mut terms = self.terms().map(|(term, _)| term.0.as_str());
+        if self.len() <= 1 {
+            return f.write_str(terms.next().unwrap_or_default());
+        }
+        let mut parts = Vec::with_capacity(self.len());
+        parts.extend(terms);
+        f.write_str(&parts.join(" "))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::{
+        collections::{BTreeMap, HashMap, HashSet},
+        ptr,
+    };
 
     use repo_reaper_tokenizer::Config;
     use repo_reaper_types::Term;
 
-    use super::{AnalyzedQuery, QueryExpansionConfig, QueryIntent, classify_query_intent};
+    use super::{
+        AnalyzedQuery, QueryExpansionConfig, QueryIntent, QueryTermProvenance,
+        classify_query_intent,
+    };
 
     quickcheck::quickcheck! {
+        fn feedback_matches_materialized_weights(base: Vec<u8>, first: Vec<u8>, second: Vec<u8>) -> bool {
+            let weights = |values: Vec<u8>| values.into_iter()
+                .map(|n| (Term((n % 32).to_string()), 1.0))
+                .collect::<HashMap<_, _>>();
+            let mut query = AnalyzedQuery::from_weights("query", weights(base));
+            let mut expected = query.terms()
+                .map(|(term, row)| (term.clone(), row.weight))
+                .collect::<BTreeMap<_, _>>();
+            for batch in [weights(first), weights(second)] {
+                for (term, weight) in &batch {
+                    *expected.entry(term.clone()).or_default() += weight;
+                }
+                query.add_feedback_terms(batch);
+            }
+            query.len() == expected.len()
+                && query.terms().map(|(term, row)| (term, &row.weight)).eq(&expected)
+                && query.to_string() == expected.keys()
+                    .map(|term| term.0.as_str()).collect::<Vec<_>>().join(" ")
+        }
+
         fn component_flags_match_materialized_intersection(prefix: String, suffix: String) -> bool {
             use repo_reaper_tokenizer::{identifier_token_stream, lexemes};
             let text = format!("{prefix} packet port 端口\nreadPacket read_端口 {suffix}");
@@ -957,6 +1033,81 @@ mod tests {
             path_query
                 .terms()
                 .all(|(term, _)| term.0 != "authentication")
+        );
+    }
+
+    #[test]
+    fn feedback_keeps_the_original_code_analysis_and_local_proximity_setting() {
+        let config = Config {
+            stop_words: HashSet::from(["packet".to_owned()]),
+            ..Default::default()
+        };
+        let query = AnalyzedQuery::new_code_search("\"packet lost\"\nreadPacket", &config);
+        let mut expanded = query.clone();
+        expanded.restrict_to_explicit_phrases();
+        expanded.add_feedback_terms(HashMap::from([(Term("retry".into()), 0.5)]));
+
+        assert!(ptr::eq(query.original_text(), expanded.original_text()));
+        assert!(ptr::eq(query.phrases(), expanded.phrases()));
+        assert!(ptr::eq(query.code_hints(), expanded.code_hints()));
+        assert!(ptr::eq(
+            query.terms().next().unwrap().0,
+            expanded.terms().next().unwrap().0,
+        ));
+        let packet = &expanded.code_hints().exact["packet"];
+        assert!(packet.component);
+        assert!(!packet.anchor);
+        assert!(!expanded.code_hints().exact.contains_key("retry"));
+        assert!(query.allows_implicit_proximity());
+        assert!(!expanded.allows_implicit_proximity());
+    }
+
+    #[test]
+    fn expansions_merge_aliases_once_and_preserve_order_and_provenance() {
+        let mut query = AnalyzedQuery::new_code_search_with_expansion(
+            "config cfg configuration cfg db",
+            &Config::default(),
+            QueryExpansionConfig {
+                controlled: true,
+                feedback: false,
+            },
+        );
+        query.add_feedback_terms(HashMap::from([
+            (Term("database".into()), 0.5),
+            (Term("audit".into()), 0.25),
+            (Term("extra".into()), 0.0),
+        ]));
+        query.add_feedback_terms(HashMap::from([
+            (Term("audit".into()), 0.25),
+            (Term("cfg".into()), 0.5),
+        ]));
+
+        use QueryTermProvenance::{ControlledExpansion, Feedback, Original};
+        let terms = query
+            .terms()
+            .map(|(term, info)| {
+                (
+                    term.0.as_str(),
+                    info.frequency,
+                    info.weight,
+                    info.provenance,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            terms,
+            [
+                ("audit", 1, 0.5, Feedback),
+                ("cfg", 2, 2.5, Original),
+                ("config", 1, 1.0, Original),
+                ("configuration", 1, 1.35, Original),
+                ("database", 1, 0.85, ControlledExpansion),
+                ("db", 1, 1.0, Original),
+            ]
+        );
+        assert_eq!(
+            query.to_string(),
+            "audit cfg config configuration database db"
         );
     }
 
