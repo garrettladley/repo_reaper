@@ -72,6 +72,7 @@ mod grep;
 mod live_search;
 mod ranked;
 mod regex;
+mod root;
 
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
@@ -300,7 +301,9 @@ fn init_tracing(requested: bool) -> Result<()> {
 ///
 /// A single search returns 0 for hits, 1 for no results and 2 for errors, which it prints to stderr.
 /// `--batch`, `--stats`, `--evaluate` and interactive sessions return 0 when they finish, even if
-/// nothing matched. Searches also return 0 if stdout is closed early, as in `rr regex fn | head -1`.
+/// nothing matched. A search root that is missing or cannot be read is an error in all of them, not an
+/// empty result. `--batch` reports it at the first request. Searches also return 0 if stdout is closed
+/// early, as in `rr regex fn | head -1`.
 ///
 /// Invalid arguments, `--help` and `--version` end the process here instead of returning. The codes
 /// are 2 for invalid arguments and 0 for the other two.
@@ -434,6 +437,7 @@ pub fn run_cli() -> Result<ExitCode> {
             true
         }
         CliMode::Stats => {
+            root::check(args.root())?;
             print_directory_stats(args.root(), &config(), args.respect_gitignore);
             true
         }

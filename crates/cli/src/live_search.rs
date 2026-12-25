@@ -45,6 +45,7 @@ pub(crate) fn run(
     options: LiveSearchOptions,
 ) -> Result<()> {
     let directory = directory.canonicalize().context("invalid search root")?;
+    crate::root::check(&directory)?;
     let ui = TerminalUi::new();
     ui.status("index", &format!("{} preparing", directory.display()));
 

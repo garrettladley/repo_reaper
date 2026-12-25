@@ -12,6 +12,7 @@ pub(crate) fn run(
     respect_gitignore: bool,
     json: bool,
 ) -> Result<bool> {
+    crate::root::check(directory)?;
     let mut output = BufWriter::new(io::stdout().lock());
     let engine = RegexSearchEngine::new(directory).with_respect_gitignore(respect_gitignore);
     let count = if json {
@@ -35,11 +36,20 @@ pub(crate) fn run(
 }
 
 pub(crate) fn batch(directory: &Path, respect_gitignore: bool) -> Result<()> {
-    let mut index = RegexSearchEngine::new(directory)
-        .with_respect_gitignore(respect_gitignore)
-        .into_batch();
+    let mut index = None;
     let mut out = BufWriter::new(io::stdout().lock());
     crate::batch::requests(io::stdin().lock(), 0, |pattern| {
+        let index = match &mut index {
+            Some(index) => index,
+            None => {
+                crate::root::check(directory)?;
+                index.insert(
+                    RegexSearchEngine::new(directory)
+                        .with_respect_gitignore(respect_gitignore)
+                        .into_batch(),
+                )
+            }
+        };
         let mut rows = JsonRows::new(&mut out);
         index.visit_borrowed(pattern, |row| rows.emit(row))?;
         rows.finish()?;

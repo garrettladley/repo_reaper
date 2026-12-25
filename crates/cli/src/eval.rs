@@ -144,6 +144,8 @@ pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Re
         }
     };
 
+    crate::root::check(&index_root)?;
+
     let terms = crate::ranked::field_terms(
         &args.ranking_algorithm,
         args.feedback_expansion,

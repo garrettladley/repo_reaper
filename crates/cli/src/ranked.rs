@@ -375,6 +375,10 @@ fn prepare_ranked_search(
     reindex: bool,
 ) -> Result<Loaded> {
     let directory = scope.root();
+    // A frozen index is used without walking the root.
+    if !args.frozen_index {
+        crate::root::check(directory)?;
+    }
     let algo = &args.ranking_algorithm;
     let layout = Layout {
         mode: algo.index_mode(),
