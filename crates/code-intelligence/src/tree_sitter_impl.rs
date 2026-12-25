@@ -142,6 +142,10 @@ thread_local! {
 /// `content` and cover the text before trimming. Source with syntax errors still
 /// yields the features that could be matched.
 ///
+/// Rust symbols are the names of functions, types, traits and `macro_rules!`
+/// macros, and the type each `impl` is for. Type aliases and associated types count
+/// as types. Modules, constants, statics and macro calls are not recorded.
+///
 /// A Rust raw string is recorded from its opening quote to its closing one, without
 /// the `r`, `br` or `cr` prefix and the hashes. Its span covers the same bytes.
 ///
@@ -407,6 +411,43 @@ impl Scorer for SearchHit {
         );
         assert!(strings.iter().any(|text| text.contains("BM25 score")));
         assert!(fields.iter().all(|field| field.span.is_some()));
+    }
+
+    #[test]
+    fn rust_records_every_named_type_and_macro_definition() {
+        for (source, expected) in [
+            ("macro_rules! check { () => {} }", &["check"][..]),
+            (
+                "#[macro_export]\nmacro_rules! check [ () => {} ];",
+                &["check"],
+            ),
+            ("union Bits { int: u32, float: f32 }", &["Bits"]),
+            ("pub(crate) type Pair<T> = (T, T);", &["Pair"]),
+            ("fn f() { type Local = u8; }", &["f", "Local"]),
+            // Associated types follow methods: both the trait's declaration and
+            // the definition in an impl.
+            ("trait Tr { type Item; fn f(); }", &["Tr", "Item", "f"]),
+            (
+                "impl Tr for S { type Item = u8; fn f() {} }",
+                &["S", "Item", "f"],
+            ),
+            // Raw identifiers keep their prefix, whatever they name.
+            ("fn r#try() {}", &["r#try"]),
+            ("macro_rules! r#try { () => {} }", &["r#try"]),
+            ("union r#dyn { a: u8 }", &["r#dyn"]),
+            ("type r#dyn = u8;", &["r#dyn"]),
+            // Uses are not declarations.
+            ("fn f() { check!(); std::println!(\"x\"); }", &["f"]),
+            ("check! { type Hidden = u8; }", &[]),
+            ("fn f(union: Bits) -> Pair<u8> { union }", &["f"]),
+            ("mod m {} const C: u8 = 0; static S: u8 = 0;", &[]),
+        ] {
+            let extracted = extract(FileType::Rust, Path::new("a.rs"), source)
+                .unwrap()
+                .unwrap();
+            let symbols = texts_for(DocumentField::Symbol, extracted.features());
+            assert_eq!(symbols, expected, "{source}");
+        }
     }
 
     #[test]
