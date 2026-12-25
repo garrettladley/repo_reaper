@@ -71,9 +71,15 @@ Run `just` to list the available recipes.
 
 | Command | Checks |
 | --- | --- |
-| `just ci` | Formatting, lints, tests, benchmark tools and dependencies |
-| `just fuzz ranked_files 60` | One fuzz target for 60 seconds |
+| `just ci` | Formatting, lints, tests, benchmark tools, seeded replay and dependencies |
 | `just verify` | Verus and Lean proofs of the planning, search and posting kernels |
+| `just verify-all` | The proofs, plus checks that they reject known bugs |
+| `just fuzz ranked_files 60` | One fuzz target for 60 seconds |
+| `just fuzz-all 60` | Every fuzz target for 60 seconds each |
+
+GitHub Actions runs these same recipes. To add a check, add it to `test-all`,
+`verify` or `verify-mutants` in the [justfile](justfile). To add a fuzz target, add
+it to `fuzz/Cargo.toml`. Neither needs a workflow change.
 
 Regex search must find every match. Ranked search must return the same order as
 scoring and sorting every candidate. The tests, fuzzers and proofs check these

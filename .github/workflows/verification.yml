@@ -9,40 +9,59 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
-jobs:
-  verus:
-    name: Verus
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
-        with:
-          path: .tools
-          key: verus-${{ runner.os }}-${{ hashFiles('verification/verus/run.sh') }}
-      - run: verification/verus/run.sh
-      - run: verification/verus/mutants.sh
+defaults:
+  run:
+    shell: bash
 
-  aeneas:
-    name: Aeneas
+jobs:
+  plan:
+    name: Plan
     runs-on: ubuntu-latest
+    outputs:
+      proofs: ${{ steps.plan.outputs.proofs }}
+      targets: ${{ steps.plan.outputs.targets }}
     steps:
       - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz,just
+      # Proofs come from `just verify-all` and fuzz targets from fuzz/Cargo.toml.
+      - id: plan
+        run: |
+          proofs="$(just checks verify-all | jq -Rnc '[inputs]')"
+          targets="$(just fuzz-targets | jq -Rnc '[inputs]')"
+          echo "proofs=$proofs" | tee -a "$GITHUB_OUTPUT"
+          echo "targets=$targets" | tee -a "$GITHUB_OUTPUT"
+
+  proof:
+    name: just ${{ matrix.check }}
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ${{ fromJSON(needs.plan.outputs.proofs) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
       - uses: actions/cache@v4
         with:
           path: |
             .tools
             verification/aeneas/.lake
-          key: aeneas-${{ runner.os }}-${{ hashFiles('verification/aeneas/tools.sh', 'verification/aeneas/lake-manifest.json') }}
-      - run: verification/aeneas/run.sh
-      - run: verification/aeneas/mutants.sh
+          key: ${{ matrix.check }}-${{ runner.os }}-${{ hashFiles('verification/verus/run.sh', 'verification/aeneas/tools.sh', 'verification/aeneas/lake-manifest.json') }}
+      - run: just ${{ matrix.check }}
 
   fuzz:
     name: Fuzz (${{ matrix.target }})
+    needs: plan
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        target: [plan_soundness, plan_structured, posting_edits, position_windows, indexed_matches, packed_fields, field_vocabulary, unicode_tokens, lexical_hints, compressed_postings, verified_rows, passage_windows, stream_matches, ranked_files, generated_search, generated_edits, batch_filters]
+        target: ${{ fromJSON(needs.plan.outputs.targets) }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly

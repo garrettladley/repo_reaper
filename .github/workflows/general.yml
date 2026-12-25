@@ -8,8 +8,9 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  RUSTFLAGS: -D warnings
 
+# The main branch ruleset requires these four job names. To add a check, add it
+# to `test-all` in the justfile.
 jobs:
   fmt:
     name: Format
@@ -19,7 +20,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@nightly
         with:
           components: rustfmt
-      - run: cargo +nightly fmt --all -- --check
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just fmt-check
 
   clippy:
     name: Clippy
@@ -29,42 +33,41 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: just lint
 
   test:
     name: Test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Checks may use either toolchain. Stable is last, so it is the default.
+      - uses: dtolnay/rust-toolchain@nightly
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci
           save-if: false
-      - run: cargo test --workspace
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.9"
-      - name: Test and type check the benchmark harness
-        run: |
-          python3 -m pip install --only-binary=:all: -r benchmarks/requirements.txt
-          python3 -B -m unittest discover -s benchmarks -t .
-          python3 -B -m mypy --config-file benchmarks/mypy.ini
-      - name: Replay seeded search and edit cases
-        run: |
-          cargo run --locked --quiet -p repo-reaper-core --example perf_fuzz -- \
-            --check-only --cases 32 --small 1024 --large 4096 --seed 1592642302 \
-            > target/generated.jsonl 2> target/generated.log || { cat target/generated.log && exit 1; }
-          python3 -B -m benchmarks.generated.fuzz_report target/generated.jsonl --log target/generated.log
+      - run: just test-all
 
   deny:
     name: Deny
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: taiki-e/install-action@cargo-deny
-      - run: cargo deny check
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-deny
+      - run: just deny
