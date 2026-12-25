@@ -1,6 +1,7 @@
 name: Security Audit
 
 on:
+  workflow_dispatch:
   schedule:
     - cron: "0 0 * * 1"
   push:
@@ -9,6 +10,7 @@ on:
       - "**/Cargo.toml"
       - "**/Cargo.lock"
       - "deny.toml"
+      - ".github/workflows/security_audit.yml"
 
 permissions:
   contents: read
