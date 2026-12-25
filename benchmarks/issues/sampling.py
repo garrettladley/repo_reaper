@@ -2,12 +2,13 @@
 
 import re
 import subprocess
-import sys
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from collections.abc import Set as AbstractSet
 from pathlib import Path
+from typing import assert_never
 
+from benchmarks.common.cli import err
 from benchmarks.common.data import sha256
 from benchmarks.issues.models import Labels, SampleMode, Split, Task
 from benchmarks.issues.patches import targets
@@ -23,14 +24,18 @@ def split(repo: str) -> Split:
 
 def cohort(tasks: Iterable[Task], sample: SampleMode, cap: int = PER_REPO) -> list[Task]:
     """Order one repository's tasks by hashed ID, then take the capped sample or its complement."""
-    ordered = sorted(tasks, key=lambda task: sha256(task['id']))
-    if len({task['id'] for task in ordered}) != len(ordered):
+    ordered = sorted(tasks, key=lambda task: sha256(task.id))
+    if len({task.id for task in ordered}) != len(ordered):
         raise ValueError('duplicate issue identifier')
-    if sample == 'balanced':
-        return ordered[:cap]
-    if sample == 'remaining':
-        return ordered[cap:]
-    return ordered
+    match sample:
+        case 'balanced':
+            return ordered[:cap]
+        case 'remaining':
+            return ordered[cap:]
+        case 'all':
+            return ordered
+        case _:
+            assert_never(sample)
 
 
 def panel(
@@ -41,8 +46,8 @@ def panel(
     for name, tasks in sources:
         groups = defaultdict(list)
         for task in tasks:
-            if task['repo'] not in seen and targets(task['patch']):
-                groups[task['repo']].append(task)
+            if task.repo not in seen and task.patch is not None and targets(task.patch):
+                groups[task.repo].append(task)
         repos = sorted(groups, key=sha256)
         if name.startswith('live-'):
             repos = repos[:LIVE_PROJECTS]
@@ -68,17 +73,17 @@ def references(prompt: str, answer: str, files: AbstractSet[str]) -> Labels:
 def questions(tasks: list[Task], git_dir: Callable[[str], Path]) -> list[Task]:
     """Replace each answer with the files it cites. Count all exclusions before ranking."""
     inventory: dict[tuple[str, str], set[str]] = {}
-    selected = []
+    selected: list[Task] = []
     for task in tasks:
-        repo, base = task['repo'], task['base']
+        if task.answer is None:
+            raise ValueError(f'question {task.id} has no answer')
+        repo, base = task.repo, task.base
         if (repo, base) not in inventory:
             raw = subprocess.check_output(['git', '-C', git_dir(repo), 'ls-tree', '-rz', '--name-only', base])
             inventory[repo, base] = {path.decode('utf8', 'surrogateescape') for path in raw.split(b'\0')}
-        labels = references(task['issue'], task['answer'], inventory[repo, base])
+        labels = references(task.issue, task.answer, inventory[repo, base])
         if labels:
-            question = task.copy()
-            del question['answer']
-            question['evidence'] = labels
-            selected.append(question)
-    print(f'Q&A with unprompted path evidence: {len(selected)}/{len(tasks)}', file=sys.stderr)
+            question = task.model_dump(exclude_unset=True, exclude={'answer'}) | {'evidence': labels}
+            selected.append(Task.model_validate(question))
+    err.print(f'Q&A with unprompted path evidence: {len(selected)}/{len(tasks)}')
     return selected

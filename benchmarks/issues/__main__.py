@@ -1,12 +1,14 @@
 """Local issue-to-code retrieval. No builds, installs or tests in the target repositories."""
 
-import argparse
 import itertools
 import subprocess
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal, Self, assert_never
 
-from benchmarks.common.cli import BINARY, positive
+import typer
+from pydantic import BaseModel, ConfigDict, PositiveInt, ValidationError, model_validator
+
+from benchmarks.common.cli import BINARY, command, fail, out
 from benchmarks.issues import trajectories
 from benchmarks.issues.corpus import fetch_bases, git_dir, prepare
 from benchmarks.issues.datasets import cases
@@ -14,9 +16,15 @@ from benchmarks.issues.models import RunConfig, SampleMode, Split, Strategy, Sui
 from benchmarks.issues.runner import run
 from benchmarks.issues.sampling import questions, split
 
+Action = Literal['fetch', 'list', 'prepare', 'run', 'agent']
 
-class Args(argparse.Namespace):
-    action: Literal['fetch', 'list', 'prepare', 'run', 'agent']
+
+class Args(BaseModel):
+    """Parsed options, with the rules that relate them."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
+    action: Action
     cache: Path
     split: Split
     suite: Suite
@@ -28,97 +36,71 @@ class Args(argparse.Namespace):
     resume: bool
     formats: bool
     transient: bool
-    reference: list[Path] | None
+    reference: tuple[Path, Path] | None
     probes: Strategy
     transport: Transport
     timeout: int
-    lines: int | None
-    context_lines: int | None
+    lines: PositiveInt | None
+    context_lines: PositiveInt | None
 
+    @model_validator(mode='after')
+    def compatible(self) -> Self:
+        action, probes = self.action, self.probes
+        rules = [
+            (self.lines is not None and self.context_lines is not None, '--lines and --context-lines are exclusive'),
+            (self.formats and (action != 'run' or probes != 'fixed'), '--formats requires run with fixed probes'),
+            (self.transient and action not in ('run', 'agent'), '--transient requires run or agent'),
+            (self.reference is not None and action != 'run', '--reference requires run'),
+            (self.transport != 'lines' and action != 'agent', '--transport paths requires agent'),
+            (
+                probes != 'fixed' and action not in ('fetch', 'run', 'agent'),
+                '--probes is only valid with fetch, run and agent',
+            ),
+            (probes == 'suggested' and action == 'fetch', '--probes suggested requires run or agent'),
+            (probes == 'recorded' and self.suite != 'swe', 'recorded trajectories exist only for the original suite'),
+            (
+                self.suite == 'qa' and action == 'run' and (self.lines is not None or self.context_lines is not None),
+                'Q&A provides file references only, without edit locations',
+            ),
+            (self.suite == 'qa' and self.sample == 'remaining', 'Q&A always uses every eligible question'),
+        ]
+        for broken, message in rules:
+            if broken:
+                raise ValueError(message)
+        return self
 
-def parse() -> tuple[argparse.ArgumentParser, Args]:
-    parser = argparse.ArgumentParser(prog='uv run --locked -m benchmarks.issues', description=__doc__)
-    parser.add_argument('action', choices=['fetch', 'list', 'prepare', 'run', 'agent'])
-    parser.add_argument('--cache', type=Path, default=Path('target/swe'))
-    parser.add_argument('--split', choices=['dev', 'test'], required=True)
-    parser.add_argument(
-        '--suite',
-        choices=['swe', 'fixes', 'qa'],
-        default='swe',
-        help='original issues, additional fix tasks, or repository Q&A',
-    )
-    parser.add_argument(
-        '--sample',
-        choices=['balanced', 'remaining', 'all'],
-        default='balanced',
-        help='use capped issues per repo, the disjoint remainder, or their union',
-    )
-    parser.add_argument('--repo', action='append', default=[])
-    parser.add_argument('--binary', type=Path, default=BINARY)
-    parser.add_argument('--algo')
-    parser.add_argument('--output', type=Path)
-    parser.add_argument('--resume', action='store_true')
-    parser.add_argument(
-        '--formats', action='store_true', help='also search five presentations of each issue in the same index'
-    )
-    parser.add_argument(
-        '--transient',
-        action='store_true',
-        help='materialize missing pre-fix trees one at a time and release them after scoring',
-    )
-    parser.add_argument(
-        '--reference',
-        nargs=2,
-        type=Path,
-        metavar=('BINARY', 'OUTPUT'),
-        help='also run a default file-only reference against the same input',
-    )
-    parser.add_argument(
-        '--probes',
-        choices=['fixed', 'recorded', 'suggested'],
-        default='fixed',
-        help='fixed issue-only literals, archived searches or CLI suggestions',
-    )
-    parser.add_argument(
-        '--transport',
-        choices=['lines', 'paths'],
-        default='lines',
-        help='rank matching lines and context or whole files from rg -l -0',
-    )
-    parser.add_argument('--timeout', type=int, default=240)
-    budget = parser.add_mutually_exclusive_group()
-    budget.add_argument('--lines', type=positive, help='measure predicted ranges at this per-file line budget')
-    budget.add_argument('--context-lines', type=positive, help='measure ranges sharing this many lines per query')
-    args = parser.parse_args(namespace=Args())
-    if args.formats and (args.action != 'run' or args.probes != 'fixed'):
-        parser.error('--formats requires run with fixed probes')
-    if args.transient and args.action not in ('run', 'agent'):
-        parser.error('--transient requires run or agent')
-    if args.reference is not None and args.action != 'run':
-        parser.error('--reference requires run')
-    if args.transport != 'lines' and args.action != 'agent':
-        parser.error('--transport paths requires agent')
-    if args.probes != 'fixed' and args.action not in ('fetch', 'run', 'agent'):
-        parser.error('--probes is only valid with fetch, run and agent')
-    if args.probes == 'suggested' and args.action == 'fetch':
-        parser.error('--probes suggested requires run or agent')
-    if args.probes == 'recorded' and args.suite != 'swe':
-        parser.error('recorded trajectories exist only for the original suite')
-    if args.suite == 'qa':
-        if args.action == 'run' and (args.lines is not None or args.context_lines is not None):
-            parser.error('Q&A provides file references only, without edit locations')
-        if args.sample == 'remaining':
-            parser.error('Q&A always uses every eligible question')
-    if args.action == 'agent' and args.lines is None and args.context_lines is None:
-        args.lines = 21
-    return parser, args
+    def config(self) -> RunConfig:
+        if self.action not in ('run', 'agent'):
+            raise ValueError('only run and agent score tasks')
+        if self.output is None:
+            raise ValueError('--output is required for run and agent')
+        lines = self.lines
+        if self.action == 'agent' and lines is None and self.context_lines is None:
+            lines = 21
+        return RunConfig(
+            cache=self.cache,
+            binary=self.binary,
+            output=self.output,
+            split=self.split,
+            action=self.action,
+            algo=self.algo,
+            lines=lines,
+            context_lines=self.context_lines,
+            probes=self.probes,
+            transport=self.transport,
+            timeout=self.timeout,
+            resume=self.resume,
+            transient=self.transient,
+            formats=self.formats,
+            reference=self.reference,
+        )
 
 
 def select_tasks(args: Args) -> list[Task]:
     selected = [
         case
         for case in cases(args.cache, args.action == 'fetch', args.sample, args.suite)
-        if split(case['repo']) == args.split and (not args.repo or case['repo'] in args.repo)
+        if split(case.repo) == args.split and (not args.repo or case.repo in args.repo)
     ]
     if args.suite == 'qa' and args.action != 'fetch':
         selected = questions(selected, lambda repo: git_dir(args.cache, repo))
@@ -126,58 +108,107 @@ def select_tasks(args: Args) -> list[Task]:
 
 
 def fetch(args: Args, selected: list[Task]) -> None:
-    failed = []
-    for repo, group in itertools.groupby(selected, key=lambda row: row['repo']):
+    failed: list[str] = []
+    for repo, group in itertools.groupby(selected, key=lambda row: row.repo):
         try:
             fetch_bases(args.cache, repo, group)
         except subprocess.CalledProcessError:
             failed.append(repo)
     if failed:
-        raise SystemExit(f'failed to fetch {failed}')
+        fail(f'failed to fetch {failed}')
     if args.probes == 'recorded':
         for task in selected:
-            trajectories.checked(args.cache, task['id'], fetch=True)
+            trajectories.checked(args.cache, task.id, fetch=True)
 
 
-def main() -> None:
-    parser, args = parse()
+def main(
+    ctx: typer.Context,
+    action: Annotated[Action, typer.Argument(help='fetch inputs, list or prepare tasks, or score them')],
+    split_: Annotated[Split, typer.Option('--split', help='repository split')],
+    cache: Annotated[Path, typer.Option(help='datasets, repositories and prepared trees')] = Path('target/swe'),
+    suite: Annotated[Suite, typer.Option(help='original issues, additional fix tasks, or repository Q&A')] = 'swe',
+    sample: Annotated[
+        SampleMode, typer.Option(help='use capped issues per repo, the disjoint remainder, or their union')
+    ] = 'balanced',
+    repo: Annotated[list[str] | None, typer.Option(help='keep only this repository, repeatable')] = None,
+    binary: Annotated[Path, typer.Option(help='rr executable to score')] = BINARY,
+    algo: Annotated[str | None, typer.Option(help='ranking algorithm passed to rr')] = None,
+    output: Annotated[Path | None, typer.Option(help='JSONL rows for run and agent')] = None,
+    resume: Annotated[bool, typer.Option('--resume', help='append to an output made with the same settings')] = False,
+    formats: Annotated[
+        bool, typer.Option('--formats', help='also search five presentations of each issue in the same index')
+    ] = False,
+    transient: Annotated[
+        bool,
+        typer.Option(
+            '--transient', help='materialize missing pre-fix trees one at a time and release them after scoring'
+        ),
+    ] = False,
+    reference: Annotated[
+        tuple[Path, Path] | None,
+        typer.Option(metavar='BINARY OUTPUT', help='also run a default file-only reference against the same input'),
+    ] = None,
+    probes: Annotated[
+        Strategy, typer.Option(help='fixed issue-only literals, archived searches or CLI suggestions')
+    ] = 'fixed',
+    transport: Annotated[
+        Transport, typer.Option(help='rank matching lines and context or whole files from rg -l -0')
+    ] = 'lines',
+    timeout: Annotated[int, typer.Option(help='seconds allowed for each search process')] = 240,
+    lines: Annotated[
+        int | None, typer.Option(min=1, help='measure predicted ranges at this per-file line budget')
+    ] = None,
+    context_lines: Annotated[
+        int | None, typer.Option(min=1, help='measure ranges sharing this many lines per query')
+    ] = None,
+) -> None:
+    try:
+        args = Args(
+            action=action,
+            cache=cache,
+            split=split_,
+            suite=suite,
+            sample=sample,
+            repo=repo or [],
+            binary=binary,
+            algo=algo,
+            output=output,
+            resume=resume,
+            formats=formats,
+            transient=transient,
+            reference=reference,
+            probes=probes,
+            transport=transport,
+            timeout=timeout,
+            lines=lines,
+            context_lines=context_lines,
+        )
+        config = args.config() if args.action in ('run', 'agent') else None
+    except ValidationError as error:
+        ctx.fail('; '.join(str(e['ctx']['error']) if 'ctx' in e else e['msg'] for e in error.errors()))
+    except ValueError as error:
+        ctx.fail(str(error))
     args.cache.mkdir(exist_ok=True, parents=True)
     selected = select_tasks(args)
     if not selected:
-        parser.error('no tasks selected')
-    if args.action == 'fetch':
-        fetch(args, selected)
-    elif args.action == 'prepare':
-        for case in selected:
-            prepare(args.cache, case)
-    elif args.action == 'list':
-        for case in selected:
-            print(case['dataset'], case['repo'], case['id'], case['base'])
-    else:
-        if not args.output:
-            parser.error('--output is required for run and agent')
-        reference = (args.reference[0], args.reference[1]) if args.reference is not None else None
-        run(
-            RunConfig(
-                cache=args.cache,
-                binary=args.binary,
-                output=args.output,
-                split=args.split,
-                action=args.action,
-                algo=args.algo,
-                lines=args.lines,
-                context_lines=args.context_lines,
-                probes=args.probes,
-                transport=args.transport,
-                timeout=args.timeout,
-                resume=args.resume,
-                transient=args.transient,
-                formats=args.formats,
-                reference=reference,
-            ),
-            selected,
-        )
+        ctx.fail('no tasks selected')
+    match args.action:
+        case 'fetch':
+            fetch(args, selected)
+        case 'prepare':
+            for case in selected:
+                prepare(args.cache, case)
+        case 'list':
+            for case in selected:
+                out.print(case.dataset, case.repo, case.id, case.base)
+        case 'run' | 'agent':
+            assert config is not None
+            run(config, selected)
+        case _:
+            assert_never(args.action)
 
+
+app = command(main, __doc__)
 
 if __name__ == '__main__':
-    main()
+    app(prog_name='uv run --locked -m benchmarks.issues')

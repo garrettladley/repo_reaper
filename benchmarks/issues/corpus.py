@@ -1,16 +1,15 @@
 """Fetch base revisions and materialize them as isolated trees of regular text files."""
 
-import json
 import os
 import subprocess
-import sys
 import tempfile
 from collections.abc import Generator, Iterable
 from contextlib import contextmanager
 from pathlib import Path
 
-from benchmarks.common.data import read_json
-from benchmarks.issues.models import Prepared, Revision, Task, TreeSize
+from benchmarks.common.cli import err, out
+from benchmarks.common.data import dumps, read_json
+from benchmarks.issues.models import Labels, Prepared, Revision, Task, TreeSize
 from benchmarks.issues.patches import targets
 from benchmarks.issues.queries import ripgrep, searches
 
@@ -25,7 +24,7 @@ def git_dir(cache: Path, repo: str) -> Path:
 
 
 def task_dir(cache: Path, task: Revision) -> Path:
-    return cache / f'trees-{MAX_BYTES}' / task['base']
+    return cache / f'trees-{MAX_BYTES}' / task.base
 
 
 def fetch_bases(cache: Path, repo: str, tasks: Iterable[Revision]) -> None:
@@ -36,10 +35,10 @@ def fetch_bases(cache: Path, repo: str, tasks: Iterable[Revision]) -> None:
     known = subprocess.check_output(
         [*git, 'for-each-ref', '--format=%(objectname)', 'refs/tasks/'], text=True
     ).splitlines()
-    missing = sorted({task['base'] for task in tasks}.difference(known))
+    missing = sorted({task.base for task in tasks}.difference(known))
     if not missing:
         return
-    print(f'{repo}: fetching {len(missing)} base revisions', file=sys.stderr, flush=True)
+    err.print(f'{repo}: fetching {len(missing)} base revisions')
     subprocess.run(
         [
             *git,
@@ -103,7 +102,7 @@ def materialize(repo: Path, base: str, root: Path) -> TreeSize:
         reader.stdin.close()
         if reader.wait() != 0:
             raise RuntimeError('git cat-file failed')
-    return {'files': count, 'bytes': size}
+    return TreeSize(files=count, bytes=size)
 
 
 def prepare(cache: Path, task: Task, dest: Path | None = None) -> None:
@@ -115,14 +114,14 @@ def prepare(cache: Path, task: Task, dest: Path | None = None) -> None:
         with tempfile.TemporaryDirectory(dir=dest.parent) as work:
             staging = Path(work)
             (staging / 'tree').mkdir()
-            written = materialize(git_dir(cache, task['repo']), task['base'], staging / 'tree')
-            (staging / 'size.json').write_text(json.dumps(written))
+            written = materialize(git_dir(cache, task.repo), task.base, staging / 'tree')
+            (staging / 'size.json').write_text(dumps(written))
             staging.rename(dest)
-    queries, literals = searches(task['issue'])
+    queries, literals = searches(task.issue)
     candidates = ripgrep(root, literals)
-    labels = task['evidence'] if 'evidence' in task else targets(task['patch'])
+    labels = labels_of(task)
     if not labels:
-        raise ValueError(f'no pre-existing patch targets for {task["id"]}')
+        raise ValueError(f'no pre-existing patch targets for {task.id}')
     size = read_json(TreeSize, dest / 'size.json')
     data = Prepared(
         queries=queries,
@@ -132,15 +131,24 @@ def prepare(cache: Path, task: Task, dest: Path | None = None) -> None:
         candidates=len(candidates),
         candidate_hits=len(set(candidates) & labels.keys()),
         missing=sorted(path for path in labels if not (root / path).is_file()),
-        files=size['files'],
-        bytes=size['bytes'],
+        files=size.files,
+        bytes=size.bytes,
     )
-    prepared_path(dest, task).write_text(json.dumps(data))
-    print(task['id'], data['files'], data['bytes'], 'excluded targets:', data['missing'], flush=True)
+    prepared_path(dest, task).write_text(dumps(data))
+    out.print(task.id, data.files, data.bytes, 'excluded targets:', str(data.missing))
+
+
+def labels_of(task: Task) -> Labels:
+    """Cited files of a question, or the pre-existing files that a fix changes."""
+    if task.evidence is not None:
+        return task.evidence
+    if task.patch is None:
+        raise ValueError(f'no patch or evidence for {task.id}')
+    return targets(task.patch)
 
 
 def prepared_path(dest: Path, task: Revision) -> Path:
-    return dest / f'{task["id"]}.json'
+    return dest / f'{task.id}.json'
 
 
 @contextmanager
@@ -151,7 +159,7 @@ def evaluation_tree(cache: Path, task: Task, transient: bool) -> Generator[Path]
         yield dest
         return
     with tempfile.TemporaryDirectory(dir=cache) as temporary:
-        dest = Path(temporary) / task['base']
+        dest = Path(temporary) / task.base
         prepare(cache, task, dest)
         yield dest
 

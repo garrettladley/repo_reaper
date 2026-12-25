@@ -6,9 +6,11 @@ import time
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
-from typing import IO, TypedDict
+from typing import IO, Annotated, Literal
 
-from benchmarks.common.data import decode, parse_json
+from pydantic import Field, TypeAdapter, ValidationError
+
+from benchmarks.common.data import Record, decode, explain, parse_json
 from benchmarks.common.process import check_search
 from benchmarks.issues.models import Labels, RunConfig, Span
 from benchmarks.issues.passages import Budget, budget_args, fixed_window, line_count, validate
@@ -22,20 +24,43 @@ class Excerpt(Span):
     content: str
 
 
-class Hit(TypedDict):
+class Hit(Record):
+    """One reranked file. An excerpt adds its span and content."""
+
     path: str
 
 
-class PathText(TypedDict):
+class PathText(Record):
     text: str
 
 
-class MatchData(TypedDict):
+class MatchData(Record):
     path: PathText
     submatches: list[object]
 
 
-class Session(TypedDict):
+class Match(Record):
+    type: Literal['match']
+    data: MatchData
+
+
+class Other(Record):
+    """A begin, end, context or summary event, which does not count matches."""
+
+    type: Literal['begin', 'end', 'context', 'summary']
+
+
+EVENT: TypeAdapter[Match | Other] = TypeAdapter(Annotated[Match | Other, Field(discriminator='type')])
+
+
+def parse_event(line: bytes) -> Match | Other:
+    try:
+        return EVENT.validate_json(line, strict=True)
+    except ValidationError as error:
+        raise explain(error, 'rg event') from None
+
+
+class Session(Record):
     """Rankings, their excerpts and the cost of one replayed session."""
 
     ranked: dict[str, list[str]]
@@ -87,10 +112,9 @@ def replay(
     cumulative = []
     for end in steps:
         while stream.tell() < end:
-            event = parse_json(dict[str, object], stream.readline())
-            if event['type'] == 'match':
-                data = decode(MatchData, event['data'])
-                counts[data['path']['text'].removeprefix('./')] += len(data['submatches'])
+            event = parse_event(stream.readline())
+            if isinstance(event, Match):
+                counts[event.data.path.text.removeprefix('./')] += len(event.data.submatches)
         cumulative.append(len(counts))
     # Force an OS-level rewind too, even when the entire stream fits in the read buffer.
     stream.seek(0, 2)
@@ -117,24 +141,25 @@ def path_stream(root: Path, literals: Sequence[str], stream: IO[bytes], timeout:
     return {name.decode().removeprefix('./') for name in names}, elapsed
 
 
-def check_excerpts(root: Path, rows: list[dict[str, object]], budget: Budget) -> list[Span | None]:
+def check_excerpts(root: Path, rows: list[Hit], budget: Budget) -> list[Span | None]:
     """Check each excerpt against its source file and the remaining line budget."""
     spans: list[Span | None] = []
     for row in rows:
         width = budget.limit()
+        fields = row.dump()
         if not width:
-            if row.keys() - {'path', 'score'}:
+            if fields.keys() - {'path', 'score'}:
                 raise ValueError('unexpected excerpt with no line budget')
             budget.consume(0)
             spans.append(None)
             continue
-        hit = decode(Excerpt, row)
-        text = (root / decode(Hit, row)['path']).read_bytes()
+        hit = decode(Excerpt, fields, 'excerpt')
+        text = (root / row.path).read_bytes()
         validate(text, hit, width)
         budget.consume(line_count(hit))
-        if text[hit['start_byte'] : hit['end_byte']].decode() != hit['content']:
+        if text[hit.start_byte : hit.end_byte].decode() != hit.content:
             raise ValueError('reranker returned incorrect content')
-        spans.append(Span(start=hit['start'], end=hit['end'], start_byte=hit['start_byte'], end_byte=hit['end_byte']))
+        spans.append(Span(start=hit.start, end=hit.end, start_byte=hit.start_byte, end_byte=hit.end_byte))
     return spans
 
 
@@ -183,26 +208,26 @@ def evaluate(job: RunConfig, root: Path, issue: str, literals: Sequence[str], re
         )
         rerank_seconds = time.perf_counter() - start
     found = check_search(result, 'pipeline')
-    hits = parse_json(list[dict[str, object]], result.stdout)
+    hits = parse_json(list[Hit], result.stdout, 'pipeline')
     if bool(hits) != found:
         raise ValueError('inconsistent pipeline status')
-    paths = [hit['path'] for hit in decode(list[Hit], hits)]
+    paths = [hit.path for hit in hits]
     if len(paths) > 10 or len(paths) != len(set(paths)) or not set(paths).issubset(candidates):
         raise ValueError('reranking introduced duplicate, extra or unknown candidates')
     top = candidates[:10]
-    return {
-        'ranked': {'agent': paths, 'count': top},
-        'spans': {
+    return Session(
+        ranked={'agent': paths, 'count': top},
+        spans={
             'agent': check_excerpts(root, hits, Budget(len(hits), job.lines, job.context_lines)),
             'count': count_excerpts(root, top, literals, Budget(len(top), job.lines, job.context_lines)),
         },
-        'candidates': len(candidates),
-        'candidate_hits': len(set(candidates) & relevant.keys()),
-        'seconds': rg_seconds + rerank_seconds,
-        'rg_seconds': rg_seconds,
-        'rerank_seconds': rerank_seconds,
-        'candidate_counts': cumulative,
-        'input_bytes': input_bytes,
-        'json_bytes': json_bytes,
-        'count_rg_seconds': count_seconds,
-    }
+        candidates=len(candidates),
+        candidate_hits=len(set(candidates) & relevant.keys()),
+        seconds=rg_seconds + rerank_seconds,
+        rg_seconds=rg_seconds,
+        rerank_seconds=rerank_seconds,
+        candidate_counts=cumulative,
+        input_bytes=input_bytes,
+        json_bytes=json_bytes,
+        count_rg_seconds=count_seconds,
+    )

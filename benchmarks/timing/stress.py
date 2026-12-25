@@ -1,15 +1,13 @@
 """Generate small stress inputs for the command timer in a new directory."""
 
-import argparse
-import json
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal, assert_never
 
+import typer
 
-class Args(argparse.Namespace):
-    workload: Literal['binaries', 'sparse-hits']
-    directory: Path
-    implicit_offsets: bool
+from benchmarks.common.cli import command, emit
+
+Workload = Literal['binaries', 'sparse-hits']
 
 
 def binaries(root: Path) -> None:
@@ -39,23 +37,30 @@ def sparse_hits(root: Path, implicit_offsets: bool) -> None:
             }
             if not implicit_offsets:
                 data['absolute_offset'] = 1 << 23
-            print(json.dumps({'type': 'match', 'data': data}), file=events)
+            emit({'type': 'match', 'data': data}, file=events)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('workload', choices=['binaries', 'sparse-hits'])
-    parser.add_argument('directory', type=Path)
-    parser.add_argument('--implicit-offsets', action='store_true', help='omit byte offsets from the sparse hits')
-    args = parser.parse_args(namespace=Args())
-    if args.implicit_offsets and args.workload != 'sparse-hits':
-        parser.error('--implicit-offsets requires sparse-hits')
-    args.directory.mkdir(parents=True)
-    if args.workload == 'binaries':
-        binaries(args.directory)
-    else:
-        sparse_hits(args.directory, args.implicit_offsets)
+def main(
+    ctx: typer.Context,
+    workload: Annotated[Workload, typer.Argument()],
+    directory: Annotated[Path, typer.Argument()],
+    implicit_offsets: Annotated[
+        bool, typer.Option('--implicit-offsets', help='omit byte offsets from the sparse hits')
+    ] = False,
+) -> None:
+    if implicit_offsets and workload != 'sparse-hits':
+        ctx.fail('--implicit-offsets requires sparse-hits')
+    directory.mkdir(parents=True)
+    match workload:
+        case 'binaries':
+            binaries(directory)
+        case 'sparse-hits':
+            sparse_hits(directory, implicit_offsets)
+        case _:
+            assert_never(workload)
 
+
+app = command(main, __doc__)
 
 if __name__ == '__main__':
-    main()
+    app()

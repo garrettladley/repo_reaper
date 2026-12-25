@@ -79,7 +79,7 @@ py-lint:
 # run benchmark and verification tests
 [group("python")]
 py-test:
-    uv run --locked -m unittest discover
+    uv run --locked pytest
 
 # type check Python
 [group("python")]

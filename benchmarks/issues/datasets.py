@@ -11,7 +11,7 @@ import tempfile
 from collections.abc import Iterator
 from collections.abc import Set as AbstractSet
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, assert_never
 
 from benchmarks.common.data import checksums, decode, file_sha256
 from benchmarks.issues.models import SampleMode, Suite, Task
@@ -46,7 +46,8 @@ def parquet(cache: Path, name: str, fetch: bool) -> str:
             if file_sha256(download) != expected:
                 raise ValueError(f'unexpected dataset hash for {name}')
             download.rename(path)
-    elif file_sha256(path) != expected:
+        return str(path)
+    if file_sha256(path) != expected:
         raise ValueError(f'unexpected dataset hash for {name}')
     return str(path)
 
@@ -71,7 +72,7 @@ def task(dataset: str, repo: str, ident: str, base: str, issue: str) -> Task:
 def extra_task(dataset: str, repo: str, ident: str, base: str, issue: str, language: str) -> Task:
     """Additional sources fold repository names and qualify their IDs to avoid collisions."""
     result = task(dataset, repo.lower(), f'{dataset}-{ident}', base, issue)
-    result['language'] = language.lower()
+    result.language = language.lower()
     return result
 
 
@@ -88,7 +89,7 @@ def swe(db: DuckDBPyConnection, cache: Path, fetch: bool, sample: SampleMode) ->
             tasks = []
             for repo, ident, base, issue, patch in group:
                 tasks.append(task(name, repo, ident, base, issue))
-                tasks[-1]['patch'] = patch
+                tasks[-1].patch = patch
             yield from cohort(tasks, sample)
 
 
@@ -131,7 +132,7 @@ def kotlin(cache: Path, fetch: bool) -> Iterator[Task]:
             r'^git checkout ([a-f0-9]{40})$', read(entry, 'environment/debug/prepare.sh'), re.MULTILINE
         )
         result = extra_task('kotlin', repo, entry, base, read(entry, 'instruction.md'), 'kotlin')
-        result['patch'] = read(entry, 'solution/fix.patch')
+        result.patch = read(entry, 'solution/fix.patch')
         yield result
 
 
@@ -146,7 +147,7 @@ def fixes(db: DuckDBPyConnection, cache: Path, fetch: bool, name: str) -> Iterat
         parquet(cache, name, fetch),
     ):
         result = extra_task(name, repo, ident, base, issue, language)
-        result['patch'] = patch
+        result.patch = patch
         yield result
 
 
@@ -175,7 +176,7 @@ def qa(db: DuckDBPyConnection, cache: Path, fetch: bool, excluded: AbstractSet[s
     ):
         if repo.lower() not in excluded:
             result = extra_task('atlas', repo, ident, base, prompt, language)
-            result['answer'] = answer
+            result.answer = answer
             yield result
 
 
@@ -183,11 +184,17 @@ def cases(cache: Path, fetch: bool = False, sample: SampleMode = 'balanced', sui
     import duckdb
 
     with duckdb.connect(config={'threads': 1}) as db:
-        if suite == 'swe':
-            yield from swe(db, cache, fetch, sample)
-            return
-        excluded = {row['repo'].lower() for row in swe(db, cache, fetch, 'all')}
-        if suite == 'qa':
-            yield from qa(db, cache, fetch, excluded)
-        else:
-            yield from fix_panel(db, cache, fetch, sample, excluded)
+        match suite:
+            case 'swe':
+                yield from swe(db, cache, fetch, sample)
+            case 'qa':
+                yield from qa(db, cache, fetch, excluded_repos(db, cache, fetch))
+            case 'fixes':
+                yield from fix_panel(db, cache, fetch, sample, excluded_repos(db, cache, fetch))
+            case _:
+                assert_never(suite)
+
+
+def excluded_repos(db: DuckDBPyConnection, cache: Path, fetch: bool) -> set[str]:
+    """Repositories of the original suite, which the other suites never reuse."""
+    return {row.repo.lower() for row in swe(db, cache, fetch, 'all')}

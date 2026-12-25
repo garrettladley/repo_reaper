@@ -1,23 +1,18 @@
 """Isolate excerpt retrieval after indexing. Require exact JSON equality and --frozen-index."""
 
-import argparse
-import json
 import subprocess
 import tempfile
 from collections.abc import Iterator, Sequence
 from pathlib import Path
+from typing import Annotated
 
-from benchmarks.common.cli import BINARY, add_runs
+import typer
+
+from benchmarks.common.cli import BINARY, Runs, command, emit
 from benchmarks.common.data import parse_json
 from benchmarks.common.process import interleave
 from benchmarks.issues.agent import Excerpt
 from benchmarks.issues.passages import validate
-
-
-class Args(argparse.Namespace):
-    binary: str
-    baseline: list[str]
-    runs: int
 
 
 def workloads() -> Iterator[tuple[str, bytes, str]]:
@@ -52,28 +47,26 @@ def measure(binaries: Sequence[str], runs: int, name: str, text: bytes, query: s
             expected = warm
             (hit,) = parse_json(list[Excerpt], warm)
             validate(text, hit, 21)
-            if (
-                text[hit['start_byte'] : hit['end_byte']].decode() != hit['content']
-                or 'needleMarker' not in hit['content']
-            ):
+            if text[hit.start_byte : hit.end_byte].decode() != hit.content or 'needleMarker' not in hit.content:
                 raise ValueError(f'missing or incorrect evidence on {name}')
             commands.append(cmd)
-        for command, result in zip(commands, interleave(commands, runs), strict=True):
-            print(
-                json.dumps(dict(workload=name, binary=command[0], bytes=len(text), lines=text.count(b'\n'), **result)),
+        for argv, result in zip(commands, interleave(commands, runs), strict=True):
+            emit(
+                dict(workload=name, binary=argv[0], bytes=len(text), lines=text.count(b'\n'), **result.dump()),
                 flush=True,
             )
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--binary', default=str(BINARY))
-    parser.add_argument('--baseline', action='append', default=[])
-    add_runs(parser)
-    args = parser.parse_args(namespace=Args())
+def main(
+    binary: Annotated[str, typer.Option()] = str(BINARY),
+    baseline: Annotated[list[str] | None, typer.Option()] = None,
+    runs: Runs = 7,
+) -> None:
     for name, text, query in workloads():
-        measure([*args.baseline, args.binary], args.runs, name, text, query)
+        measure([*(baseline or []), binary], runs, name, text, query)
 
+
+app = command(main, __doc__)
 
 if __name__ == '__main__':
-    main()
+    app()

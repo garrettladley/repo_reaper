@@ -4,39 +4,38 @@ import re
 import shlex
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Literal
 
-from benchmarks.common.data import parse_json
+from pydantic import ConfigDict
+
+from benchmarks.common.data import Record, parse_json
 
 CUMULATIVE = ('file', 'passage', 'line')
 FINISHED = re.compile(r'^(\d+) pairs checked, (\d+) timing candidates in ', re.MULTILINE)
 
 
-class Timing(TypedDict):
+class Timing(Record):
     stage: str
     large_ns: int
     normalized_growth: float
 
 
-class RequiredAction(TypedDict):
+class Action(Record):
+    """One scripted search. Older rows omit availability and some cumulative scores."""
+
     mode: str
     files: int
     first_relevant: int | None
     precision: float
     recall: float
     f1: float
+    issued: bool | None = None
+    cumulative_recall: float | None = None
+    cumulative_span_recall: float | None = None
+    cumulative_focus_recall: float | None = None
 
 
-class Action(RequiredAction, total=False):
-    """One scripted search. Older rows omit availability and some cumulative scores."""
-
-    issued: bool
-    cumulative_recall: float
-    cumulative_span_recall: float
-    cumulative_focus_recall: float
-
-
-class RequiredFuzzRow(TypedDict):
+class FuzzRow(Record):
     # Properties of the generated input
     suite: Literal['ir', 'agent']
     seed: int
@@ -62,15 +61,17 @@ class RequiredFuzzRow(TypedDict):
     timings: list[Timing]
     growth: list[str]
     slow: list[str]
+    # Older rows omit these
+    deep: bool | None = None
+    capture: str | None = None
+    literal_ranks: list[int] | None = None
 
 
-class FuzzRow(RequiredFuzzRow, total=False):
-    deep: bool
-    capture: str
-    literal_ranks: list[int] | None
+class Settings(Record):
+    """Everything that must match before rows are summarized or timed together."""
 
+    model_config = ConfigDict(frozen=True)
 
-class Settings(TypedDict):
     suite: str
     mode: str
     k: int
@@ -90,40 +91,34 @@ FuzzRows = Mapping[str, FuzzRow]
 def recall(action: Action) -> dict[str, float | None]:
     """Cumulative recall of files, excerpts and selected lines."""
     return {
-        'file': action.get('cumulative_recall'),
-        'passage': action.get('cumulative_span_recall'),
-        'line': action.get('cumulative_focus_recall'),
+        'file': action.cumulative_recall,
+        'passage': action.cumulative_span_recall,
+        'line': action.cumulative_focus_recall,
     }
 
 
 def has_alarm(row: FuzzRow) -> bool:
-    return bool(row['growth'] or row['slow'])
+    return bool(row.growth or row.slow)
 
 
 def validate(row: FuzzRow) -> None:
-    if not row['timings'] and has_alarm(row):
+    if not row.timings and has_alarm(row):
         raise ValueError('timing alarm without timings')
-    actions = row['actions']
-    if bool(actions) != (row['suite'] == 'agent'):
+    actions = row.actions
+    if bool(actions) != (row.suite == 'agent'):
         raise ValueError('suite and actions disagree')
-    if len({'issued' in action for action in actions}) > 1:
+    if len({action.has('issued') for action in actions}) > 1:
         raise ValueError('availability recorded for only some searches')
     credit = [0.0] * len(CUMULATIVE)
     for action in actions:
         before, credit = credit, [value or 0.0 for value in recall(action).values()]
-        if not action.get('issued', True) and (
-            action['files'] or action['first_relevant'] is not None or credit != before
-        ):
+        if action.issued is False and (action.files or action.first_relevant is not None or credit != before):
             raise ValueError('credit for a search that was not issued')
-    ranks = row.get('literal_ranks')
+    ranks = row.literal_ranks
     if (
         ranks is not None
         and ranks
-        and (
-            len(ranks) > row['targets']
-            or ranks != sorted(set(ranks))
-            or not 1 <= ranks[0] <= ranks[-1] <= row['ranked']
-        )
+        and (len(ranks) > row.targets or ranks != sorted(set(ranks)) or not 1 <= ranks[0] <= ranks[-1] <= row.ranked)
     ):
         raise ValueError('invalid literal ranks')
 
@@ -132,13 +127,13 @@ def load(path: Path) -> dict[str, FuzzRow]:
     rows: dict[str, FuzzRow] = {}
     for number, line in enumerate(path.read_text().splitlines(), 1):
         try:
-            row = parse_json(FuzzRow, line)
+            row = parse_json(FuzzRow, line, 'row')
             validate(row)
-            if row['digest'] in rows:
-                raise ValueError(f'duplicate input {row["digest"]}')
+            if row.digest in rows:
+                raise ValueError(f'duplicate input {row.digest}')
         except ValueError as error:
             raise ValueError(f'{path}:{number}: {error}') from error
-        rows[row['digest']] = row
+        rows[row.digest] = row
     return rows
 
 
@@ -163,43 +158,44 @@ def completion(rows: FuzzRows, logs: Iterable[Path]) -> list[str]:
 
 def is_deep(row: FuzzRow) -> bool:
     # Older rows omit the setting, but only a deep run times complete builds.
-    return bool(row.get('deep')) or any(timing['stage'] == 'build' for timing in row['timings'])
+    return bool(row.deep) or any(timing.stage == 'build' for timing in row.timings)
 
 
 def is_gated(row: FuzzRow) -> bool | None:
-    return 'issued' in row['actions'][0] if row['actions'] else None
+    return row.actions[0].has('issued') if row.actions else None
 
 
 def settings(row: FuzzRow) -> Settings:
     return Settings(
-        suite=row['suite'],
-        mode=row['mode'],
-        k=row['k'],
-        bytes=row['bytes'],
+        suite=row.suite,
+        mode=row.mode,
+        k=row.k,
+        bytes=row.bytes,
         deep=is_deep(row),
-        samples=row['samples'],
-        factor=row['factor'],
-        floor_us=row['floor_us'],
-        slow_us=row['slow_us'],
-        check_only=not row['timings'],
+        samples=row.samples,
+        factor=row.factor,
+        floor_us=row.floor_us,
+        slow_us=row.slow_us,
+        check_only=not row.timings,
         gated=is_gated(row),
     )
 
 
 def replay(row: FuzzRow) -> str:
     command = ['cargo', 'run', '--release', '-p', 'repo-reaper-core', '--example', 'perf_fuzz', '--']
-    if row.get('capture', ''):
-        command += ['--replay', row['capture']]
+    capture = '' if row.capture is None else row.capture
+    if capture:
+        command += ['--replay', capture]
     else:
         # This depends on the generator being unchanged. Verify the digest.
-        small, large = row['bytes']
+        small, large = row.bytes
         command += [
             '--suite',
-            row['suite'],
+            row.suite,
             '--seed',
-            str(row['seed']),
+            str(row.seed),
             '--start',
-            str(row['id']),
+            str(row.id),
             '--cases',
             '1',
             '--small',
@@ -207,17 +203,17 @@ def replay(row: FuzzRow) -> str:
             '--large',
             str(large),
             '--top-n',
-            str(row['k']),
+            str(row.k),
         ]
-        command += ['--fields'] if row['mode'] == 'Ranked' else []
+        command += ['--fields'] if row.mode == 'Ranked' else []
     command += [
         '--samples',
-        str(row['samples']),
+        str(row.samples),
         '--factor',
-        str(row['factor']),
+        str(row.factor),
         '--floor-us',
-        str(row['floor_us']),
+        str(row.floor_us),
         '--slow-us',
-        str(row['slow_us']),
+        str(row.slow_us),
     ]
     return shlex.join(command + (['--deep'] if is_deep(row) else []))

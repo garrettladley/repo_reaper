@@ -5,9 +5,8 @@ import shlex
 import subprocess
 from collections.abc import Iterable
 from pathlib import Path
-from typing import TypedDict
 
-from benchmarks.common.data import checksums, parse_json, sha256
+from benchmarks.common.data import Record, checksums, parse_json, sha256
 from benchmarks.issues.models import Task
 
 RUN = '20250726_mini-v1.0.0_gpt-4.1-2025-04-14'
@@ -16,22 +15,19 @@ INSTANCE = r'[a-zA-Z0-9_.-]+__[a-zA-Z0-9_.-]+-\d+'
 DIGESTS = checksums(Path(__file__).with_suffix('.sha256').read_text().splitlines(), INSTANCE)
 
 
-class OptionalMessage(TypedDict, total=False):
-    role: str
-
-
-class Message(OptionalMessage):
+class Message(Record):
     content: str
+    role: str | None = None
 
 
-class Trace(TypedDict):
+class Trace(Record):
     instance_id: str
     messages: list[Message]
 
 
 def recorded_tasks(selected: Iterable[Task]) -> list[Task]:
-    verified = [task for task in selected if task['dataset'] == 'verified']
-    if any(task['id'] not in DIGESTS for task in verified):
+    verified = [task for task in selected if task.dataset == 'verified']
+    if any(task.id not in DIGESTS for task in verified):
         raise ValueError('missing trajectory in manifest')
     return verified
 
@@ -66,10 +62,10 @@ def checked(cache: Path, name: str, fetch: bool = False) -> list[Message]:
     if download:
         path.parent.mkdir(exist_ok=True, parents=True)
         path.write_bytes(raw)
-    trace = parse_json(Trace, raw)
-    if trace['instance_id'] != name:
+    trace = parse_json(Trace, raw, name)
+    if trace.instance_id != name:
         raise ValueError(f'unexpected instance for {name}')
-    return trace['messages']
+    return trace.messages
 
 
 def read_only(argv: list[str]) -> bool:
@@ -91,14 +87,15 @@ def pattern(args: list[str]) -> str | None:
     positional: list[str] = []
     tokens = iter(args)
     for token in tokens:
-        if token == '-e':
-            explicit.append(next(tokens, ''))
-        elif re.fullmatch('-[inrwREHFh]+', token) or token.startswith(('--exclude=', '--exclude-dir=')):
-            continue
-        elif token.startswith('-'):
-            return None
-        else:
-            positional.append(token)
+        match token:
+            case '-e':
+                explicit.append(next(tokens, ''))
+            case _ if re.fullmatch('-[inrwREHFh]+', token) or token.startswith(('--exclude=', '--exclude-dir=')):
+                continue
+            case _ if token.startswith('-'):
+                return None
+            case _:
+                positional.append(token)
     if len(explicit) > 1:
         return None
     word = next(iter(explicit or positional), '')
@@ -111,9 +108,9 @@ def probes(messages: Iterable[Message]) -> list[str]:
     """Take up to three distinct literals from the initial read-only prefix."""
     words: list[str] = []
     for message in messages:
-        if message.get('role') != 'assistant':
+        if message.role != 'assistant':
             continue
-        blocks = re.findall(r'\x60{3}bash[ \t]*\n(.*?)\x60{3}', message['content'], re.DOTALL)
+        blocks = re.findall(r'\x60{3}bash[ \t]*\n(.*?)\x60{3}', message.content, re.DOTALL)
         if len(blocks) != 1:
             break
         action = blocks[0].strip()
@@ -125,12 +122,13 @@ def probes(messages: Iterable[Message]) -> list[str]:
             break
         if not first or not all(map(read_only, rest)):
             break
-        if first[0] == 'grep':
-            word = pattern(first[1:])
-            if word is not None and word not in words:
-                words.append(word)
-                if len(words) == 3:
-                    break
-        elif not read_only(first):
-            break
+        if first[0] != 'grep':
+            if not read_only(first):
+                break
+            continue
+        word = pattern(first[1:])
+        if word is not None and word not in words:
+            words.append(word)
+            if len(words) == 3:
+                break
     return words

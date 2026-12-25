@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from verification.cli import command, fail
 from verification.verus import proofs
 from verification.verus.cases import MUTANTS, Mutant
 
@@ -74,9 +75,11 @@ def main() -> None:
                 failures += 1
                 print(f'FAIL  {mutant.name}: {error}', flush=True)
     if failures:
-        raise SystemExit(f'error: {failures} mutant checks failed')
+        fail(f'{failures} mutant checks failed')
     print('every mutant was rejected')
 
 
+app = command(main, __doc__)
+
 if __name__ == '__main__':
-    main()
+    app(prog_name='just verus mutants')

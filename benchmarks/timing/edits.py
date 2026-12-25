@@ -1,23 +1,28 @@
 """Measure the first fresh lookup after each small edit on a private generated tree."""
 
-import argparse
-import json
 import os
 import subprocess
 import tempfile
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Annotated, Literal
 
-from benchmarks.common.cli import BINARY, add_runs, positive
+import typer
+
+from benchmarks.common.cli import BINARY, Runs, command, emit
 from benchmarks.common.data import parse_json
 from benchmarks.common.process import Sample, alternate, measurement, run
 
+Scale = Literal['micro', 'small', 'medium', 'large', 'xl']
 
-class Args(argparse.Namespace):
+
+@dataclass(frozen=True)
+class Args:
     binary: str
     baseline: str | None
     generator: str
-    scale: str
+    scale: Scale
     seed: int
     runs: int
     edits: int
@@ -46,50 +51,50 @@ def collect(args: Args, directory: Path) -> None:
         for i, binary in enumerate(binary for binary in (args.baseline, args.binary) if binary is not None)
     ]
     samples: list[list[Sample]] = [[] for _ in commands]
-    for command in commands:
-        run(command)
+    for argv in commands:
+        run(argv)
     # Exercise both appearance and disappearance. Time the following edits only.
     for step in (1, 2):
         update(paths, step)
         expected = subprocess.check_output([args.binary, *lookup])
         if len(parse_json(list[object], expected)) != (1 if step == 1 else min(10, args.edits + 1)):
             raise ValueError('unexpected reference matches')
-        for command in commands:
-            if subprocess.check_output(command) != expected:
-                raise ValueError(f'{command[0]} disagrees with a fresh search at step {step}')
+        for argv in commands:
+            if subprocess.check_output(argv) != expected:
+                raise ValueError(f'{argv[0]} disagrees with a fresh search at step {step}')
     for turn in range(args.runs):
         update(paths, turn + 3)
         for i in alternate(range(len(commands)), turn):
             samples[i].append(run(commands[i]))
-    for i, (command, rows) in enumerate(zip(commands, samples, strict=True)):
+    for i, (argv, rows) in enumerate(zip(commands, samples, strict=True)):
         size = sum(p.stat().st_size for p in (directory / f'index{i}').rglob('*') if p.is_file())
-        print(
-            json.dumps(
-                dict(
-                    binary=command[0],
-                    scale=args.scale,
-                    seed=args.seed,
-                    edits=args.edits,
-                    cache_bytes=size,
-                    **measurement(rows),
-                )
+        emit(
+            dict(
+                binary=argv[0],
+                scale=args.scale,
+                seed=args.seed,
+                edits=args.edits,
+                cache_bytes=size,
+                **measurement(rows).dump(),
             )
         )
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--binary', default=str(BINARY))
-    parser.add_argument('--baseline')
-    parser.add_argument('--generator', default='target/release/repo-reaper-workload')
-    parser.add_argument('--scale', choices=('micro', 'small', 'medium', 'large', 'xl'), default='medium')
-    parser.add_argument('--seed', type=int, default=1592642302)
-    add_runs(parser)
-    parser.add_argument('--edits', type=positive, default=1)
-    args = parser.parse_args(namespace=Args())
+def main(
+    binary: Annotated[str, typer.Option()] = str(BINARY),
+    baseline: Annotated[str | None, typer.Option()] = None,
+    generator: Annotated[str, typer.Option()] = 'target/release/repo-reaper-workload',
+    scale: Annotated[Scale, typer.Option()] = 'medium',
+    seed: Annotated[int, typer.Option()] = 1592642302,
+    runs: Runs = 7,
+    edits: Annotated[int, typer.Option(min=1)] = 1,
+) -> None:
+    args = Args(binary, baseline, generator, scale, seed, runs, edits)
     with tempfile.TemporaryDirectory(dir='target') as temp:
         collect(args, Path(temp))
 
 
+app = command(main, __doc__)
+
 if __name__ == '__main__':
-    main()
+    app()

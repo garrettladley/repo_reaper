@@ -3,17 +3,16 @@
 import re
 from collections.abc import Iterable
 from pathlib import Path
-from typing import TypedDict
 
-from benchmarks.common.data import read_json
+from benchmarks.common.data import Record, read_json
 
 
-class Example(TypedDict):
+class Example(Record):
     query: str
     query_shape: str
 
 
-class Fixture(TypedDict):
+class Fixture(Record):
     local_root: str
     examples: list[Example]
 
@@ -26,9 +25,9 @@ def patterns(examples: Iterable[Example]) -> list[str]:
     """Vary regex shape using generated identifier queries. No relevance labels are read."""
     result: list[str] = []
     for item in examples:
-        if item['query_shape'] != 'identifier':
+        if item.query_shape != 'identifier':
             continue
-        match = re.fullmatch(r'where is ([a-z0-9_]+) defined', item['query'])
+        match = re.fullmatch(r'where is ([a-z0-9_]+) defined', item.query)
         if not match:
             raise ValueError('expected generated identifier queries')
         name = match[1]
@@ -42,5 +41,5 @@ def patterns(examples: Iterable[Example]) -> list[str]:
 
 
 def search_bank(fixture: Fixture, regex: bool) -> list[str]:
-    examples = fixture['examples']
-    return patterns(examples) if regex else [example['query'] for example in examples]
+    examples = fixture.examples
+    return patterns(examples) if regex else [example.query for example in examples]

@@ -8,8 +8,9 @@ import shutil
 import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import NamedTuple, NoReturn
+from typing import NamedTuple
 
+from verification.cli import fail, step
 from verification.download import verified_archive
 
 HERE = Path(__file__).resolve().parent
@@ -61,14 +62,6 @@ def tool_environment(base: Mapping[str, str]) -> dict[str, str]:
         PATH=os.pathsep.join([str(ELAN / 'bin'), base.get('PATH', os.defpath)]),
     )
     return env
-
-
-def step(message: str) -> None:
-    print(f'\n==> {message}', flush=True)
-
-
-def fail(message: str) -> NoReturn:
-    raise SystemExit(f'error: {message}')
 
 
 def attempt(

@@ -1,12 +1,41 @@
-"""Hashes and typed JSON input shared by every suite."""
+"""Hashes, and JSON records validated and serialized by Pydantic, shared by every suite.
+
+Validation of JSON is strict, as JSON types are: a string is never a number, and a boolean
+is never an integer. Unknown fields survive so that older and newer files stay readable, and
+optional fields that were never set stay absent when a record is written again.
+"""
 
 import hashlib
 import json
 import re
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator
 from functools import cache
 from pathlib import Path
-from typing import Literal, TypeIs, Union, cast, get_args, get_origin, get_type_hints, is_typeddict
+from typing import Any, cast
+
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
+from pydantic_core import ErrorDetails, to_json
+
+
+class Record(BaseModel):
+    """A JSON object. Optional fields default to None, and only fields that were set are written."""
+
+    model_config = ConfigDict(extra='allow', validate_assignment=True)
+
+    def has(self, name: str) -> bool:
+        """Return whether the field was present in the input or assigned since."""
+        return name in self.model_fields_set
+
+    def dump(self) -> dict[str, Any]:
+        """Return plain values for json.dumps, keeping floats such as inf as Python writes them."""
+        return self.model_dump(exclude_unset=True)
+
+
+def plain(value: object) -> object:
+    """Serialize records inside any JSON value. Used as the json.dumps fallback."""
+    if isinstance(value, BaseModel):
+        return value.model_dump(exclude_unset=True)
+    raise TypeError(f'{type(value).__name__} is not JSON serializable')
 
 
 def sha256(data: str | bytes) -> str:
@@ -23,7 +52,7 @@ def file_sha256(path: Path) -> str:
 
 def json_sha256(value: object) -> str:
     """Hash a JSON value independently of its key order."""
-    return sha256(json.dumps(value, sort_keys=True))
+    return sha256(json.dumps(value, sort_keys=True, default=plain))
 
 
 def checksums(lines: Iterable[str], name: str = r'[\w.-]+') -> dict[str, str]:
@@ -38,85 +67,59 @@ def checksums(lines: Iterable[str], name: str = r'[\w.-]+') -> dict[str, str]:
 
 
 @cache
-def fields(kind: type) -> tuple[frozenset[str], Mapping[str, object]]:
-    required = cast(frozenset[str], vars(kind)['__required_keys__'])
-    return required, get_type_hints(kind)
+def cached_adapter(kind: type) -> TypeAdapter[object]:
+    return TypeAdapter(kind)
 
 
-def is_json_object(value: object) -> TypeIs[dict[str, object]]:
-    return isinstance(value, dict) and all(isinstance(key, str) for key in value)
+def adapter[T](kind: type[T]) -> TypeAdapter[T]:
+    """Build each schema once. functools.cache would erase the type parameter."""
+    return cast(TypeAdapter[T], cached_adapter(kind))
 
 
-def convert(kind: object, value: object, where: str) -> object:
-    """Check one value against a scalar, container or TypedDict annotation."""
-    origin, args = get_origin(kind), get_args(kind)
-    if kind is object:
-        return value
-    if origin is Union:
-        if value is None and type(None) in args:
-            return None
-        options = [arg for arg in args if arg is not type(None)]
-        if len(options) != 1:
-            raise TypeError(f'only optional unions can be decoded, not {kind}')
-        return convert(options[0], value, where)
-    if origin is Literal:
-        if value in args:
-            return value
-    elif origin is list:
-        if isinstance(value, list):
-            return [convert(args[0], item, f'{where}[{i}]') for i, item in enumerate(value)]
-    elif origin is tuple:
-        if isinstance(value, (list, tuple)) and len(value) == len(args):
-            return tuple(
-                convert(arg, item, f'{where}[{i}]') for i, (arg, item) in enumerate(zip(args, value, strict=True))
-            )
-    elif origin is dict:
-        if isinstance(value, dict):
-            return {key: convert(args[1], item, f'{where}.{key}') for key, item in value.items()}
-    elif is_typeddict(kind):
-        if is_json_object(value):
-            required, hints = fields(kind)
-            missing = required - value.keys()
-            if missing:
-                raise ValueError(f'{where} is missing {", ".join(sorted(missing))}')
-            # Unknown fields survive so that older and newer files stay readable.
-            return {
-                key: convert(hints[key], item, f'{where}.{key}') if key in hints else item
-                for key, item in value.items()
-            }
-    elif kind is float:
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            return value
-    elif kind in (str, int, bool):
-        if type(value) is kind:
-            return value
-    else:
-        raise TypeError(f'cannot decode {kind}')
-    raise ValueError(f'{where} has an unexpected value of type {type(value).__name__}')
+def dumps(value: object, indent: int | None = None) -> str:
+    """Format JSON as json.dumps does, serializing records through Pydantic."""
+    return json.dumps(value, indent=indent, default=plain)
+
+
+def location(error: ErrorDetails) -> str:
+    """Render a field path such as lines[0][1], or nothing for the whole value."""
+    path = ''.join(f'[{part}]' if isinstance(part, int) else f'.{part}' for part in error['loc'])
+    return f'{path.removeprefix(".")}: ' if path else ''
+
+
+def explain(error: ValidationError, where: str) -> ValueError:
+    """Name the input and each invalid field with Pydantic's reason."""
+    return ValueError('; '.join(f'{where}: {location(e)}{e["msg"]}' for e in error.errors(include_url=False)))
+
+
+def parse_json[T](kind: type[T], raw: str | bytes, where: str = 'value') -> T:
+    """Validate one JSON document as the given type, or raise ValueError where it differs."""
+    try:
+        return adapter(kind).validate_json(raw, strict=True, extra='allow')
+    except ValidationError as error:
+        raise explain(error, where) from None
 
 
 def decode[T](kind: type[T], value: object, where: str = 'value') -> T:
-    """Return parsed JSON as the given type, or raise ValueError where it differs."""
-    return cast(T, convert(kind, value, where))
-
-
-def parse_json[T](kind: type[T], raw: str | bytes) -> T:
-    return decode(kind, json.loads(raw))
+    """Validate an already parsed JSON value exactly as if it were read from its JSON text."""
+    try:
+        raw = to_json(value)
+    except ValueError as error:
+        raise ValueError(f'{where} is not JSON: {error}') from None
+    return parse_json(kind, raw, where)
 
 
 def read_json[T](kind: type[T], path: Path) -> T:
-    return decode(kind, json.loads(path.read_bytes()), path.name)
+    return parse_json(kind, path.read_bytes(), path.name)
 
 
 def read_jsonl[T](kind: type[T], path: Path) -> Iterator[T]:
     """Decode each line and report the line number of a malformed row."""
     with path.open('rb') as stream:
         for number, line in enumerate(stream, 1):
-            try:
-                yield parse_json(kind, line)
-            except ValueError as error:
-                raise ValueError(f'{path}:{number}: {error}') from error
+            yield parse_json(kind, line, f'{path}:{number}')
 
 
 def encode_jsonl(rows: Iterable[object]) -> bytes:
-    return ''.join(json.dumps(row) + '\n' for row in rows).encode()
+    """Encode rows as json.dumps does, so that hashed request bytes stay reproducible."""
+    return ''.join(json.dumps(row, default=plain) + '\n' for row in rows).encode()

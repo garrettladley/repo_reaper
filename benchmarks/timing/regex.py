@@ -1,15 +1,15 @@
 """Measure ordered regex output under dense matches and large inputs."""
 
-import argparse
 import hashlib
-import json
 import subprocess
 import tempfile
 from collections.abc import Iterator, Sequence
 from pathlib import Path
-from typing import NamedTuple
+from typing import Annotated, NamedTuple
 
-from benchmarks.common.cli import BINARY, add_runs
+import typer
+
+from benchmarks.common.cli import BINARY, Runs, command, emit
 from benchmarks.common.process import Command, interleave
 
 
@@ -19,13 +19,6 @@ class Workload(NamedTuple):
     files: int
     chunks: Sequence[bytes]
     matches: int
-
-
-class Args(argparse.Namespace):
-    binary: str
-    baseline: str | None
-    runs: int
-    oversized: bool
 
 
 def warmup(command: Command) -> tuple[int, bytes]:
@@ -54,40 +47,37 @@ def workloads(oversized: bool) -> Iterator[Workload]:
     yield Workload('oversized-regex', 'βne+dle', 2, chunks, 2)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--binary', default=str(BINARY))
-    parser.add_argument('--baseline')
-    add_runs(parser)
-    parser.add_argument('--oversized', action='store_true', help='measure sparse matches past a 64 MiB read boundary')
-    args = parser.parse_args(namespace=Args())
-    for name, pattern, files, chunks, expected in workloads(args.oversized):
+def main(
+    binary: Annotated[str, typer.Option()] = str(BINARY),
+    baseline: Annotated[str | None, typer.Option()] = None,
+    runs: Runs = 7,
+    oversized: Annotated[
+        bool, typer.Option('--oversized', help='measure sparse matches past a 64 MiB read boundary')
+    ] = False,
+) -> None:
+    for name, pattern, files, chunks, expected in workloads(oversized):
         with tempfile.TemporaryDirectory(dir='target') as directory:
             for index in range(files):
                 with (Path(directory) / f'{index:02}.txt').open('wb') as file:
                     file.writelines(chunks)
-            commands = [
-                [binary, '-d', directory, 'regex', pattern]
-                for binary in (args.baseline, args.binary)
-                if binary is not None
-            ]
-            responses = [warmup(command) for command in commands]
+            commands = [[path, '-d', directory, 'regex', pattern] for path in (baseline, binary) if path is not None]
+            responses = [warmup(argv) for argv in commands]
             if responses[0][0] != expected or len(set(responses)) != 1:
                 raise ValueError(f'unexpected result count or changed output on {name} corpus')
-            for command, measures in zip(commands, interleave(commands, args.runs), strict=True):
-                print(
-                    json.dumps(
-                        dict(
-                            workload=name,
-                            binary=command[0],
-                            files=files,
-                            bytes=files * sum(map(len, chunks)),
-                            matches=expected,
-                            **measures,
-                        )
+            for argv, measures in zip(commands, interleave(commands, runs), strict=True):
+                emit(
+                    dict(
+                        workload=name,
+                        binary=argv[0],
+                        files=files,
+                        bytes=files * sum(map(len, chunks)),
+                        matches=expected,
+                        **measures.dump(),
                     )
                 )
 
 
+app = command(main, __doc__)
+
 if __name__ == '__main__':
-    main()
+    app()

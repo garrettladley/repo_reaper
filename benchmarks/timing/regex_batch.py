@@ -1,21 +1,21 @@
 """Time regex batches on a mixed fixture, including launch, output and exit."""
 
-import argparse
 import hashlib
-import json
 import subprocess
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
-from typing import IO, TypedDict
+from typing import IO, Annotated
 
-from benchmarks.common.cli import BINARY, add_runs, positive
-from benchmarks.common.data import encode_jsonl, parse_json, sha256
+import typer
+
+from benchmarks.common.cli import BINARY, Binary, Runs, command, emit
+from benchmarks.common.data import Record, encode_jsonl, parse_json, sha256
 from benchmarks.common.process import Command, Measurement, interleave
 from benchmarks.generated.fixture import Example, load_fixture
 
 
-class Output(TypedDict):
+class Output(Record):
     output_hash: str
     hits: int
     nonempty: int
@@ -27,24 +27,18 @@ class BatchRow(Output, Measurement):
     input_hash: str
 
 
-class Args(argparse.Namespace):
-    fixture: Path
-    binary: Path
-    baseline: Path | None
-    runs: int
-    count: int | None
-    patterns: Path | None
-
-
 def pattern(row: Example) -> str:
     """Search the selected fragment verbatim, including regex punctuation."""
-    text = row['query']
-    if row['query_shape'] == 'navigational':
-        if len(text) < 2 or text[0] != '"' or text[-1] != '"':
-            raise ValueError('expected a quoted navigational fragment')
-        text = text[1:-1]
-    elif row['query_shape'] != 'identifier':
-        raise ValueError('expected a mixed source query')
+    text = row.query
+    match row.query_shape:
+        case 'navigational':
+            if len(text) < 2 or text[0] != '"' or text[-1] != '"':
+                raise ValueError('expected a quoted navigational fragment')
+            text = text[1:-1]
+        case 'identifier':
+            pass
+        case _:
+            raise ValueError('expected a mixed source query')
     if not text:
         raise ValueError('empty probe')
     return ''.join(('\\' if c in r'\.+*?()|[]{}^$' else '') + c for c in text)
@@ -56,11 +50,11 @@ def payload(examples: Sequence[Example], count: int) -> bytes:
     return encode_jsonl(pattern(row) for row in examples[:count])
 
 
-def warmup(command: Command, source: IO[bytes], count: int) -> Output:
+def warmup(argv: Command, source: IO[bytes], count: int) -> Output:
     digest = hashlib.sha256()
     rows = hits = nonempty = 0
     source.seek(0)
-    with subprocess.Popen(command, stdin=source, stdout=subprocess.PIPE) as proc:
+    with subprocess.Popen(argv, stdin=source, stdout=subprocess.PIPE) as proc:
         assert proc.stdout
         for line in proc.stdout:
             values = parse_json(list[object], line)
@@ -69,7 +63,7 @@ def warmup(command: Command, source: IO[bytes], count: int) -> Output:
             nonempty += bool(values)
             hits += len(values)
         if proc.wait() or rows != count:
-            raise RuntimeError(f'incomplete batch from {command[0]}')
+            raise RuntimeError(f'incomplete batch from {argv[0]}')
     return Output(output_hash=digest.hexdigest(), hits=hits, nonempty=nonempty)
 
 
@@ -84,35 +78,38 @@ def benchmark(root: Path, queries: bytes, binaries: Sequence[Path], runs: int) -
     with tempfile.TemporaryFile() as source:
         source.write(queries)
         reference = warmup(commands[0], source, count)
-        for command in commands[1:]:
-            if warmup(command, source, count) != reference:
-                raise ValueError(f'changed regex output from {command[0]}')
+        for argv in commands[1:]:
+            if warmup(argv, source, count) != reference:
+                raise ValueError(f'changed regex output from {argv[0]}')
         samples = interleave(commands, runs, source.fileno(), first_byte=True)
     return [
-        BatchRow(binary=command[0], queries=count, input_hash=sha256(queries), **reference, **result)
-        for command, result in zip(commands, samples, strict=True)
+        BatchRow(binary=argv[0], queries=count, input_hash=sha256(queries), **reference.dump(), **result.dump())
+        for argv, result in zip(commands, samples, strict=True)
     ]
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('fixture', type=Path, help='mixed eval.json with a local_root')
-    parser.add_argument('--binary', type=Path, default=BINARY)
-    parser.add_argument('--baseline', type=Path)
-    add_runs(parser, 5)
-    group = parser.add_mutually_exclusive_group()
-    group.add_argument('--count', type=positive, help='take the first N probes in fixture order')
-    group.add_argument('--patterns', type=Path, help='alternate JSONL bank of regex strings')
-    args = parser.parse_args(namespace=Args())
-    fixture = load_fixture(args.fixture)
-    root = Path(fixture['local_root'])
+def main(
+    ctx: typer.Context,
+    fixture: Annotated[Path, typer.Argument(help='mixed eval.json with a local_root')],
+    binary: Binary = BINARY,
+    baseline: Annotated[Path | None, typer.Option()] = None,
+    runs: Runs = 5,
+    count: Annotated[int | None, typer.Option(min=1, help='take the first N probes in fixture order')] = None,
+    patterns: Annotated[Path | None, typer.Option(help='alternate JSONL bank of regex strings')] = None,
+) -> None:
+    if count is not None and patterns is not None:
+        ctx.fail('argument --patterns: not allowed with argument --count')
+    loaded = load_fixture(fixture)
+    root = Path(loaded.local_root)
     if not root.is_dir():
-        parser.error('fixture root does not exist')
-    examples = fixture['examples']
-    queries = args.patterns.read_bytes() if args.patterns else payload(examples, args.count or len(examples))
-    for row in benchmark(root, queries, [path for path in (args.baseline, args.binary) if path], args.runs):
-        print(json.dumps(row))
+        ctx.fail('fixture root does not exist')
+    examples = loaded.examples
+    queries = patterns.read_bytes() if patterns else payload(examples, count or len(examples))
+    for row in benchmark(root, queries, [path for path in (baseline, binary) if path], runs):
+        emit(row)
 
+
+app = command(main, __doc__)
 
 if __name__ == '__main__':
-    main()
+    app()

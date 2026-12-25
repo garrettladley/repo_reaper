@@ -7,7 +7,8 @@ import tempfile
 from pathlib import Path
 from typing import NamedTuple
 
-from verification.aeneas.tools import HERE, REPO, attempt, extract, fail, install_tools, lake_build, prepare_lake, step
+from verification.aeneas.tools import HERE, REPO, attempt, extract, install_tools, lake_build, prepare_lake
+from verification.cli import command, fail, step
 
 KERNEL = Path('crates/postings-kernel')
 LEAN_PROJECT = 'PostingsKernel.lean', 'lakefile.toml', 'lake-manifest.json', 'lean-toolchain'
@@ -81,7 +82,7 @@ def failed_theorems(log: str, proofs: str) -> set[str]:
     # A missing definition also fails inside the proofs, but tests none of them.
     if missing := re.search(r'^.*error.*unknown (?:identifier|constant).*', log, re.IGNORECASE | re.MULTILINE):
         raise ValueError(f'a definition went missing, so no proof was tested: {missing[0]}')
-    failed = set()
+    failed: set[str] = set()
     for error in re.findall('^error: .*', log, re.MULTILINE):
         if at := re.match(r'error: PostingsKernel/Proofs\.lean:(\d+):', error):
             above = '\n'.join(proofs.splitlines()[: int(at[1])])
@@ -89,7 +90,8 @@ def failed_theorems(log: str, proofs: str) -> set[str]:
             if not theorems:
                 raise ValueError(f'failed before the first theorem: {error}')
             failed.add(theorems[-1])
-        elif error not in ('error: build failed', 'error: Lean exited with code 1'):
+            continue
+        if error not in ('error: build failed', 'error: Lean exited with code 1'):
             raise ValueError(f'failed outside the proofs: {error}')
     return failed
 
@@ -180,5 +182,7 @@ def main() -> None:
     step('all mutants killed')
 
 
+app = command(main, __doc__)
+
 if __name__ == '__main__':
-    main()
+    app(prog_name='just aeneas mutants')

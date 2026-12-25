@@ -1,11 +1,10 @@
 """Run one binary, or a candidate and its reference, over the same selected tasks."""
 
-import json
-import sys
 from contextlib import ExitStack
 from dataclasses import replace
-from typing import IO, NamedTuple
+from typing import NamedTuple, TextIO
 
+from benchmarks.common.cli import emit, err, progress
 from benchmarks.common.data import file_sha256, read_jsonl
 from benchmarks.common.process import alternate
 from benchmarks.issues.corpus import CORPUS_POLICY, evaluation_tree
@@ -17,29 +16,29 @@ class OpenRun(NamedTuple):
     job: RunConfig
     tag: str
     previous: dict[str, Row]
-    output: IO[str]
+    output: TextIO
 
 
 def read_previous(job: RunConfig, tag: str, selected: list[Task]) -> dict[str, Row]:
     """Load rows to resume, refusing any that used other settings."""
     previous: dict[str, Row] = {}
     for row in read_jsonl(Row, job.output):
-        if (row.get('binary'), row.get('algo'), row.get('split')) != (tag, job.algo, job.split):
+        if (row.binary, row.algo, row.split) != (tag, job.algo, job.split):
             raise ValueError('resume requires the same binary, algorithm and split')
-        if row.get('mode', 'run') != job.action:
+        if ('run' if row.mode is None else row.mode) != job.action:
             raise ValueError('different evaluation mode')
-        if job.action == 'run' and row.get('corpus_policy') != CORPUS_POLICY:
+        if job.action == 'run' and row.corpus_policy != CORPUS_POLICY:
             raise ValueError('different corpus policy, use a fresh output')
-        if row.get('probes', 'fixed') != job.probes:
+        if ('fixed' if row.probes is None else row.probes) != job.probes:
             raise ValueError('different agent probe strategy')
-        if row.get('transport', 'lines') != job.transport:
+        if ('lines' if row.transport is None else row.transport) != job.transport:
             raise ValueError('different agent input format')
-        if row.get('lines') != job.lines or row.get('context_lines') != job.context_lines:
+        if row.lines != job.lines or row.context_lines != job.context_lines:
             raise ValueError('different passage budget')
-        if row['id'] in previous:
+        if row.id in previous:
             raise ValueError('duplicate task in previous run')
-        previous[row['id']] = row
-    if not previous.keys() <= {task['id'] for task in selected}:
+        previous[row.id] = row
+    if not previous.keys() <= {task.id for task in selected}:
         raise ValueError('incompatible task list')
     return previous
 
@@ -61,32 +60,35 @@ def run(config: RunConfig, selected: list[Task]) -> None:
     for job in jobs:
         if not job.resume and job.output.exists():
             raise FileExistsError(job.output)
-    with ExitStack() as streams:
+    with ExitStack() as streams, progress() as bar:
         runs = [open_run(job, selected, streams) for job in jobs]
+        counter = bar.add_task('tasks', total=len(selected))
         for turn, task in enumerate(selected):
-            # A paired direct run shares one selector, even if the reference
-            # predates suggestion support or has different heuristics.
-            shared = select(config, task) if config.action == 'run' and config.probes != 'fixed' else None
-            pending = []
-            for current in runs:
-                old = current.previous.get(task['id'])
-                if old is None:
-                    pending.append(current)
-                elif (
-                    old['base'] != task['base']
-                    or old['query_hash'] != (shared or select(current.job, task)).fingerprint
-                ):
-                    raise ValueError('cannot resume a different benchmark')
-            if not pending:
-                continue
-            with evaluation_tree(config.cache, task, config.transient) as dest:
-                probes = direct_probes(dest / 'tree', shared) if shared else None
-                for job, tag, _, stream in alternate(pending, turn):
-                    row = (
-                        evaluate_agent(job, task, dest)
-                        if job.action == 'agent'
-                        else evaluate_direct(job, task, dest, probes)
-                    )
-                    row['binary'] = tag
-                    print(json.dumps(row), file=stream, flush=True)
-                    print(task['id'], job.output.name, f'{row["seconds"]:.3f}s', file=sys.stderr, flush=True)
+            run_task(config, runs, task, turn)
+            # Redraw only between tasks, never while a search is timed.
+            bar.advance(counter)
+            bar.refresh()
+
+
+def run_task(config: RunConfig, runs: list[OpenRun], task: Task, turn: int) -> None:
+    """Score one task with every output that lacks it, sharing one tree."""
+    # A paired direct run shares one selector, even if the reference
+    # predates suggestion support or has different heuristics.
+    shared = select(config, task) if config.action == 'run' and config.probes != 'fixed' else None
+    pending = []
+    for current in runs:
+        old = current.previous.get(task.id)
+        if old is None:
+            pending.append(current)
+            continue
+        if old.base != task.base or old.query_hash != (shared or select(current.job, task)).fingerprint:
+            raise ValueError('cannot resume a different benchmark')
+    if not pending:
+        return
+    with evaluation_tree(config.cache, task, config.transient) as dest:
+        probes = direct_probes(dest / 'tree', shared) if shared else None
+        for job, tag, _, stream in alternate(pending, turn):
+            row = evaluate_agent(job, task, dest) if job.action == 'agent' else evaluate_direct(job, task, dest, probes)
+            row.binary = tag
+            emit(row, file=stream, flush=True)
+            err.print(task.id, job.output.name, f'{row.seconds:.3f}s')

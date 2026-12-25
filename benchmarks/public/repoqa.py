@@ -22,9 +22,7 @@ a budget ends that prefix. Coverage counts distinct target lines, including
 blank ones. Half requires at least 50% and full requires every line.
 """
 
-import argparse
 import gzip
-import json
 import sys
 import tempfile
 from collections import Counter
@@ -32,18 +30,21 @@ from collections.abc import Callable, Collection, Iterable, Sequence
 from contextlib import nullcontext
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Annotated, Literal
 
-from benchmarks.common.data import decode, json_sha256, parse_json, read_json, sha256
+import typer
+
+from benchmarks.common.cli import emit, fail, group
+from benchmarks.common.data import Record, decode, dumps, json_sha256, parse_json, read_json, sha256
 
 BUDGETS = (2000, 8000)
 PASSAGES = 50
 Files = dict[str, str]
-Prediction = dict[str, object]
+Status = Literal['complete', 'incomplete', 'error']
 TokenCounter = Callable[[str], int]
 
 
-class Task(TypedDict):
+class Task(Record):
     id: str
     language: str
     root: str
@@ -53,84 +54,101 @@ class Task(TypedDict):
     end: int
 
 
-class RequiredNeedle(TypedDict):
-    path: str
-    description: str
+class Request(Record):
+    """The only fields that a search may read."""
+
+    id: str
+    language: str
+    query: str
+    root: str
 
 
-class Needle(RequiredNeedle, total=False):
+class Needle(Record):
     """A target function, located by lines or by bytes depending on the release."""
 
-    start_line: int
-    end_line: int
-    start_byte: int
-    end_byte: int
+    path: str
+    description: str
+    start_line: int | None = None
+    end_line: int | None = None
+    start_byte: int | None = None
+    end_byte: int | None = None
 
 
-class Repository(TypedDict):
+class Repository(Record):
     repo: str
     content: Files
     needles: list[Needle]
 
 
-class Pins(TypedDict):
+class Pins(Record):
     sources: dict[str, str]
     queries: dict[str, str]
 
 
-class Snapshot(TypedDict):
+class Snapshot(Record):
     root: str
     sha256: str
 
 
-class Manifest(TypedDict):
+class Manifest(Record):
     dataset_sha256: str
     queries_sha256: str
     repositories: list[Snapshot]
 
 
-class Passage(TypedDict):
+class Passage(Record):
     path: str
     start: int
     end: int
     content: str
 
 
-class Coverage(TypedDict):
+class Prediction(Record):
+    """One submitted search. Results are checked passage by passage while scoring."""
+
+    id: str
+    status: Status = 'complete'
+    results: list[object] | None = None
+
+
+class Coverage(Record):
     tokens: int
     coverage: float
     half: bool
     full: bool
 
 
-class Score(TypedDict):
+class Score(Record):
     dataset: str
     id: str
     language: str
-    status: str
+    status: Status
     rank: int | None
     hits: dict[str, Coverage]
 
 
-class Args(argparse.Namespace):
-    command: Literal['prepare', 'score']
-    dataset: Path
-    cache: Path
-    order: Path | None
-    pins: Path | None
-    results: Path | None
-    ids: Path | None
-    language: list[str] | None
+class Aggregate(Record):
+    n: int
+    statuses: dict[str, int]
+    errors: int
+    incomplete: int
+    mrr10: float
+    hit1: float
+    hit5: float
+    hit10: float
+    hit100: float
+    half2000: float
+    half8000: float
+    full8000: float
 
 
-def request(task: Task, cache: Path) -> dict[str, str]:
-    """The only fields that a search may read."""
-    return {
-        'id': task['id'],
-        'language': task['language'],
-        'query': task['query'],
-        'root': str(cache / 'corpus' / task['root']),
-    }
+class Summary(Record):
+    summary: Aggregate
+    by_language: dict[str, Aggregate]
+
+
+def request(task: Task, cache: Path) -> Request:
+    return Request(id=task.id, language=task.language, query=task.query, root=str(cache / 'corpus' / task.root))
 
 
 def relative_path(name: str) -> str:
@@ -148,15 +166,15 @@ def source_lines(text: str) -> list[str]:
 
 def target_span(needle: Needle, text: str) -> tuple[int, int]:
     # Both release coordinate systems are zero-based and half-open.
-    if 'start_line' in needle or 'end_line' in needle:
-        start, end = needle['start_line'], needle['end_line']
+    if needle.start_line is not None or needle.end_line is not None:
+        start, end = needle.start_line, needle.end_line
         size = text.count('\n') + int(bool(text) and not text.endswith('\n'))
-        if not 0 <= start < end <= size:
+        if start is None or end is None or not 0 <= start < end <= size:
             raise ValueError('invalid target line range')
         return start + 1, end
     data = text.encode()
-    start, end = needle['start_byte'], needle['end_byte']
-    if not 0 <= start < end <= len(data):
+    start, end = needle.start_byte, needle.end_byte
+    if start is None or end is None or not 0 <= start < end <= len(data):
         raise ValueError('invalid target byte range')
     data[start:end].decode()
     return data.count(b'\n', 0, start) + 1, data.count(b'\n', 0, end - 1) + 1
@@ -169,19 +187,19 @@ def parse_release(
     tasks: dict[str, Task] = {}
     for language, repos in data.items():
         for repo in repos:
-            owner, name = repo['repo'].rstrip('/').removesuffix('.git').split('/')[-2:]
+            owner, name = repo.repo.rstrip('/').removesuffix('.git').split('/')[-2:]
             scope = relative_path(f'{language}-{owner}__{name}')
             if '/' in scope or scope in snapshots:
                 raise ValueError(f'invalid or duplicate scope {scope}')
-            files = repo['content']
+            files = repo.content
             for path in files:
                 if path != relative_path(path):
                     raise ValueError(f'invalid source {path!r}')
             snapshots[scope] = files
-            for index, needle in enumerate(repo['needles']):
+            for index, needle in enumerate(repo.needles):
                 ident = f'{scope}-{index:02d}'
-                path = relative_path(needle['path'])
-                query = needle['description']
+                path = relative_path(needle.path)
+                query = needle.description
                 if not query.strip():
                     raise ValueError(f'empty description for {ident}')
                 start, end = target_span(needle, files[path])
@@ -203,10 +221,10 @@ def prepare(dataset: Path, cache: Path, order: Sequence[str] | None = None, pins
     snapshots, tasks = parse_release(parse_json(dict[str, list[Repository]], content), order)
     hashes = {scope: json_sha256(files) for scope, files in snapshots.items()}
     if pins is not None:
-        if hashes != pins['sources']:
+        if hashes != pins.sources:
             raise ValueError('release differs from pinned source hashes')
-        queries = {task['id']: sha256(task['query']) for task in tasks}
-        for ident, expected in pins['queries'].items():
+        queries = {task.id: sha256(task.query) for task in tasks}
+        for ident, expected in pins.queries.items():
             if queries.get(ident) != expected:
                 raise ValueError(f'query differs from pin for {ident}')
     manifest = Manifest(
@@ -229,8 +247,8 @@ def prepare(dataset: Path, cache: Path, order: Sequence[str] | None = None, pins
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 with dest.open('xb') as f:
                     f.write(text.encode())
-        (staging / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
-        (staging / 'queries.json').write_text(json.dumps(tasks), encoding='utf-8')
+        (staging / 'manifest.json').write_text(dumps(manifest), encoding='utf-8')
+        (staging / 'queries.json').write_text(dumps(tasks), encoding='utf-8')
         staging.rename(cache)
     return tasks
 
@@ -238,12 +256,12 @@ def prepare(dataset: Path, cache: Path, order: Sequence[str] | None = None, pins
 def load_cache(cache: Path) -> tuple[list[Task], dict[str, Files]]:
     manifest = read_json(Manifest, cache / 'manifest.json')
     tasks = read_json(list[Task], cache / 'queries.json')
-    if json_sha256(tasks) != manifest['queries_sha256']:
+    if json_sha256(tasks) != manifest.queries_sha256:
         raise ValueError('cached tasks have changed')
     sources = {}
     corpus = cache / 'corpus'
-    for repo in manifest['repositories']:
-        scope = relative_path(repo['root'])
+    for repo in manifest.repositories:
+        scope = relative_path(repo.root)
         root = corpus / scope
         if '/' in scope or corpus.is_symlink() or root.is_symlink():
             raise ValueError(f'invalid cached root {scope}')
@@ -253,7 +271,7 @@ def load_cache(cache: Path) -> tuple[list[Task], dict[str, Files]]:
                 raise ValueError(f'unexpected symlink {entry}')
             if entry.is_file():
                 files[str(entry.relative_to(root))] = entry.read_bytes().decode()
-        if json_sha256(files) != repo['sha256']:
+        if json_sha256(files) != repo.sha256:
             raise ValueError(f'source snapshot changed for {scope}')
         sources[scope] = files
     return tasks, sources
@@ -280,16 +298,16 @@ def token_counter() -> TokenCounter:
 
 def passage_lines(passage: Passage, root: Path, files: Files, lines: dict[str, list[str]]) -> tuple[str, range]:
     """Check a passage against its source and return the file and lines that it shows."""
-    path = Path(passage['path'])
+    path = Path(passage.path)
     name = relative_path(str(path.relative_to(root) if path.is_absolute() else path))
     if name not in files:
         raise ValueError(f'path outside snapshot {name!r}')
     if name not in lines:
         lines[name] = source_lines(files[name])
-    start, end = passage['start'], passage['end']
+    start, end = passage.start, passage.end
     if not 1 <= start <= end <= len(lines[name]):
         raise ValueError(f'invalid passage bounds in {name}')
-    actual = passage['content'].replace('\r\n', '\n')
+    actual = passage.content.replace('\r\n', '\n')
     expected = ''.join(lines[name][start - 1 : end])
     # A renderer may add or omit the terminator of the last returned line.
     alternate = expected[:-1] if expected.endswith('\n') else expected + '\n'
@@ -300,11 +318,13 @@ def passage_lines(passage: Passage, root: Path, files: Files, lines: dict[str, l
 
 def score_task(task: Task, root: Path, files: Files, prediction: Prediction, count_tokens: TokenCounter) -> Score:
     """Charge each source coordinate once, stopping each prefix at its first overflow."""
-    status = prediction.get('status', 'complete')
-    if not isinstance(status, str) or status not in ('complete', 'incomplete', 'error'):
-        raise ValueError(f'invalid status for {task["id"]}')
-    passages = [] if status == 'error' else decode(list[object], prediction['results'], f'results for {task["id"]}')
-    total = task['end'] - task['start'] + 1
+    status = prediction.status
+    passages: list[object] = []
+    if status != 'error':
+        if prediction.results is None:
+            raise ValueError(f'missing results for {task.id}')
+        passages = prediction.results
+    total = task.end - task.start + 1
     used = covered = 0
     hits: dict[str, Coverage] = {}
     lines: dict[str, list[str]] = {}
@@ -331,30 +351,30 @@ def score_task(task: Task, root: Path, files: Files, prediction: Prediction, cou
                 record(BUDGETS[len(hits)])
             if len(hits) < len(BUDGETS):
                 used += cost
-                if path == task['path'] and task['start'] <= number <= task['end']:
+                if path == task.path and task.start <= number <= task.end:
                     covered += 1
     for budget in BUDGETS[len(hits) :]:
         record(budget)
     return Score(
         dataset='repoqa',
-        id=task['id'],
-        language=task['language'],
+        id=task.id,
+        language=task.language,
         status=status,
-        rank=ranks.get(task['path']),
+        rank=ranks.get(task.path),
         hits=hits,
     )
 
 
 def select(tasks: list[Task], ids: Sequence[str] | None = None, languages: Collection[str] | None = None) -> list[Task]:
     if ids is not None:
-        if len(ids) != len(set(ids)) or set(ids) - {task['id'] for task in tasks}:
+        if len(ids) != len(set(ids)) or set(ids) - {task.id for task in tasks}:
             raise ValueError('selection must contain distinct known task IDs')
         wanted = set(ids)
-        tasks = [task for task in tasks if task['id'] in wanted]
+        tasks = [task for task in tasks if task.id in wanted]
     if languages is not None:
-        if set(languages) - {task['language'] for task in tasks}:
+        if set(languages) - {task.language for task in tasks}:
             raise ValueError('unknown language in selection')
-        tasks = [task for task in tasks if task['language'] in languages]
+        tasks = [task for task in tasks if task.language in languages]
     if not tasks:
         raise ValueError('empty selection')
     return tasks
@@ -368,86 +388,116 @@ def score(
     languages: Collection[str] | None = None,
 ) -> list[Score]:
     tasks, snapshots = load_cache(cache)
-    expected = {task['id'] for task in tasks}
-    selected = {t['id']: t for t in select(tasks, ids, languages)}
+    expected = {task.id for task in tasks}
+    selected = {t.id: t for t in select(tasks, ids, languages)}
     received: dict[str, Score] = {}
     for row in predictions:
-        ident = decode(str, row['id'], 'id')
+        ident = row.id
         if ident not in expected:
             raise ValueError(f'unknown or duplicate prediction {ident!r}')
         expected.remove(ident)
         if ident in selected:
             task = selected[ident]
-            received[ident] = score_task(
-                task, cache / 'corpus' / task['root'], snapshots[task['root']], row, count_tokens
-            )
+            received[ident] = score_task(task, cache / 'corpus' / task.root, snapshots[task.root], row, count_tokens)
     for ident in expected.intersection(selected):
         task = selected[ident]
-        received[ident] = score_task(
-            task, cache / 'corpus' / task['root'], snapshots[task['root']], {'status': 'error'}, count_tokens
-        )
+        missing = Prediction(id=ident, status='error')
+        received[ident] = score_task(task, cache / 'corpus' / task.root, snapshots[task.root], missing, count_tokens)
     return [received[ident] for ident in selected]
 
 
-def aggregate(rows: Sequence[Score]) -> dict[str, object]:
+def aggregate(rows: Sequence[Score]) -> Aggregate:
     n = len(rows)
-    statuses = Counter(row['status'] for row in rows)
-    ranks = [row['rank'] for row in rows if row['rank'] is not None]
-    result: dict[str, object] = {
-        'n': n,
-        'statuses': dict(statuses),
-        'errors': statuses['error'],
-        'incomplete': statuses['incomplete'],
-        'mrr10': sum(1 / rank for rank in ranks if rank <= 10) / n,
-    }
-    for cutoff in (1, 5, 10, 100):
-        result[f'hit{cutoff}'] = sum(rank <= cutoff for rank in ranks) / n
-    for budget in ('2000', '8000'):
-        result['half' + budget] = sum(row['hits'][budget]['half'] for row in rows) / n
-    result['full8000'] = sum(row['hits']['8000']['full'] for row in rows) / n
-    return result
+    statuses = Counter(row.status for row in rows)
+    ranks = [row.rank for row in rows if row.rank is not None]
+
+    def hit(cutoff: int) -> float:
+        return sum(rank <= cutoff for rank in ranks) / n
+
+    def half(budget: str) -> float:
+        return sum(row.hits[budget].half for row in rows) / n
+
+    return Aggregate(
+        n=n,
+        statuses=dict(statuses),
+        errors=statuses['error'],
+        incomplete=statuses['incomplete'],
+        mrr10=sum(1 / rank for rank in ranks if rank <= 10) / n,
+        hit1=hit(1),
+        hit5=hit(5),
+        hit10=hit(10),
+        hit100=hit(100),
+        half2000=half('2000'),
+        half8000=half('8000'),
+        full8000=sum(row.hits['8000'].full for row in rows) / n,
+    )
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    commands = parser.add_subparsers(dest='command', required=True)
-    prep = commands.add_parser('prepare')
-    prep.add_argument('dataset', type=Path)
-    prep.add_argument('cache', type=Path)
-    prep.add_argument('--order', type=Path)
-    prep.add_argument('--pins', type=Path)
-    evaluate = commands.add_parser('score')
-    evaluate.add_argument('cache', type=Path)
-    evaluate.add_argument('results', nargs='?', type=Path)
-    for command in (prep, evaluate):
-        subset = command.add_mutually_exclusive_group()
-        subset.add_argument('--ids', type=Path)
-        subset.add_argument('--language', action='append')
-    args = parser.parse_args(namespace=Args())
-    cache = args.cache.resolve()
+Errors = (ValueError, KeyError, TypeError, OSError, RuntimeError)
+SETTINGS: dict[str, object] = {'help_option_names': ['-h', '--help']}
+Ids = Annotated[Path | None, typer.Option('--ids', metavar='FILE', help='JSON array of task IDs to select')]
+Languages = Annotated[
+    list[str] | None, typer.Option('--language', metavar='NAME', help='select a language, repeatable')
+]
+app = group(__doc__)
+
+
+def selection(ctx: typer.Context, ids: Path | None, languages: list[str] | None) -> list[str] | None:
+    if ids is not None and languages is not None:
+        ctx.fail('--ids and --language are mutually exclusive')
+    return read_json(list[str], ids) if ids else None
+
+
+@app.command('prepare', context_settings=SETTINGS)
+def prepare_command(
+    ctx: typer.Context,
+    dataset: Path,
+    cache: Path,
+    order: Annotated[Path | None, typer.Option()] = None,
+    pins: Annotated[Path | None, typer.Option()] = None,
+    ids: Ids = None,
+    language: Languages = None,
+) -> None:
+    cache = cache.resolve()
     try:
-        ids = read_json(list[str], args.ids) if args.ids else None
-        if args.command == 'prepare':
-            order = read_json(list[str], args.order) if args.order else None
-            pins = read_json(Pins, args.pins) if args.pins else None
-            tasks = prepare(args.dataset, cache, order, pins)
-            for task in select(tasks, ids, args.language):
-                print(json.dumps(request(task, cache)))
-        else:
-            source = args.results
-            with (
-                nullcontext(sys.stdin) if source is None or source == Path('-') else source.open(encoding='utf-8')
-            ) as stream:
-                predictions = (parse_json(Prediction, line) for line in stream if line.strip())
-                rows = score(cache, predictions, token_counter(), ids, args.language)
-            for row in rows:
-                print(json.dumps(row))
-            languages = sorted({row['language'] for row in rows})
-            groups = {lang: aggregate([row for row in rows if row['language'] == lang]) for lang in languages}
-            print(json.dumps({'summary': aggregate(rows), 'by_language': groups}), file=sys.stderr)
-    except (ValueError, KeyError, TypeError, OSError, RuntimeError) as exc:
-        parser.error(str(exc))
+        selected = selection(ctx, ids, language)
+        tasks = prepare(
+            dataset,
+            cache,
+            read_json(list[str], order) if order else None,
+            read_json(Pins, pins) if pins else None,
+        )
+        for task in select(tasks, selected, language):
+            emit(request(task, cache))
+    except Errors as error:
+        fail(str(error), code=2)
+
+
+@app.command('score', context_settings=SETTINGS)
+def score_command(
+    ctx: typer.Context,
+    cache: Path,
+    results: Annotated[Path | None, typer.Argument()] = None,
+    ids: Ids = None,
+    language: Languages = None,
+) -> None:
+    cache = cache.resolve()
+    try:
+        selected = selection(ctx, ids, language)
+        # Standard input stays open for the caller.
+        with (
+            nullcontext(sys.stdin) if results is None or results == Path('-') else results.open(encoding='utf-8')
+        ) as stream:
+            predictions = (parse_json(Prediction, line) for line in stream if line.strip())
+            rows = score(cache, predictions, token_counter(), selected, language)
+        for row in rows:
+            emit(row)
+        languages = sorted({row.language for row in rows})
+        groups = {lang: aggregate([row for row in rows if row.language == lang]) for lang in languages}
+        emit(Summary(summary=aggregate(rows), by_language=groups), file=sys.stderr)
+    except Errors as error:
+        fail(str(error), code=2)
 
 
 if __name__ == '__main__':
-    main()
+    app()

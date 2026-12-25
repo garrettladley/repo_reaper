@@ -1,18 +1,17 @@
 """Check the crates/postings-kernel proofs."""
 
-import argparse
 import difflib
 import tempfile
 from pathlib import Path
+from typing import Annotated
 
-from verification.aeneas.tools import HERE, REPO, extract, fail, install_tools, lake_build, prepare_lake, step
+import typer
+
+from verification.aeneas.tools import HERE, REPO, extract, install_tools, lake_build, prepare_lake
+from verification.cli import command, fail, step
 
 GENERATED = HERE / 'PostingsKernel/Generated.lean'
 THEOREMS = 'intersect_spec', 'union_spec'
-
-
-class Args(argparse.Namespace):
-    update: bool
 
 
 def stale_diff(checked_in: str, generated: str) -> str:
@@ -26,6 +25,12 @@ def stale_diff(checked_in: str, generated: str) -> str:
     )
 
 
+def require_fresh(generated: str) -> None:
+    if diff := stale_diff(GENERATED.read_text(encoding='utf-8'), generated):
+        print(diff, flush=True)
+        fail('PostingsKernel/Generated.lean is stale: run just aeneas proofs --update and repair the proofs')
+
+
 def missing_axiom_reports(log: str) -> list[str]:
     """Theorems that the build did not report as using only Lean's standard axioms."""
     return [
@@ -36,20 +41,16 @@ def missing_axiom_reports(log: str) -> list[str]:
     ]
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(prog='just aeneas proofs', description=__doc__)
-    parser.add_argument('--update', action='store_true', help='regenerate the Lean first')
-    args = parser.parse_args(namespace=Args())
+def main(update: Annotated[bool, typer.Option('--update', help='regenerate the Lean first')] = False) -> None:
     install_tools()
 
     step('translating crates/postings-kernel to Lean')
     with tempfile.TemporaryDirectory() as work:
         generated = extract(REPO, Path(work), '--locked')
-    if args.update:
+    if update:
         GENERATED.write_text(generated, encoding='utf-8')
-    elif diff := stale_diff(GENERATED.read_text(encoding='utf-8'), generated):
-        print(diff, flush=True)
-        fail('PostingsKernel/Generated.lean is stale: run just aeneas proofs --update and repair the proofs')
+    else:
+        require_fresh(generated)
 
     step('fetching Lean dependencies')
     prepare_lake()
@@ -62,5 +63,7 @@ def main() -> None:
         fail(f'no axiom report for {", ".join(missing)}')
 
 
+app = command(main, __doc__)
+
 if __name__ == '__main__':
-    main()
+    app(prog_name='just aeneas proofs')

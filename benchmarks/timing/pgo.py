@@ -1,16 +1,17 @@
 """Build paired release binaries. Train on a separate, deterministic synthetic tree."""
 
-import argparse
-import json
 import os
 import shutil
 import subprocess
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import NamedTuple
+from typing import Annotated, Literal, NamedTuple
 
-from benchmarks.common.data import encode_jsonl, file_sha256, parse_json, sha256
+import typer
+
+from benchmarks.common.cli import command, out
+from benchmarks.common.data import dumps, encode_jsonl, file_sha256, parse_json, sha256
 from benchmarks.generated.fixture import Fixture, load_fixture, patterns
 
 TRAIN_SEED = 0xCAFEF00D
@@ -27,17 +28,9 @@ class Request(NamedTuple):
     responses: int = 1
 
 
-class Args(argparse.Namespace):
-    work: Path
-    build_dir: Path
-    profdata: Path | None
-    scale: str
-    minimal: bool
-
-
 def requests(fixture: Fixture, index: Path) -> Iterator[Request]:
-    examples = fixture['examples']
-    queries = [row['query'] for row in examples]
+    examples = fixture.examples
+    queries = [row.query for row in examples]
     regexes = patterns(examples)
     needle = regexes[0]
     issue = f'Unexpected status from `{needle}`\nRetry after a failed job returns an old status.'
@@ -56,7 +49,7 @@ def requests(fixture: Fixture, index: Path) -> Iterator[Request]:
     yield Request('regex-batch', ['regex', '--batch'], encode_jsonl(regexes), len(regexes))
     probe = ['rg', '--no-config', '--no-ignore', '--threads=1', '-F', '-e', 'status']
     for name, flags, mode in [('paths', ['-l', '-0'], '--paths0'), ('matches', ['--json', '-C', '2'], '--stdin')]:
-        data = subprocess.check_output([*probe, *flags, '.'], cwd=fixture['local_root'])
+        data = subprocess.check_output([*probe, *flags, '.'], cwd=fixture.local_root)
         yield Request(name, [mode, '--json', 'order status job'], data)
 
 
@@ -69,7 +62,7 @@ def exercise(binary: Path, fixture: Fixture, cache: Path, env: Mapping[str, str]
         proc = subprocess.run(
             [str(binary), *args],
             input=data,
-            cwd=fixture['local_root'],
+            cwd=fixture.local_root,
             env=env,
             stdout=subprocess.PIPE,
             check=True,
@@ -95,16 +88,18 @@ def validate(replies: Replies) -> None:
 class Builder:
     """Compile the CLI into a shared target directory and record each stage in a report."""
 
-    def __init__(self, args: Args, env: dict[str, str], report: dict[str, object]) -> None:
-        self.work = args.work.resolve()
-        self.minimal = args.minimal
-        self.build_dir = args.build_dir.resolve()
+    def __init__(
+        self, work: Path, build_dir: Path, minimal: bool, env: dict[str, str], report: dict[str, object]
+    ) -> None:
+        self.work = work.resolve()
+        self.minimal = minimal
+        self.build_dir = build_dir.resolve()
         self.host = subprocess.check_output(['rustc', '--print', 'host-tuple'], text=True).strip()
         self.env = env
         self.report = report
 
     def build(self, name: str, flags: Sequence[str] = ()) -> Path:
-        print(f'Building {name}', flush=True)
+        out.print(f'Building {name}')
         start = time.monotonic()
         command = [
             'cargo',
@@ -142,31 +137,33 @@ class Builder:
         return load_fixture(directory / 'eval.json')
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('work', type=Path, help='new directory for binaries, trees and profile data')
-    parser.add_argument('--build-dir', type=Path, default=Path('target/pgo-build'))
-    parser.add_argument('--profdata', type=Path, help='path to the matching llvm-profdata executable')
-    parser.add_argument('--scale', choices=['small', 'medium', 'large'], default='medium')
-    parser.add_argument('--minimal', action='store_true', help='compile both CLI builds without default features')
-    args = parser.parse_args(namespace=Args())
+def main(
+    ctx: typer.Context,
+    work: Annotated[Path, typer.Argument(help='new directory for binaries, trees and profile data')],
+    build_dir: Annotated[Path, typer.Option()] = Path('target/pgo-build'),
+    profdata: Annotated[Path | None, typer.Option(help='path to the matching llvm-profdata executable')] = None,
+    scale: Annotated[Literal['small', 'medium', 'large'], typer.Option()] = 'medium',
+    minimal: Annotated[
+        bool, typer.Option('--minimal', help='compile both CLI builds without default features')
+    ] = False,
+) -> None:
     libdir = Path(subprocess.check_output(['rustc', '--print', 'target-libdir'], text=True).strip())
-    tool = (args.profdata or libdir.parent / 'bin' / 'llvm-profdata').resolve()
+    tool = (profdata or libdir.parent / 'bin' / 'llvm-profdata').resolve()
     if not tool.is_file():
-        parser.error('install the llvm-tools-preview rustup component or supply --profdata')
+        ctx.fail('install the llvm-tools-preview rustup component or supply --profdata')
     if os.environ.get('RUSTFLAGS', '') or os.environ.get('CARGO_ENCODED_RUSTFLAGS', ''):
-        parser.error('unset custom compiler flags before comparing the paired builds')
+        ctx.fail('unset custom compiler flags before comparing the paired builds')
     env = {'CARGO_BUILD_JOBS': '2', 'RAYON_NUM_THREADS': '2', **os.environ}
     env.pop('RR_TRACE', None)
     env.pop('LLVM_PROFILE_FILE', None)
     report: dict[str, object] = {}
-    builder = Builder(args, env, report)
+    builder = Builder(work, build_dir, minimal, env, report)
     report.update(
         rustc=subprocess.check_output(['rustc', '-vV'], text=True),
         llvm=subprocess.check_output([tool, '--version'], text=True),
         host=builder.host,
-        minimal=args.minimal,
-        scale=args.scale,
+        minimal=minimal,
+        scale=scale,
         train_seed=TRAIN_SEED,
         check_seed=CHECK_SEED,
         workers=env['RAYON_NUM_THREADS'],
@@ -178,7 +175,7 @@ def main() -> None:
     raw.mkdir()
 
     reference = builder.build('release')
-    train = builder.generate('train', args.scale, TRAIN_SEED)
+    train = builder.generate('train', scale, TRAIN_SEED)
     check = builder.generate('check', 'small', CHECK_SEED)
     instrumented = builder.build('instrumented', [f'-Cprofile-generate={raw}'])
     report['training'] = exercise(
@@ -198,9 +195,11 @@ def main() -> None:
     if actual != expected:
         raise ValueError(f'changed responses in {[k for k in actual if actual[k] != expected[k]]}')
     report['checked'] = actual
-    (work / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
-    print(f'Checked {len(actual)} workloads. Compare {reference} and {optimized}.')
+    (work / 'report.json').write_text(dumps(report, 2) + '\n')
+    out.print(f'Checked {len(actual)} workloads. Compare {reference} and {optimized}.')
 
+
+app = command(main, __doc__)
 
 if __name__ == '__main__':
-    main()
+    app()

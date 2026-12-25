@@ -1,6 +1,5 @@
 """Small complete rows shared by the issue tests."""
 
-from benchmarks.common.data import decode
 from benchmarks.issues.models import Row
 
 
@@ -23,4 +22,5 @@ def issue_row(ranked: dict[str, list[str]], repo: str = 'r') -> Row:
 
 
 def changed(row: Row, **changes: object) -> Row:
-    return decode(Row, {**row, **changes})
+    """Copy a row with some fields replaced, validated again as a whole."""
+    return Row.model_validate(row.dump() | changes)

@@ -1,8 +1,12 @@
 """Rows exchanged between dataset loading, evaluation and reporting."""
 
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Literal, Self
+
+from pydantic import ConfigDict, PositiveInt, model_validator
+from pydantic.dataclasses import dataclass
+
+from benchmarks.common.data import Record
 
 LineRange = tuple[int, int]
 Labels = dict[str, list[LineRange]]
@@ -13,7 +17,7 @@ Strategy = Literal['fixed', 'recorded', 'suggested']
 Transport = Literal['lines', 'paths']
 
 
-class Span(TypedDict):
+class Span(Record):
     """One-based inclusive lines and the half-open byte range that they show."""
 
     start: int
@@ -26,27 +30,24 @@ class Span(TypedDict):
 Windows = dict[str, dict[str, list[Span | None]]]
 
 
-class Revision(TypedDict):
+class Revision(Record):
     id: str
     repo: str
     base: str
     dataset: str
 
 
-class RequiredTask(Revision):
-    issue: str
-
-
-class Task(RequiredTask, total=False):
+class Task(Revision):
     """A fix has a patch. A repository question has an answer, then its cited files."""
 
-    language: str
-    patch: str
-    answer: str
-    evidence: Labels
+    issue: str
+    language: str | None = None
+    patch: str | None = None
+    answer: str | None = None
+    evidence: Labels | None = None
 
 
-class TreeSize(TypedDict):
+class TreeSize(Record):
     files: int
     bytes: int
 
@@ -66,46 +67,43 @@ class Prepared(CorpusLabels):
     rg: list[str]
 
 
-class RequiredRow(Revision, CorpusLabels):
-    seconds: float
-    ranked: dict[str, list[str]]
-
-
-class Row(RequiredRow, total=False):
+class Row(Revision, CorpusLabels):
     """One scored task. Older runs omit settings that did not exist yet."""
 
-    language: str
-    query_hash: str
-    binary: str
-    algo: str | None
-    split: str
-    mode: str
-    corpus_policy: str
-    checked_count: bool
+    seconds: float
+    ranked: dict[str, list[str]]
+    language: str | None = None
+    query_hash: str | None = None
+    binary: str | None = None
+    algo: str | None = None
+    split: str | None = None
+    mode: str | None = None
+    corpus_policy: str | None = None
+    checked_count: bool | None = None
     # Passage selection
-    lines: int | None
-    context_lines: int | None
-    edits: Labels
-    windows: Windows
+    lines: int | None = None
+    context_lines: int | None = None
+    edits: Labels | None = None
+    windows: Windows | None = None
     # Probe selection
-    issue_hash: str | None
-    probes: str
-    probe_count: int
-    suggest_seconds: float
+    issue_hash: str | None = None
+    probes: str | None = None
+    probe_count: int | None = None
+    suggest_seconds: float | None = None
     # Agent sessions
-    context: int
-    transport: str
-    candidate_counts: list[int]
-    input_bytes: int
-    json_bytes: int
-    count_rg_seconds: float
-    rg_seconds: float
-    rerank_seconds: float
+    context: int | None = None
+    transport: str | None = None
+    candidate_counts: list[int] | None = None
+    input_bytes: int | None = None
+    json_bytes: int | None = None
+    count_rg_seconds: float | None = None
+    rg_seconds: float | None = None
+    rerank_seconds: float | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, config=ConfigDict(strict=True, extra='forbid'))
 class RunConfig:
-    """Settings for one binary and its output."""
+    """Settings for one binary and its output, validated again by dataclasses.replace."""
 
     cache: Path
     binary: Path
@@ -113,12 +111,18 @@ class RunConfig:
     split: Split
     action: Literal['run', 'agent'] = 'run'
     algo: str | None = None
-    lines: int | None = None
-    context_lines: int | None = None
+    lines: PositiveInt | None = None
+    context_lines: PositiveInt | None = None
     probes: Strategy = 'fixed'
     transport: Transport = 'lines'
-    timeout: int = 240
+    timeout: PositiveInt = 240
     resume: bool = False
     transient: bool = False
     formats: bool = False
     reference: tuple[Path, Path] | None = None
+
+    @model_validator(mode='after')
+    def one_budget(self) -> Self:
+        if self.lines is not None and self.context_lines is not None:
+            raise ValueError('choose a per-file or a shared line budget, not both')
+        return self

@@ -1,14 +1,15 @@
 """Replay one ripgrep stream per issue through both versions of the ranked CLI."""
 
-import argparse
-import json
 import os
 import subprocess
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Annotated
 
-from benchmarks.common.cli import BINARY, add_runs
+import typer
+
+from benchmarks.common.cli import BINARY, Runs, command, emit
 from benchmarks.common.data import json_sha256
 from benchmarks.common.process import Measurement, interleave
 from benchmarks.issues import agent
@@ -28,18 +29,9 @@ class ReplayRow(Measurement):
     input_hash: str
 
 
-class Args(argparse.Namespace):
-    binary: Path
-    baseline: Path | None
-    cache: Path
-    runs: int
-    transport: Transport
-    ids: list[str]
-
-
 def benchmark(cache: Path, task: Task, binaries: Sequence[Path], runs: int, transport: Transport) -> list[ReplayRow]:
     root = task_dir(cache, task) / 'tree'
-    issue = task['issue']
+    issue = task.issue
     # Use one selector for both binaries. Neither command receives patch data.
     words = agent.suggest(binaries[-1], issue, TIMEOUT)
     option = '--paths0' if transport == 'paths' else '--stdin'
@@ -50,52 +42,54 @@ def benchmark(cache: Path, task: Task, binaries: Sequence[Path], runs: int, tran
         else:
             candidates = len(agent.replay(root, words, stream, TIMEOUT)[0])
         if not candidates:
-            raise ValueError(f'empty candidate pool for {task["id"]}')
+            raise ValueError(f'empty candidate pool for {task.id}')
         fd = stream.fileno()
         previous = Path.cwd()
         try:
             # ripgrep emits paths relative to its own working directory.
             os.chdir(root)
             outputs = []
-            for command in commands:
+            for argv in commands:
                 os.lseek(fd, 0, os.SEEK_SET)
-                outputs.append(subprocess.check_output(command, stdin=fd, timeout=TIMEOUT))
+                outputs.append(subprocess.check_output(argv, stdin=fd, timeout=TIMEOUT))
             if any(output != outputs[0] for output in outputs):
-                raise ValueError(f'rerankers disagree for {task["id"]}')
+                raise ValueError(f'rerankers disagree for {task.id}')
             measurements = interleave(commands, runs, fd)
         finally:
             os.chdir(previous)
         return [
             ReplayRow(
-                id=task['id'],
+                id=task.id,
                 transport=transport,
                 binary=str(path),
                 bytes=os.fstat(fd).st_size,
                 candidates=candidates,
                 input_hash=json_sha256([issue, words]),
-                **result,
+                **result.dump(),
             )
             for path, result in zip(binaries, measurements, strict=True)
         ]
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--binary', type=Path, default=BINARY)
-    parser.add_argument('--baseline', type=Path)
-    parser.add_argument('--cache', type=Path, default=Path('target/swe'))
-    add_runs(parser)
-    parser.add_argument('--transport', choices=['lines', 'paths'], default='lines')
-    parser.add_argument('ids', nargs='+')
-    args = parser.parse_args(namespace=Args())
-    binaries = [path.resolve() for path in (args.baseline, args.binary) if path]
-    tasks = {task['id']: task for task in cases(args.cache)}
-    for ident in args.ids:
+def main(
+    ctx: typer.Context,
+    ids: Annotated[list[str], typer.Argument()],
+    binary: Annotated[Path, typer.Option()] = BINARY,
+    baseline: Annotated[Path | None, typer.Option()] = None,
+    cache: Annotated[Path, typer.Option()] = Path('target/swe'),
+    runs: Runs = 7,
+    transport: Annotated[Transport, typer.Option()] = 'lines',
+) -> None:
+    binaries = [path.resolve() for path in (baseline, binary) if path]
+    tasks = {task.id: task for task in cases(cache)}
+    for ident in ids:
         if ident not in tasks:
-            parser.error(f'unknown instance {ident}')
-        for row in benchmark(args.cache, tasks[ident], binaries, args.runs, args.transport):
-            print(json.dumps(row), flush=True)
+            ctx.fail(f'unknown instance {ident}')
+        for row in benchmark(cache, tasks[ident], binaries, runs, transport):
+            emit(row, flush=True)
 
+
+app = command(main, __doc__)
 
 if __name__ == '__main__':
-    main()
+    app()

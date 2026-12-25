@@ -4,9 +4,10 @@ import os
 import platform
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
+from verification import cli
+from verification.cli import err, fail
 from verification.download import verified_archive
 
 VERSION = '0.2026.12.20.7c69201'
@@ -26,7 +27,7 @@ def fetch(url: str, sha256: str, release: Path) -> None:
         subprocess.run(['unzip', '-q', archive, '-d', archive.parent], check=True)
         unpacked = archive.parent / release.name
         if not os.access(unpacked / 'verus', os.X_OK):
-            raise SystemExit(f'error: no executable at {release.name}/verus in {url}')
+            fail(f'no executable at {release.name}/verus in {url}')
         if release.exists():
             shutil.rmtree(release)
         unpacked.rename(release)
@@ -36,12 +37,12 @@ def install() -> Path:
     """Return the pinned Verus binary, downloading it and its Rust toolchain if needed."""
     host = (platform.system(), platform.machine())
     if host not in BUILDS:
-        raise SystemExit(f'error: no pinned Verus build for {" ".join(host)}')
+        fail(f'no pinned Verus build for {" ".join(host)}')
     name, sha256 = BUILDS[host]
     directory = ROOT / '.tools' / f'verus-{VERSION}'
     release = directory / f'verus-{name}'
     if not os.access(release / 'verus', os.X_OK):
-        print(f'installing Verus {VERSION} into {directory}', file=sys.stderr)
+        err.print(f'installing Verus {VERSION} into {directory}')
         url = f'https://github.com/verus-lang/verus/releases/download/release/{VERSION}/verus-{VERSION}-{name}.zip'
         fetch(url, sha256, release)
     if (
@@ -87,9 +88,15 @@ def check() -> Path:
     verus = install()
     for kernel in KERNELS:
         if subprocess.run(command(verus, kernel, kernel_source(kernel)), check=False).returncode != 0:
-            raise SystemExit(f'error: the {kernel} kernel does not verify')
+            fail(f'the {kernel} kernel does not verify')
     return verus
 
 
-if __name__ == '__main__':
+def main() -> None:
     check()
+
+
+app = cli.command(main, __doc__)
+
+if __name__ == '__main__':
+    app(prog_name='just verus proofs')

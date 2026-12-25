@@ -7,6 +7,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from verification.cli import fail
+
 
 @contextmanager
 def verified_archive(url: str, expected: str, directory: Path) -> Generator[Path]:
@@ -20,7 +22,7 @@ def verified_archive(url: str, expected: str, directory: Path) -> Generator[Path
                 check=True,
             )
         except subprocess.CalledProcessError as error:
-            raise SystemExit(f'error: curl exited with status {error.returncode} for {url}') from error
+            fail(f'curl exited with status {error.returncode} for {url}')
 
         digest = hashlib.sha256()
         with archive.open('rb') as source:
@@ -28,5 +30,5 @@ def verified_archive(url: str, expected: str, directory: Path) -> Generator[Path
                 digest.update(block)
         actual = digest.hexdigest()
         if actual != expected:
-            raise SystemExit(f'error: sha256 mismatch for {url}: expected {expected}, got {actual}')
+            fail(f'sha256 mismatch for {url}: expected {expected}, got {actual}')
         yield archive

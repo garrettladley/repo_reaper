@@ -6,13 +6,14 @@ import subprocess
 import sys
 import time
 from collections.abc import Mapping, Sequence
-from typing import TypedDict
+
+from benchmarks.common.data import Record
 
 Command = list[str]
 Sample = dict[str, float]
 
 
-class Measurement(TypedDict):
+class Measurement(Record):
     samples: list[Sample]
     median: Sample
 
@@ -61,7 +62,9 @@ def alternate[T](items: Sequence[T], turn: int) -> Sequence[T]:
 
 
 def measurement(samples: list[Sample]) -> Measurement:
-    return {'samples': samples, 'median': {key: statistics.median(row[key] for row in samples) for key in samples[0]}}
+    return Measurement(
+        samples=samples, median={key: statistics.median(row[key] for row in samples) for key in samples[0]}
+    )
 
 
 def interleave(

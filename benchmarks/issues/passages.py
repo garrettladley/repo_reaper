@@ -18,7 +18,7 @@ def budget_args(lines: int | None, context_lines: int | None) -> list[str]:
 
 
 def line_count(span: Span | None) -> int:
-    return span['end'] - span['start'] + 1 if span is not None else 0
+    return span.end - span.start + 1 if span is not None else 0
 
 
 class Budget:
@@ -64,13 +64,13 @@ def validate(text: bytes, predicted: Span | None, lines: int) -> None:
         if text and lines:
             raise ValueError('missing source span')
         return
-    a, b = predicted['start_byte'], predicted['end_byte']
+    a, b = predicted.start_byte, predicted.end_byte
     if not (0 <= a < b <= len(text) and b - a <= MAX_BYTES):
         raise ValueError('invalid source range')
     text[a:b].decode('utf8')
     start = 1 + text.count(b'\n', 0, a)
     end = 1 + text.count(b'\n', 0, b - 1)
-    if (start, end) != (predicted['start'], predicted['end']) or end - start >= lines:
+    if (start, end) != (predicted.start, predicted.end) or end - start >= lines:
         raise ValueError('source line numbers do not match bytes')
 
 
@@ -94,7 +94,7 @@ def fixed_window(text: bytes, lines: int, literals: Sequence[str] = ()) -> Span 
             a += 1
         while b < len(text) and text[b] & 0xC0 == 0x80:
             b -= 1
-    return {'start': bisect_right(offsets, a), 'end': bisect_right(offsets, b - 1), 'start_byte': a, 'end_byte': b}
+    return Span(start=bisect_right(offsets, a), end=bisect_right(offsets, b - 1), start_byte=a, end_byte=b)
 
 
 def score_spans(paths: Sequence[str], spans: Sequence[Span | None], blocks: Labels, k: int) -> Scores:
@@ -106,9 +106,9 @@ def score_spans(paths: Sequence[str], spans: Sequence[Span | None], blocks: Labe
     for rank, (path, span) in enumerate(zip(paths[:k], spans[:k], strict=True), 1):
         if span is None:
             continue
-        size += span['end_byte'] - span['start_byte']
+        size += span.end_byte - span.start_byte
         lines_used += line_count(span)
-        hits = sum(lo <= span['end'] and span['start'] <= hi for lo, hi in blocks.get(path, []))
+        hits = sum(lo <= span.end and span.start <= hi for lo, hi in blocks.get(path, []))
         if hits:
             first = first or rank
             hit_files += 1

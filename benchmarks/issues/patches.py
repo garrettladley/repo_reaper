@@ -38,7 +38,8 @@ def targets(patch: str) -> Labels:
                     insertion = max(1, old - 1)
             if deleted:
                 ranges.append((deleted[0], deleted[-1]))
-            elif insertion is not None:
+                continue
+            if insertion is not None:
                 ranges.append((insertion, insertion))
     return result
 

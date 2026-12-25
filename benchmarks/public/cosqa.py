@@ -1,4 +1,4 @@
-"""Prepare and score a local CoSQA retrieval split, using only the standard library.
+"""Prepare and score a local CoSQA retrieval split.
 
     uv run --locked -m benchmarks.public.cosqa prepare code_idx_map.txt cosqa-retrieval-dev-500.json OUT --split dev
     uv run --locked -m benchmarks.public.cosqa score OUT RUN.jsonl
@@ -20,16 +20,18 @@ Otherwise filenames follow source digest order, independent of labels. Keep
 the supplied query order or pass --order with a JSON array of all query IDs.
 """
 
-import argparse
 import json
 import re
 import tempfile
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Annotated, Literal, TypeIs, assert_never
 
-from benchmarks.common.data import decode, is_json_object, json_sha256, sha256
+import typer
+
+from benchmarks.common.cli import emit, fail, group
+from benchmarks.common.data import Record, decode, dumps, json_sha256, sha256
 
 Split = Literal['dev', 'test', 'sample']
 # Pins for the source ID to byte digest map and the development queries and
@@ -44,7 +46,7 @@ MANIFEST = '2ae7f6e62521e4e5a3f8f24b58fb94bf6f861450b992e199165e62731157f527'
 JsonObject = dict[str, object]
 
 
-class SnippetFile(TypedDict):
+class SnippetFile(Record):
     sha256: str
 
 
@@ -52,7 +54,7 @@ class SnippetFile(TypedDict):
 Manifest = dict[str, SnippetFile]
 
 
-class Receipt(TypedDict):
+class Receipt(Record):
     split: Split
     files: int
     queries: int
@@ -64,13 +66,13 @@ class Receipt(TypedDict):
     matching_manifest: bool
 
 
-class Rank(TypedDict):
+class Rank(Record):
     id: str
     status: str
     rank: int | None
 
 
-class RequiredSummary(TypedDict):
+class RequiredSummary(Record):
     n: int
     statuses: dict[str, int]
     errors: int
@@ -84,17 +86,9 @@ class Summary(RequiredSummary):
     hit100: float
 
 
-class Args(argparse.Namespace):
-    command: Literal['prepare', 'panel', 'score']
-    code_map: Path
-    questions: Path
-    output: Path
-    manifest: Path | None
-    order: Path | None
-    split: Split
-    repeat: int | None
-    run: Path
-    rows: Path | None
+class Query(Record):
+    id: str
+    query: str
 
 
 def unique(pairs: Iterable[tuple[str, object]]) -> JsonObject:
@@ -106,12 +100,16 @@ def unique(pairs: Iterable[tuple[str, object]]) -> JsonObject:
     return obj
 
 
+def is_object(value: object) -> TypeIs[JsonObject]:
+    return isinstance(value, dict)
+
+
 def jsonl(path: Path) -> Iterator[JsonObject]:
     with path.open('rb') as stream:
         for number, line in enumerate(stream, 1):
             try:
                 row: object = json.loads(line, object_pairs_hook=unique)
-                if not is_json_object(row):
+                if not is_object(row):
                     raise ValueError('expected a JSON object')
             except ValueError as error:
                 raise ValueError(f'{path}:{number}: {error}') from error
@@ -164,7 +162,7 @@ def filenames(manifest: Manifest) -> dict[str, str]:
     for path, meta in manifest.items():
         if not re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*\.py', path):
             raise ValueError(f'invalid snippet filename {path!r}')
-        key = meta['sha256']
+        key = meta.sha256
         if key in names or not re.fullmatch('[0-9a-f]{64}', key):
             raise ValueError('duplicate or invalid source digest')
         names[key] = path
@@ -222,25 +220,30 @@ def fingerprint(manifest: Manifest, queries: Mapping[str, str], labels: Mapping[
         return sha256('\n'.join(items))
 
     manifest_hash = json_sha256(manifest)
-    if split == 'test':
-        sample = sequence(sha256(queries[q]) for q in panel(queries))
-        if len(queries) != 500 or sequence(sorted(queries)) != QUERY_IDS or sample != PANEL_TEXT:
-            raise ValueError('unexpected test IDs or latency queries')
-    elif split == 'dev':
-        answers = {q: [queries[q], manifest[labels[q]]['sha256']] for q in queries}
-        if json_sha256(answers) != DEV:
-            raise ValueError('unexpected development questions or answers')
-    return {
-        'split': split,
-        'files': len(manifest),
-        'queries': len(queries),
-        'distinct_targets': len(set(labels.values())),
-        'manifest_sha256': manifest_hash,
-        'queries_sha256': json_sha256(list(queries.items())),
-        'labels_sha256': json_sha256(labels),
-        'matching_test_order': sequence(queries) == QUERY_ORDER,
-        'matching_manifest': manifest_hash == MANIFEST,
-    }
+    match split:
+        case 'test':
+            sample = sequence(sha256(queries[q]) for q in panel(queries))
+            if len(queries) != 500 or sequence(sorted(queries)) != QUERY_IDS or sample != PANEL_TEXT:
+                raise ValueError('unexpected test IDs or latency queries')
+        case 'dev':
+            answers = {q: [queries[q], manifest[labels[q]].sha256] for q in queries}
+            if json_sha256(answers) != DEV:
+                raise ValueError('unexpected development questions or answers')
+        case 'sample':
+            pass
+        case _:
+            assert_never(split)
+    return Receipt(
+        split=split,
+        files=len(manifest),
+        queries=len(queries),
+        distinct_targets=len(set(labels.values())),
+        manifest_sha256=manifest_hash,
+        queries_sha256=json_sha256(list(queries.items())),
+        labels_sha256=json_sha256(labels),
+        matching_test_order=sequence(queries) == QUERY_ORDER,
+        matching_manifest=manifest_hash == MANIFEST,
+    )
 
 
 def prepare(
@@ -295,9 +298,10 @@ def write_bundle(
             stream.write(sources[key])
     with (output / 'queries.jsonl').open('w', encoding='utf8') as stream:
         for ident, query in queries.items():
-            print(json.dumps({'id': ident, 'query': query}), file=stream)
-    for name, data in [('manifest', files), ('labels', labels), ('receipt', receipt)]:
-        (output / f'{name}.json').write_text(json.dumps(data) + '\n', encoding='utf8')
+            emit(Query(id=ident, query=query), file=stream)
+    data: list[tuple[str, object]] = [('manifest', files), ('labels', labels), ('receipt', receipt)]
+    for name, value in data:
+        (output / f'{name}.json').write_text(dumps(value) + '\n', encoding='utf8')
 
 
 def verify(output: Path) -> tuple[Manifest, dict[str, str], dict[str, str]]:
@@ -321,7 +325,7 @@ def verify(output: Path) -> tuple[Manifest, dict[str, str], dict[str, str]]:
         len(rows) != len(queries)
         or queries.keys() != labels.keys()
         or not set(labels.values()) <= manifest.keys()
-        or fingerprint(manifest, queries, labels, receipt['split']) != receipt
+        or fingerprint(manifest, queries, labels, receipt.split) != receipt
     ):
         raise ValueError('prepared inputs changed')
     return manifest, queries, labels
@@ -365,8 +369,8 @@ def score(output: Path, predictions: Iterable[JsonObject]) -> tuple[Summary, lis
     if results.keys() != queries.keys():
         raise ValueError('missing predictions, use explicit error rows for failed searches')
     rows = [results[ident] for ident in queries]
-    ranks = [row['rank'] for row in rows if row['rank'] is not None]
-    statuses = Counter(row['status'] for row in rows)
+    ranks = [row.rank for row in rows if row.rank is not None]
+    statuses = Counter(row.status for row in rows)
     n = len(rows)
 
     def hit(k: int) -> float:
@@ -384,54 +388,54 @@ def score(output: Path, predictions: Iterable[JsonObject]) -> tuple[Summary, lis
     ), rows
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    commands = parser.add_subparsers(dest='command', required=True)
-    build = commands.add_parser('prepare')
-    build.add_argument('code_map', type=Path)
-    build.add_argument('questions', type=Path)
-    build.add_argument('output', type=Path)
-    build.add_argument('--manifest', type=Path, help='original filename to snippet hash mapping')
-    build.add_argument('--order', type=Path, help='JSON array of query IDs in run order')
-    build.add_argument('--split', choices=('dev', 'test', 'sample'), default='test')
-    subset = commands.add_parser('panel', help='emit the latency queries as JSONL')
-    subset.add_argument('output', type=Path)
-    subset.add_argument('--repeat', type=int, choices=range(-1, 6))
-    evaluate = commands.add_parser('score')
-    evaluate.add_argument('output', type=Path)
-    evaluate.add_argument('run', type=Path, help='predictions in JSONL')
-    evaluate.add_argument('--rows', type=Path, help='save per-query ranks in JSONL')
-    args = parser.parse_args(namespace=Args())
+Errors = (ValueError, OSError, KeyError, TypeError)
+SETTINGS: dict[str, object] = {'help_option_names': ['-h', '--help']}
+app = group(__doc__)
+
+
+@app.command('prepare', context_settings=SETTINGS)
+def prepare_command(
+    code_map: Path,
+    questions: Path,
+    output: Path,
+    manifest: Annotated[Path | None, typer.Option(help='original filename to snippet hash mapping')] = None,
+    order: Annotated[Path | None, typer.Option(help='JSON array of query IDs in run order')] = None,
+    split: Split = 'test',
+) -> None:
     try:
-        if args.command == 'prepare':
-            order = decode(list[str], read(args.order), 'order') if args.order else None
-            print(
-                json.dumps(
-                    prepare(
-                        args.code_map,
-                        args.questions,
-                        args.output,
-                        manifest=args.manifest,
-                        order=order,
-                        split=args.split,
-                    )
-                )
-            )
-        elif args.command == 'panel':
-            _, queries, _ = verify(args.output)
-            for ident in panel(queries, args.repeat):
-                print(json.dumps({'id': ident, 'query': queries[ident]}))
-        else:
-            summary, rows = score(args.output, jsonl(args.run))
-            if args.rows:
-                with args.rows.open('x', encoding='utf8') as stream:
-                    for row in rows:
-                        print(json.dumps(row), file=stream)
-            receipt = decode(Receipt, read(args.output / 'receipt.json'), 'receipt')
-            print(json.dumps(dict(split=receipt['split'], receipt_sha256=json_sha256(receipt), **summary)))
-    except (ValueError, OSError, KeyError, TypeError) as error:
-        parser.error(str(error))
+        ids = decode(list[str], read(order), 'order') if order else None
+        emit(prepare(code_map, questions, output, manifest=manifest, order=ids, split=split))
+    except Errors as error:
+        fail(str(error), code=2)
+
+
+@app.command('panel', help='emit the latency queries as JSONL', context_settings=SETTINGS)
+def panel_command(output: Path, repeat: Annotated[int | None, typer.Option(min=-1, max=5)] = None) -> None:
+    try:
+        _, queries, _ = verify(output)
+        for ident in panel(queries, repeat):
+            emit(Query(id=ident, query=queries[ident]))
+    except Errors as error:
+        fail(str(error), code=2)
+
+
+@app.command('score', context_settings=SETTINGS)
+def score_command(
+    output: Path,
+    run: Annotated[Path, typer.Argument(help='predictions in JSONL')],
+    rows: Annotated[Path | None, typer.Option(help='save per-query ranks in JSONL')] = None,
+) -> None:
+    try:
+        summary, ranks = score(output, jsonl(run))
+        if rows:
+            with rows.open('x', encoding='utf8') as stream:
+                for row in ranks:
+                    emit(row, file=stream)
+        receipt = decode(Receipt, read(output / 'receipt.json'), 'receipt')
+        emit({'split': receipt.split, 'receipt_sha256': json_sha256(receipt), **summary.dump()})
+    except Errors as error:
+        fail(str(error), code=2)
 
 
 if __name__ == '__main__':
-    main()
+    app()
