@@ -90,7 +90,7 @@ fuzz_target!(|input: &[u8]| {
             let mut words = Vec::with_capacity(6);
             let mut expected = Vec::with_capacity(3);
             let mut length = 0usize;
-            for (i, bytes) in triple.chunks_exact(4).enumerate() {
+            for (i, bytes) in triple.as_chunks::<4>().0.iter().enumerate() {
                 let field = usize::from(head % 8) + i;
                 let mask = if head & 8 == 0 { 8191 } else { 65535 };
                 let last = u32::from(u16::from_le_bytes([bytes[0], bytes[1]])) & mask;

@@ -62,7 +62,7 @@ fuzz_target!(|input: &[u8]| {
             }
         }
     }
-    for delimiter in [b'"', b'\'', b'`'] {
+    for delimiter in *b"\"'`" {
         for width in [1, 3] {
             let mut escaped = false;
             let want = input.iter().enumerate().find_map(|(i, &byte)| {

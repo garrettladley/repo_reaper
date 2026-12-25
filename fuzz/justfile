@@ -1,3 +1,4 @@
+set shell := ["bash", "-euo", "pipefail", "-c"]
 set positional-arguments
 
 [private]
@@ -8,6 +9,7 @@ default:
 run target seconds="60" seed="0":
     #!/usr/bin/env bash
     set -euo pipefail
+    host="$(just host)"
     mkdir -p "corpus/$1" "seeds/$1"
     args=("-max_total_time=$2")
     if [[ "$3" != 0 ]]; then args+=("-seed=$3"); fi
@@ -16,14 +18,15 @@ run target seconds="60" seed="0":
         generated_search|generated_edits) args+=(-max_len=17) ;;
         batch_filters) args+=(-max_len=12) ;;
     esac
-    cargo +nightly fuzz run --target "$(just host)" "$1" "corpus/$1" "seeds/$1" -- "${args[@]}"
+    cargo +nightly fuzz run --target "$host" "$1" "corpus/$1" "seeds/$1" -- "${args[@]}"
 
 # build every target once, fuzz as many at a time as there are cores, then report all failures
-all seconds="60" jobs=`getconf _NPROCESSORS_ONLN`:
+all seconds="120" jobs=`getconf _NPROCESSORS_ONLN`:
     #!/usr/bin/env bash
     set -euo pipefail
     targets="$(just targets)"
-    cargo +nightly fuzz build --target "$(just host)"
+    host="$(just host)"
+    cargo +nightly fuzz build --target "$host"
     logs="$(mktemp -d)"
     trap 'rm -rf -- "$logs"' EXIT
     xargs -P "$2" -I {} bash -c 'just run "$1" "$2" >"$3/$1.log" 2>&1 || touch "$3/$1.failed"' _ {} "$1" "$logs" <<<"$targets"

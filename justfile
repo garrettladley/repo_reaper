@@ -17,9 +17,13 @@ mod aeneas 'verification/aeneas'
 default:
     @just --list --list-submodules
 
-# run the checks in the CI workflow
+# run everything a merge requires: the checks, the proofs and the fuzz targets
 [group("ci")]
-ci: fmt-check lint test doc-check deny py-fmt-check py-lint py-test py-typecheck bench::replay
+ci: check verify fuzz::all
+
+# run the checks in the CI workflow, without the slower proofs and fuzzing
+[group("ci")]
+check: fmt-check lint test doc-check deny py-fmt-check py-lint py-test py-typecheck bench::replay
 
 # check the Verus and Lean proofs and run their mutation tests
 [group("ci")]
@@ -29,11 +33,13 @@ verify: verus::check aeneas::check
 [group("ci")]
 fmt-check:
     cargo +nightly fmt --all -- --check
+    cargo +nightly fmt --manifest-path fuzz/Cargo.toml -- --check
 
-# run clippy with all workspace lints as errors
+# run clippy on the workspace and the fuzz targets with warnings as errors
 [group("ci")]
 lint:
     cargo clippy --workspace --all-targets --all-features -- -D warnings
+    cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets --all-features -- -D warnings
 
 # run all workspace tests with warnings as errors: just test -- --nocapture
 [env("CARGO_BUILD_WARNINGS", "deny")]
@@ -46,15 +52,17 @@ test *ARGS:
 doc-check crate="":
     uv run --locked --no-dev -m verification.doc_check "$1"
 
-# check dependency licenses, sources, bans and advisories
+# check dependency licenses, sources, bans and advisories, and the fuzz targets' sources and advisories
 [group("ci")]
 deny:
     cargo deny check
+    cargo deny --manifest-path fuzz/Cargo.toml check advisories sources
 
 # check advisories only, as the scheduled audit does
 [group("ci")]
 audit:
     cargo deny check advisories
+    cargo deny --manifest-path fuzz/Cargo.toml check advisories
 
 # print a recipe's dependencies as JSON, the job matrix the workflows run
 [group("ci")]
@@ -89,6 +97,7 @@ py-typecheck:
 # format with nightly, which rustfmt.toml needs
 fmt:
     cargo +nightly fmt --all
+    cargo +nightly fmt --manifest-path fuzz/Cargo.toml
 
 # compile the workspace
 build:
