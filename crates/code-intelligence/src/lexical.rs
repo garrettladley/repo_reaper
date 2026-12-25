@@ -376,15 +376,7 @@ fn closing_comment(
 /// Whether the text after a single quote in Rust continues a char or byte
 /// literal: an escape, or one character and a closing quote. Otherwise the quote
 /// belongs to a lifetime or a label.
-///
-/// ```
-/// use repo_reaper_code_intelligence::opens_char_literal;
-///
-/// assert!(opens_char_literal("/')"));
-/// assert!(opens_char_literal(r"\n'"));
-/// assert!(!opens_char_literal("a str"));
-/// ```
-pub fn opens_char_literal(tail: &str) -> bool {
+fn opens_char_literal(tail: &str) -> bool {
     match tail.chars().next() {
         Some('\\') => true,
         Some('\'') | None => false,

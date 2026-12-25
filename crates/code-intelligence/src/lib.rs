@@ -32,7 +32,7 @@
 use repo_reaper_types::DocumentFeature;
 
 mod lexical;
-pub use lexical::{Hints, opens_char_literal};
+pub use lexical::Hints;
 
 /// The features found in one source file, in the order they were supplied.
 ///

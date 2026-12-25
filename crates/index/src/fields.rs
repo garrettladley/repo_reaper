@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use repo_reaper_code_intelligence::{Hints, opens_char_literal};
+use repo_reaper_code_intelligence::Hints;
 use repo_reaper_documents::StaticQualitySignals;
 use repo_reaper_postings::TermDocument;
 use repo_reaper_reader::IndexMode;
@@ -11,8 +11,6 @@ use repo_reaper_tokenizer::TokenBuffer;
 use repo_reaper_tokenizer::{Config, FieldAnalyzer};
 use repo_reaper_types::{DocumentFeature, DocumentField, FileType};
 
-#[cfg(test)]
-mod comment_tests;
 mod terms;
 mod vocabulary;
 pub(crate) use terms::TermBuffer;
@@ -179,129 +177,23 @@ fn extract_features(path: &Path, content: &str, file_type: FileType) -> Vec<Docu
     if let Ok(Some(parsed)) = repo_reaper_code_intelligence::extract(file_type, path, content) {
         return parsed.into_features();
     }
-    extract_comments(content)
-        .into_iter()
-        .map(|text| DocumentFeature {
-            field: DocumentField::Comment,
-            text,
-            span: None,
-        })
-        .chain(
-            extract_string_literals(content, file_type)
-                .into_iter()
-                .map(|text| DocumentFeature {
-                    field: DocumentField::StringLiteral,
-                    text,
-                    span: None,
-                }),
-        )
-        .collect()
-}
-
-fn extract_comments(content: &str) -> Vec<String> {
-    let mut comments = Vec::new();
-    let mut in_block_comment = false;
-    let mut block_comment = String::new();
-
+    let mut hints = Hints::for_file_type(file_type);
     for line in content.lines() {
-        let mut rest = line;
-
-        loop {
-            if in_block_comment {
-                if let Some(end) = rest.find("*/") {
-                    block_comment.push_str(&rest[..end]);
-                    comments.push(std::mem::take(&mut block_comment));
-                    in_block_comment = false;
-                    rest = &rest[end + 2..];
-                    continue;
-                }
-
-                block_comment.push_str(rest);
-                block_comment.push('\n');
-                break;
-            }
-
-            let block_start = rest.find("/*");
-            // Never rescan later blocks on the same line. Include the opening
-            // slash so the earlier line comment in "//*" still wins.
-            let before = block_start.map_or(rest, |i| &rest[..=i]);
-            let comment_start = [before.find("//"), before.find('#'), block_start]
-                .into_iter()
-                .flatten()
-                .min();
-
-            let Some(start) = comment_start else {
-                break;
-            };
-
-            if Some(start) == block_start {
-                rest = &rest[start + 2..];
-                if let Some(end) = rest.find("*/") {
-                    comments.push(rest[..end].to_string());
-                    rest = &rest[end + 2..];
-                    continue;
-                }
-
-                block_comment.push_str(rest);
-                block_comment.push('\n');
-                in_block_comment = true;
-                break;
-            }
-
-            comments.push(rest[start + 1..].to_string());
-            break;
-        }
+        hints.push_line(line.trim_ascii_start());
     }
-
-    if !block_comment.is_empty() {
-        comments.push(block_comment);
-    }
-
-    comments
-}
-
-fn extract_string_literals(content: &str, file_type: FileType) -> Vec<String> {
-    let mut literals = Vec::new();
-    let mut literal = String::new();
-    let mut quote = None;
-    let mut escaped = false;
-
-    for (start, character) in content.char_indices() {
-        if let Some(active_quote) = quote {
-            if escaped {
-                literal.push(character);
-                escaped = false;
-                continue;
-            }
-
-            if character == '\\' {
-                escaped = true;
-                continue;
-            }
-
-            if character == active_quote {
-                literals.push(std::mem::take(&mut literal));
-                quote = None;
-                continue;
-            }
-
-            literal.push(character);
-            continue;
-        }
-
-        if character == '\''
-            && file_type == FileType::Rust
-            && !opens_char_literal(&content[start + 1..])
-        {
-            continue;
-        }
-
-        if matches!(character, '"' | '\'' | '`') {
-            quote = Some(character);
-        }
-    }
-
-    literals
+    [DocumentField::Comment, DocumentField::StringLiteral]
+        .into_iter()
+        .flat_map(|field| {
+            hints
+                .fragments(field)
+                .iter()
+                .map(move |text| DocumentFeature {
+                    field,
+                    text: text.to_string(),
+                    span: None,
+                })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -357,30 +249,73 @@ mod tests {
         }
     }
 
-    #[test]
-    fn unparsed_rust_quotes_open_only_char_literals() {
-        let strings = |source: &str| extract_string_literals(source, FileType::Rust);
-        for code in [
-            "fn f<'a, 'b: 'a>(x: &'static str, y: Ref<'_, T>) {}",
-            "impl<'é> Trait for &'é str {}",
-            "'outer: loop { break 'outer; }",
-            "fn f(x: &'a str) {} // don't",
-        ] {
-            let source = format!("{code}\nlet s = \"it's\\nafter\";");
-            assert_eq!(strings(&source), ["it'snafter"], "{code}");
-        }
-        assert_eq!(
-            strings(r#"f::<'a>('b', b'"', '\'', '\\', '\u{e9}', '😀')"#),
-            ["b", "\"", "'", "\\", "u{e9}", "😀"]
+    fn unparsed(file_type: FileType, content: &str) -> [Vec<String>; 2] {
+        let (Fields { features, .. }, _) = Fields::analyze(
+            Path::new("a"),
+            content,
+            content.len() as u64,
+            file_type,
+            IndexMode::Ranked,
+            None,
         );
-        assert_eq!(strings("f(\"two\nlines\")"), ["two\nlines"]);
+        assert!(features.iter().all(|feature| feature.span.is_none()));
+        [DocumentField::Comment, DocumentField::StringLiteral].map(|field| {
+            features
+                .iter()
+                .filter(|feature| feature.field == field)
+                .map(|feature| feature.text.clone())
+                .collect()
+        })
     }
 
     #[test]
-    fn other_unparsed_languages_keep_single_quoted_strings() {
+    fn unparsed_strings_and_comments_exclude_each_other() {
+        for (file_type, source) in [
+            (
+                FileType::Toml,
+                "url = \"https://host/#top\" # don't\nname = \"after\"",
+            ),
+            (
+                FileType::Yaml,
+                "url: 'https://host/#top' # don't\nname: 'after'",
+            ),
+            (
+                FileType::Shell,
+                "get \"https://host/#top\" # don't\nrun 'after'",
+            ),
+            (
+                FileType::UnknownText,
+                "get(\"https://host/#top\"); // don't\nrun('after');",
+            ),
+        ] {
+            assert_eq!(
+                unparsed(file_type, source),
+                [vec![" don't"], vec!["https://host/#top", "after"]],
+                "{file_type:?}"
+            );
+        }
+        assert_eq!(
+            unparsed(FileType::Json, r#"{"a//b": "/* c */ \n\"d#e"}"#),
+            [vec![], vec!["a//b", r#"/* c */ \n\"d#e"#]]
+        );
+    }
+
+    #[test]
+    fn unparsed_text_that_spans_lines_is_split_by_line() {
+        assert_eq!(
+            unparsed(
+                FileType::Toml,
+                "a = \"\"\"one\n  # two\n\"\"\"\n/* three\r\n  four */"
+            ),
+            [vec![" three", "four "], vec!["one", "# two"]]
+        );
+    }
+
+    #[test]
+    fn unparsed_other_languages_keep_single_quoted_strings() {
         for file_type in [FileType::Toml, FileType::Shell, FileType::UnknownText] {
             assert_eq!(
-                extract_string_literals("a = 'one' + 'b' + `two` + \"three\"", file_type),
+                unparsed(file_type, "a = 'one' + 'b' + `two` + \"three\"")[1],
                 ["one", "b", "two", "three"]
             );
         }
@@ -388,23 +323,30 @@ mod tests {
 
     #[cfg(not(feature = "tree-sitter"))]
     #[test]
-    fn rust_without_a_parser_indexes_strings_and_not_lifetimes() {
-        let source = "fn f(x: &'a str) { g(\"real\") }\nfn h(y: &'b str) {}";
-        let (fields, _) = Fields::analyze(
-            Path::new("a.rs"),
-            source,
-            source.len() as u64,
-            FileType::Rust,
-            IndexMode::Ranked,
-            None,
-        );
-        let strings: Vec<_> = fields
-            .features
-            .iter()
-            .filter(|feature| feature.field == DocumentField::StringLiteral)
-            .map(|feature| feature.text.as_str())
-            .collect();
-        assert_eq!(strings, ["real"]);
+    fn unparsed_rust_follows_its_own_rules() {
+        for (source, comments, strings) in [
+            (
+                "fn f(x: &'a str) { g(\"real\") } // it's\nfn h(y: &'b str) {}",
+                vec![" it's"],
+                vec!["real"],
+            ),
+            (
+                "#[x] f(r#\"a \"// b\" \\\"#, \"c\"); // d",
+                vec![" d"],
+                vec!["a \"// b\" \\", "c"],
+            ),
+            (
+                "/* a /* b */ 'c' */ f('d', \"two\nlines\");",
+                vec![" a /* b */ 'c' "],
+                vec!["d", "two", "lines"],
+            ),
+        ] {
+            assert_eq!(
+                unparsed(FileType::Rust, source),
+                [comments, strings],
+                "{source}"
+            );
+        }
     }
 
     #[test]
