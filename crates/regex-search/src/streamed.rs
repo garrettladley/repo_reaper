@@ -9,6 +9,7 @@ use std::{
 
 use memchr::{memchr_iter, memmem::Finder};
 use regex::Regex;
+use repo_reaper_one_indexed::OneIndexed;
 use repo_reaper_regex_plan::{line_independent, literal_pattern};
 use repo_reaper_text_kernel::{line_prefix, literal_frontier};
 
@@ -48,7 +49,7 @@ pub(super) fn visit(
                 emit(RegexMatchRef {
                     path,
                     byte_range: hit.start..hit.start + hit.text.len(),
-                    line_range: hit.line..=hit.line + hit.breaks,
+                    line_range: hit.line..=hit.line.saturating_add(hit.breaks),
                     matched_text: &hit.text,
                 })?;
             }
@@ -59,7 +60,7 @@ pub(super) fn visit(
 
 struct Hit<'a> {
     start: usize,
-    line: usize,
+    line: OneIndexed,
     breaks: usize,
     text: Cow<'a, str>,
 }
@@ -74,7 +75,7 @@ fn scan<const N: usize>(mut file: impl Read, needle: &str) -> io::Result<Option<
     let mut hits = Vec::new();
     let newlines = breaks(needle.as_bytes());
     let mut data = Vec::with_capacity(N + needle.len() + 4);
-    let (mut base, mut valid, mut line) = (0usize, 0, 1);
+    let (mut base, mut valid, mut line) = (0usize, 0, OneIndexed::MIN);
     loop {
         let read = file.by_ref().take(N as u64).read_to_end(&mut data)?;
         let eof = read < N;
@@ -93,21 +94,21 @@ fn scan<const N: usize>(mut file: impl Read, needle: &str) -> io::Result<Option<
             if hits.len() == MAX_RANGES {
                 return Ok(None);
             }
-            line += breaks(&data[through..start]);
+            line = line.saturating_add(breaks(&data[through..start]));
             hits.push(Hit {
                 start: base + start,
                 line,
                 breaks: newlines,
                 text: Cow::Borrowed(needle),
             });
-            line += newlines;
+            line = line.saturating_add(newlines);
             through = start + needle.len();
         }
         if eof {
             return Ok(Some(hits));
         }
         let cut = literal_frontier(valid, through, needle.len());
-        line += breaks(&data[through..cut]);
+        line = line.saturating_add(breaks(&data[through..cut]));
         data.copy_within(cut.., 0);
         data.truncate(data.len() - cut);
         base += cut;
@@ -123,7 +124,7 @@ fn scan_lines<const N: usize>(
 ) -> io::Result<Option<Vec<Hit<'static>>>> {
     let mut hits = Vec::new();
     let mut data = Vec::with_capacity(N + 1);
-    let (mut base, mut line, mut saved) = (0usize, 1, 0);
+    let (mut base, mut line, mut saved) = (0usize, OneIndexed::MIN, 0);
     loop {
         let room = N - data.len();
         let read = file.by_ref().take(room as u64).read_to_end(&mut data)?;
@@ -142,7 +143,7 @@ fn scan_lines<const N: usize>(
                 return Ok(None);
             }
             saved += found.len();
-            line += breaks(&data[through..found.start()]);
+            line = line.saturating_add(breaks(&data[through..found.start()]));
             hits.push(Hit {
                 start: base + found.start(),
                 line,
@@ -154,7 +155,7 @@ fn scan_lines<const N: usize>(
         if eof {
             return Ok(Some(hits));
         }
-        line += breaks(&data[through..end]);
+        line = line.saturating_add(breaks(&data[through..end]));
         data.copy_within(end.., 0);
         data.truncate(data.len() - end);
         base += end;
@@ -171,11 +172,12 @@ fn scan_lines<const N: usize>(
 /// Panics if `N` is zero or `needle` is empty.
 ///
 /// ```
+/// use repo_reaper_one_indexed::OneIndexed;
 /// use repo_reaper_regex_search::literal_offsets;
 ///
 /// let source = "add\nsub\nadd\n";
 /// let hits = literal_offsets::<2>(source.as_bytes(), "add")?;
-/// assert_eq!(hits, Some(vec![(0, 1), (8, 3)]));
+/// assert_eq!(hits, Some(vec![(0, OneIndexed::MIN), (8, OneIndexed::new(3).unwrap())]));
 /// assert!(literal_offsets::<2>(b"add\xff", "add").is_err());
 /// # Ok::<(), std::io::Error>(())
 /// ```
@@ -183,7 +185,7 @@ fn scan_lines<const N: usize>(
 pub fn literal_offsets<const N: usize>(
     source: &[u8],
     needle: &str,
-) -> io::Result<Option<Vec<(usize, usize)>>> {
+) -> io::Result<Option<Vec<(usize, OneIndexed)>>> {
     assert!(N > 0 && !needle.is_empty());
     Ok(scan::<N>(source, needle)?
         .map(|hits| hits.into_iter().map(|hit| (hit.start, hit.line)).collect()))
@@ -207,7 +209,8 @@ pub fn literal_offsets<const N: usize>(
 /// let hits = line_matches::<8>(b"add\nsub\nad\n", &regex)?.unwrap();
 /// assert_eq!(hits.len(), 2);
 /// assert_eq!(hits[1].byte_range, 8..10);
-/// assert_eq!(hits[1].line_range, 3..=3);
+/// assert_eq!(hits[1].line_range.start().get(), 3);
+/// assert_eq!(hits[1].line_range.end().get(), 3);
 /// assert_eq!(hits[1].matched_text, "ad");
 ///
 /// assert_eq!(line_matches::<8>(b"a line longer than the buffer", &regex)?, None);
@@ -250,7 +253,7 @@ mod tests {
             .all(|hit| hit.breaks == lines && hit.text == needle)
             && hits
                 .into_iter()
-                .map(|hit| (hit.start, hit.line))
+                .map(|hit| (hit.start, hit.line.get()))
                 .eq(expected)
     }
 
@@ -292,7 +295,7 @@ mod tests {
         let hits = scan_lines::<8>(text.as_bytes(), &regex).unwrap().unwrap();
         let rows: Vec<_> = hits
             .iter()
-            .map(|h| (h.start, h.line, h.text.as_ref()))
+            .map(|h| (h.start, h.line.get(), h.text.as_ref()))
             .collect();
         assert_eq!(rows, [(0, 1, "add\r"), (9, 4, "ββ"), (15, 6, "ADD🔬")]);
         assert!(scan_lines::<4>(b"abc\nadd\n\xff".as_slice(), &regex).is_err());

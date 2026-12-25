@@ -54,7 +54,7 @@ fn connected_ranges_survive_chunking_and_row_order() {
         let groups = read(input.as_bytes(), &scope).unwrap();
         let blocks = &groups[Path::new("file.txt")];
         assert_eq!(blocks.len(), 1);
-        assert_eq!((blocks[0].start_byte, blocks[0].first_line), (0, 1));
+        assert_eq!((blocks[0].start_byte, blocks[0].first_line.get()), (0, 1));
         assert_eq!(blocks[0].content, format!("{head}{body}{tail}"));
     })
     .settings(settings)

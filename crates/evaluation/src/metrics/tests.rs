@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use repo_reaper_one_indexed::OneIndexed;
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::{RankingAlgo, Score};
 
@@ -24,7 +25,8 @@ fn relevant(paths: &[&str]) -> Vec<PathBuf> {
     paths.iter().map(PathBuf::from).collect()
 }
 
-fn span(start_line: usize, snippet: &str) -> EvidenceSpan {
+fn span(line: usize, snippet: &str) -> EvidenceSpan {
+    let start_line = OneIndexed::new(line).unwrap();
     EvidenceSpan {
         start_line,
         end_line: start_line,

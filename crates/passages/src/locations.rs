@@ -3,13 +3,15 @@
 
 use std::{borrow::Cow, path::Path};
 
+use repo_reaper_one_indexed::OneIndexed;
+
 const MAX_REFERENCES: usize = 128;
 const MAX_PATH_BYTES: usize = 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Location<'a> {
     path: Cow<'a, str>,
-    line: usize,
+    line: OneIndexed,
 }
 
 impl<'a> Location<'a> {
@@ -40,10 +42,7 @@ impl<'a> Location<'a> {
         if end == 0 || end > 10 || digits[end..].starts_with(char::is_alphabetic) {
             return None;
         }
-        let line = digits[..end].parse::<u32>().ok()? as usize;
-        if line == 0 {
-            return None;
-        }
+        let line = OneIndexed::new(digits[..end].parse::<u32>().ok()? as usize)?;
 
         let prefix = &text[..offset];
         let start = prefix.ceil_char_boundary(offset.saturating_sub(MAX_PATH_BYTES + 1));
@@ -72,7 +71,12 @@ impl<'a> Location<'a> {
         Some(Self { path, line })
     }
 
-    pub(super) fn within(&self, path: &Path, first: usize, count: usize) -> Option<usize> {
+    pub(super) fn within(
+        &self,
+        path: &Path,
+        first: OneIndexed,
+        count: usize,
+    ) -> Option<OneIndexed> {
         let local = repo_reaper_text_kernel::line_in_block(self.line, first, count)?;
         if path.as_os_str().is_empty() {
             return None;

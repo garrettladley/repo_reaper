@@ -44,13 +44,21 @@ fuzz_target!(|data: (&str, &str, &[u8])| {
             text[..start].bytes().filter(|&b| b == b'\n').count() + 1,
         )
     });
-    assert!(streamed.unwrap().unwrap().into_iter().eq(expected));
+    assert!(
+        streamed
+            .unwrap()
+            .unwrap()
+            .into_iter()
+            .map(|(offset, line)| (offset, line.get()))
+            .eq(expected)
+    );
     if let Some(rows) = lines.unwrap() {
         let mut hits = regex.find_iter(text);
         for row in rows {
             let m = hits.next().unwrap();
             let line = text[..m.start()].bytes().filter(|&b| b == b'\n').count() + 1;
-            assert_eq!(row.line_range, line..=line);
+            assert_eq!(row.line_range.start().get(), line);
+            assert_eq!(row.line_range.end().get(), line);
             assert_eq!(row.byte_range, m.range());
             assert_eq!(row.matched_text, m.as_str());
         }

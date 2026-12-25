@@ -49,7 +49,10 @@ def failed_proof(status: int, output: str) -> str:
 
 def check(verus: Path, kernel: str, mutant: Mutant) -> str:
     with TemporaryDirectory() as work:
-        source = Path(work, 'src')
+        source = Path(work, kernel, 'src')
+        if kernel == 'text':
+            # Keep the relative path to the verified OneIndexed conversions.
+            shutil.copytree(proofs.ROOT / 'crates/one-indexed/src', Path(work, 'one-indexed/src'))
         shutil.copytree(proofs.kernel_source(kernel), source)
         module = source / f'{mutant.module}.rs'
         module.write_text(mutate(module.read_text(encoding='utf-8'), mutant), encoding='utf-8')

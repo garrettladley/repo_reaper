@@ -1,6 +1,7 @@
 use std::{fs, path::Path};
 
 use anyhow::{Context, Result, ensure};
+use repo_reaper_one_indexed::OneIndexed;
 use repo_reaper_text_kernel::checked_line_range;
 use serde_json::json;
 
@@ -36,12 +37,12 @@ fn ordered_verified_regions_from_mixed_streams() {
         matches[Path::new("source.ext")],
         [
             Block {
-                first_line: 1,
+                first_line: OneIndexed::MIN,
                 start_byte: 0,
                 content: "one\nλ\r\nthird\nfourth\n".into()
             },
             Block {
-                first_line: 6,
+                first_line: OneIndexed::new(6).unwrap(),
                 start_byte: source.find("last").unwrap(),
                 content: "last".into()
             },
@@ -190,12 +191,12 @@ quickcheck::quickcheck! {
         input.sort_unstable_by_key(|row| row.0);
         let mut regions = Regions::default();
         for (lo, hi, matched) in input {
-            regions.push(lo+1, lo, &"x".repeat(hi - lo), matched);
+            regions.push(OneIndexed::from_zero_indexed(lo), lo, &"x".repeat(hi - lo), matched);
         }
         for block in regions.finish() {
             let lo=block.start_byte;
             let hi=lo+block.content.len();
-            if previous.is_some_and(|p| p>=lo) || block.first_line!=lo+1 {return false;}
+            if previous.is_some_and(|p| p>=lo) || block.first_line.to_zero_indexed()!=lo {return false;}
             result[lo..hi].fill(true);
             previous = Some(hi);
         }
@@ -252,7 +253,7 @@ fn split_streams_aliases_and_escaped_paths_share_one_block() {
     assert_eq!(
         rows.values().next().unwrap(),
         &[Block {
-            first_line: 1,
+            first_line: OneIndexed::MIN,
             start_byte: 0,
             content: source.to_owned()
         }]
@@ -310,7 +311,7 @@ quickcheck::quickcheck! {
         let mut separate = Pending::default();
         for (i, (selector, matched, explicit)) in events.into_iter().enumerate() {
             let mut value = ["a\n", "\r\n", "中文\nλ\r\n", "\n"][usize::from(selector % 4)];
-            let mut first = 1 + source.lines().count();
+            let mut first = OneIndexed::from_zero_indexed(source.lines().count());
             let mut offset = explicit.then_some(source.len());
             source.push_str(value);
             if let Some((row, fault)) = corrupt
@@ -319,8 +320,8 @@ quickcheck::quickcheck! {
                 match fault % 6 {
                     0 => offset = Some(usize::MAX),
                     1 => offset = Some(source.len()),
-                    2 => first = usize::MAX,
-                    3 => first = 0,
+                    2 => first = OneIndexed::MAX,
+                    3 => first = first.saturating_add(1),
                     4 => value = "broken",
                     _ => value = "x\n",
                 }
@@ -387,7 +388,7 @@ fn reference(source: &str, Pending { text, rows }: &Pending) -> Result<Vec<Block
     }
     Ok(coalesce(&mut spans)
         .map(|s| Block {
-            first_line: s.lo + 1,
+            first_line: OneIndexed::from_zero_indexed(s.lo),
             start_byte: bounds[s.lo],
             content: source[bounds[s.lo]..bounds[s.hi]].to_owned(),
         })
@@ -411,12 +412,12 @@ quickcheck::quickcheck! {
             let lo=usize::from(start)%(bounds.len()-1);
             let hi=(lo+1+usize::from(n)%8).min(bounds.len()-1);
             let mut value=&source[bounds[lo]..bounds[hi]];
-            let mut first=lo+1;
+            let mut first=OneIndexed::from_zero_indexed(lo);
             let mut at=explicit.then_some(bounds[lo]);
             if let Some((index,mode))=fault && usize::from(index%10)==i {
                 match mode%8 {
-                    0=>first=0,1=>first=usize::MAX,2=>at=Some(usize::MAX),
-                    3=>at=Some(bounds[lo]+1),4=>first+=1,
+                    0=>first=OneIndexed::MIN,1=>first=OneIndexed::MAX,2=>at=Some(usize::MAX),
+                    3=>at=Some(bounds[lo]+1),4=>first=first.saturating_add(1),
                     5=>value="wrong\n",6=>value="last",
                     _=>value="αβγ",
                 }
@@ -455,15 +456,16 @@ fn seeded_overlap_checks_match_whole_file_ranges() {
 
         let mut rows = Pending::default();
         if case.is_multiple_of(2) {
-            rows.push(1, Some(0), &source, false).unwrap();
+            rows.push(OneIndexed::MIN, Some(0), &source, false).unwrap();
         }
         let mut lo = 0;
         while lo < bounds.len() - 1 {
             let hi = (lo + 1 + usize::from(u8::arbitrary(&mut rng) % 8)).min(bounds.len() - 1);
             let text = &source[bounds[lo]..bounds[hi]];
-            rows.push(lo + 1, None, text, true).unwrap();
+            let first = OneIndexed::from_zero_indexed(lo);
+            rows.push(first, None, text, true).unwrap();
             if bool::arbitrary(&mut rng) {
-                rows.push(lo + 1, Some(bounds[lo]), text, false).unwrap();
+                rows.push(first, Some(bounds[lo]), text, false).unwrap();
             }
             lo += rng
                 .choose(&[8, 9, 31, 32, 33, 63, 64, 65, 127, 128, 129])
@@ -494,7 +496,8 @@ fn seeded_overlap_checks_match_whole_file_ranges() {
             6 => (1026, None, "tail🦀"),
             _ => (usize::MAX, None, "tail🦀"),
         };
-        rows.push(first, offset, text, false).unwrap();
+        rows.push(OneIndexed::new(first).unwrap(), offset, text, false)
+            .unwrap();
         check(&rows, false);
     }
 }
@@ -502,7 +505,9 @@ fn seeded_overlap_checks_match_whole_file_ranges() {
 #[test]
 fn only_whole_valid_text_is_accepted_even_after_the_last_match() {
     let mut pending = Pending::default();
-    pending.push(1, Some(0), "ok\n", true).unwrap();
+    pending
+        .push(OneIndexed::MIN, Some(0), "ok\n", true)
+        .unwrap();
     for suffix in [b"abc\0".as_slice(), b"\xf0\x9f", b"\xff", b"ab\xc0\x80"] {
         let mut bytes = b"ok\n".to_vec();
         bytes.extend_from_slice(suffix);

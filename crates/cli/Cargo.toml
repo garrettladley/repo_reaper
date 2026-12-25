@@ -35,6 +35,7 @@ repo-reaper-engine.workspace = true
 repo-reaper-evaluation.workspace = true
 repo-reaper-highlight = { workspace = true, optional = true }
 repo-reaper-index.workspace = true
+repo-reaper-one-indexed = { workspace = true, features = ["serde"] }
 repo-reaper-passages.workspace = true
 repo-reaper-query.workspace = true
 repo-reaper-ranking.workspace = true

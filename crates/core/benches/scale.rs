@@ -11,6 +11,7 @@ use std::{env, fs, hint::black_box, path::Path, time::Duration};
 use criterion::{Criterion, SamplingMode, Throughput, criterion_group, criterion_main};
 use repo_reaper_cache::{Layout, Status, open_frozen, prepare};
 use repo_reaper_core::{
+    OneIndexed,
     config::Config,
     index::{
         FileSystemIndexCorpus, IndexCorpus, IndexCorpusScan, IndexMode, InvertedIndex,
@@ -465,7 +466,7 @@ fn scale(c: &mut Criterion) {
                 b.iter(|| {
                     located.select_in(
                         path,
-                        1,
+                        OneIndexed::MIN,
                         black_box(&text),
                         FieldAnalyzer::Code,
                         DEFAULT_LINES,

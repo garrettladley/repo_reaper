@@ -1,7 +1,12 @@
 //! Incremental line mapping for a monotone stream of byte offsets.
 
+#[cfg(not(verus_only))]
+use repo_reaper_one_indexed::OneIndexed;
 #[cfg(verus_only)]
 use vstd::prelude::*;
+
+#[cfg(verus_only)]
+use crate::index::OneIndexed;
 
 #[cfg(verus_only)]
 verus! {
@@ -143,7 +148,7 @@ pub fn newline_block(counts: &[usize], row: usize) -> (usize, usize) {
     (lo, row - prior)
 }
 
-/// Starting at the known one-based line of `from`, find the line of `to`.
+/// Starting at the known line of `from`, find the line of `to`.
 /// Both offsets are exclusive prefix lengths, including for an empty match.
 ///
 /// Only `bytes[from..to]` is scanned, so ascending offsets cost one pass in
@@ -154,35 +159,36 @@ pub fn newline_block(counts: &[usize], row: usize) -> (usize, usize) {
 /// Panics if `from < to` and `to > bytes.len()`.
 ///
 /// ```
+/// use repo_reaper_one_indexed::OneIndexed;
 /// use repo_reaper_text_kernel::advance_line;
 ///
 /// let text = b"one\ntwo\nthree";
-/// let line = advance_line(text, 0, 5, 1);
-/// assert_eq!(line, 2); // offset 5 is the `w` of `two`
-/// assert_eq!(advance_line(text, 5, 8, line), 3);
+/// let line = advance_line(text, 0, 5, OneIndexed::MIN);
+/// assert_eq!(line.get(), 2); // offset 5 is the `w` of `two`
+/// assert_eq!(advance_line(text, 5, 8, line).get(), 3);
 /// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     requires
         from <= to <= bytes.len() < usize::MAX,
-        1 <= line <= from + 1,
+        line.value() <= from + 1,
     ensures
-        line <= out <= to + 1,
-        out == line + newlines(bytes@, to as int) - newlines(bytes@, from as int),
+        line.value() <= out.value() <= to + 1,
+        out.value() == line.value() + newlines(bytes@, to as int) - newlines(bytes@, from as int),
 ))]
-pub fn advance_line(bytes: &[u8], from: usize, to: usize, line: usize) -> usize {
+pub fn advance_line(bytes: &[u8], from: usize, to: usize, line: OneIndexed) -> OneIndexed {
     let mut i = from;
-    let mut current = line;
+    let mut breaks = 0;
     #[cfg_attr(verus_only, verus_spec(
         invariant
             from <= i <= to <= bytes.len() < usize::MAX,
-            line <= current <= i + 1,
-            current == line + newlines(bytes@, i as int) - newlines(bytes@, from as int),
+            breaks <= i - from,
+            breaks == newlines(bytes@, i as int) - newlines(bytes@, from as int),
         decreases to - i,
     ))]
     while i < to {
         if bytes[i] == 10 {
-            current += 1;
+            breaks += 1;
         }
         proof! {
             assert(newlines(bytes@, i + 1) == newlines(bytes@, i as int) +
@@ -190,37 +196,35 @@ pub fn advance_line(bytes: &[u8], from: usize, to: usize, line: usize) -> usize 
         }
         i += 1;
     }
-    current
+    line.saturating_add(breaks)
 }
 
-/// Map a positive 1-based starting line and nonempty extent to two boundary
-/// indices. Validate untrusted coordinates before adding them.
+/// Map `count` lines starting at `first` to a zero-based, half-open row range.
 ///
-/// The result is the zero-based, half-open row range `(first - 1, first - 1 + count)`.
-/// Returns `None` if `first` or `count` is zero, or if the range runs past
-/// `total` lines.
+/// Returns `None` if the range is empty or runs past `total` lines.
 ///
 /// ```
+/// use repo_reaper_one_indexed::OneIndexed;
 /// use repo_reaper_text_kernel::checked_line_range;
 ///
 /// // Lines 3 and 4 of a five-line file.
-/// assert_eq!(checked_line_range(3, 2, 5), Some((2, 4)));
-/// assert_eq!(checked_line_range(5, 2, 5), None);
-/// assert_eq!(checked_line_range(0, 1, 5), None);
+/// let first = OneIndexed::new(3).unwrap();
+/// assert_eq!(checked_line_range(first, 2, 5), Some((2, 4)));
+/// assert_eq!(checked_line_range(first, 4, 5), None);
 /// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures
-        out.is_some() <==> (1 <= first && 1 <= count && first + count <= total + 1),
+        out.is_some() <==> (1 <= count && first.value() + count <= total + 1),
         out matches Some((lo, hi)) ==> (
-            lo + 1 == first && lo < hi <= total && hi == lo + count
+            lo + 1 == first.value() && lo < hi <= total && hi == lo + count
         ),
 ))]
-pub fn checked_line_range(first: usize, count: usize, total: usize) -> Option<(usize, usize)> {
-    if first == 0 || count == 0 {
+pub fn checked_line_range(first: OneIndexed, count: usize, total: usize) -> Option<(usize, usize)> {
+    if count == 0 {
         return None;
     }
-    let lo = first - 1;
+    let lo = first.to_zero_indexed();
     if lo >= total || count > total - lo {
         return None;
     }
@@ -237,29 +241,33 @@ pub fn checked_line_range(first: usize, count: usize, total: usize) -> Option<(u
 /// `None`, only the line numbers are compared.
 ///
 /// ```
+/// use repo_reaper_one_indexed::OneIndexed;
 /// use repo_reaper_text_kernel::adjacent_lines;
 ///
 /// // Lines 4 and 5 span bytes 100..130, so the next buffer starts at line 6, byte 130.
-/// assert!(adjacent_lines(4, 2, Some(100), 30, 6, Some(130)));
-/// assert!(adjacent_lines(4, 2, Some(100), 30, 6, None));
-/// assert!(!adjacent_lines(4, 2, Some(100), 30, 6, Some(131)));
-/// assert!(!adjacent_lines(4, 2, Some(100), 30, 7, None));
+/// let first = OneIndexed::new(4).unwrap();
+/// let next = OneIndexed::new(6).unwrap();
+/// assert!(adjacent_lines(first, 2, Some(100), 30, next, Some(130)));
+/// assert!(adjacent_lines(first, 2, Some(100), 30, next, None));
+/// assert!(!adjacent_lines(first, 2, Some(100), 30, next, Some(131)));
+/// assert!(!adjacent_lines(first, 2, Some(100), 30, next.saturating_add(1), None));
 /// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(ok =>
     ensures ok == (
-        first + lines == next &&
+        first.value() + lines == next.value() &&
         (at.is_none() || (offset.is_some() && offset.unwrap() + bytes == at.unwrap()))
     ),
 ))]
 pub fn adjacent_lines(
-    first: usize,
+    first: OneIndexed,
     lines: usize,
     offset: Option<usize>,
     bytes: usize,
-    next: usize,
+    next: OneIndexed,
     at: Option<usize>,
 ) -> bool {
+    let (first, next) = (first.get(), next.get());
     if next < first || next - first != lines {
         return false;
     }
@@ -310,65 +318,68 @@ pub fn covered_bytes(first: usize, length: usize, next: usize, incoming: usize) 
     Some(if shared < incoming { shared } else { incoming })
 }
 
-/// Rebase a one-based source line without forming a potentially overflowing
-/// exclusive block end. A zero start and an empty block are always invalid.
+/// Rebase a source line to a block of `count` lines starting at `first`.
 ///
-/// The block holds `count` lines from the one-based line `first`. The result
-/// is one-based within the block, or `None` if `line` is outside it.
+/// Returns `None` for lines outside the block, even when the exclusive
+/// block end would overflow.
 ///
 /// ```
+/// use repo_reaper_one_indexed::OneIndexed;
 /// use repo_reaper_text_kernel::line_in_block;
 ///
 /// // A block of lines 10 through 14.
-/// assert_eq!(line_in_block(10, 10, 5), Some(1));
-/// assert_eq!(line_in_block(14, 10, 5), Some(5));
-/// assert_eq!(line_in_block(15, 10, 5), None);
+/// let first = OneIndexed::new(10).unwrap();
+/// assert_eq!(line_in_block(first, first, 5), Some(OneIndexed::MIN));
+/// assert_eq!(line_in_block(OneIndexed::new(14).unwrap(), first, 5), OneIndexed::new(5));
+/// assert_eq!(line_in_block(OneIndexed::new(15).unwrap(), first, 5), None);
 /// ```
 #[inline]
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures
-        out.is_some() <==> (1 <= first && first <= line < first + count),
-        out matches Some(i) ==> (1 <= i <= count && i + first == line + 1),
+        out.is_some() <==> (first.value() <= line.value() < first.value() + count),
+        out matches Some(i) ==> (1 <= i.value() <= count && i.value() + first.value() == line.value() + 1),
 ))]
-pub fn line_in_block(line: usize, first: usize, count: usize) -> Option<usize> {
-    if first == 0 || line < first {
+pub fn line_in_block(line: OneIndexed, first: OneIndexed, count: usize) -> Option<OneIndexed> {
+    if line.get() < first.get() {
         return None;
     }
-    let offset = line - first;
+    let offset = line.get() - first.get();
     if offset >= count {
         return None;
     }
-    Some(offset + 1)
+    Some(OneIndexed::from_zero_indexed(offset))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::{OneIndexed, checked_line_range, line_in_block};
+
     #[test]
     fn handles_untrusted_block_edges() {
-        use super::line_in_block;
-        assert_eq!(line_in_block(usize::MAX, usize::MAX, 2), Some(1));
-        assert_eq!(line_in_block(usize::MAX, 1, usize::MAX), Some(usize::MAX));
-        assert_eq!(line_in_block(3, 0, 4), None);
-        assert_eq!(line_in_block(3, 4, 4), None);
-        assert_eq!(line_in_block(8, 4, 4), None);
+        let last = OneIndexed::MAX;
+        assert_eq!(line_in_block(last, last, 2), Some(OneIndexed::MIN));
+        assert_eq!(line_in_block(last, OneIndexed::MIN, usize::MAX), Some(last));
+        let first = OneIndexed::new(4).unwrap();
+        assert_eq!(line_in_block(OneIndexed::MIN, first, 4), None);
+        assert_eq!(line_in_block(first, first, 0), None);
+        assert_eq!(line_in_block(OneIndexed::new(8).unwrap(), first, 4), None);
     }
 
     #[test]
     fn no_wrapped_source_ranges() {
-        use super::checked_line_range;
-        assert_eq!(checked_line_range(usize::MAX, 2, usize::MAX), None);
+        assert_eq!(checked_line_range(OneIndexed::MAX, 2, usize::MAX), None);
         assert_eq!(
-            checked_line_range(usize::MAX, 1, usize::MAX),
+            checked_line_range(OneIndexed::MAX, 1, usize::MAX),
             Some((usize::MAX - 1, usize::MAX))
         );
         assert_eq!(
-            checked_line_range(1, usize::MAX, usize::MAX),
+            checked_line_range(OneIndexed::MIN, usize::MAX, usize::MAX),
             Some((0, usize::MAX))
         );
-        assert_eq!(checked_line_range(1, 1, 0), None);
-        assert_eq!(checked_line_range(0, 1, 1), None);
-        assert_eq!(checked_line_range(1, 0, 1), None);
+        assert_eq!(checked_line_range(OneIndexed::MIN, 1, 0), None);
+        assert_eq!(checked_line_range(OneIndexed::MIN, 0, 1), None);
     }
+
     quickcheck::quickcheck! {
         fn checkpoint_ordinal(counts:Vec<usize>, row:usize) -> bool {
             let mut counts = counts;
@@ -389,9 +400,9 @@ mod tests {
         fn any_partition_has_the_same_lines(raw: Vec<u8>, split: usize) -> bool {
             let bytes = raw.into_iter().map(|x| x % 16).collect::<Vec<_>>();
             let boundary = split % (bytes.len() + 1);
-            let line = super::advance_line(&bytes, 0, boundary, 1);
+            let line = super::advance_line(&bytes, 0, boundary, OneIndexed::MIN);
             let end = super::advance_line(&bytes, boundary, bytes.len(), line);
-            end == 1 + bytes.iter().filter(|&&b| b == b'\n').count()
+            end.to_zero_indexed() == bytes.iter().filter(|&&b| b == b'\n').count()
         }
     }
 }

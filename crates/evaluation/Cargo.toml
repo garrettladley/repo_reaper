@@ -17,6 +17,7 @@ tracing = [
 
 [dependencies]
 repo-reaper-index.workspace = true
+repo-reaper-one-indexed = { workspace = true, features = ["serde"] }
 repo-reaper-postings.workspace = true
 repo-reaper-query.workspace = true
 repo-reaper-ranking.workspace = true

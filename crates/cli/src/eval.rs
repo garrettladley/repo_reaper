@@ -16,6 +16,7 @@ use repo_reaper_evaluation::{
     metrics::{GroundednessResult, TestQuery, TokenEfficiencyEvaluation},
 };
 use repo_reaper_index::InvertedIndex;
+use repo_reaper_one_indexed::OneIndexed;
 use repo_reaper_query::QueryExpansionConfig;
 use repo_reaper_ranking::RankingAlgo;
 use repo_reaper_tokenizer::Config as ReaperConfig;
@@ -293,7 +294,8 @@ pub(crate) fn evaluate(data: &Path, args: &crate::Args, config: &ReaperConfig) -
                             }
                             let source = scope.read(path)?;
                             let analyzer = crate::ranked::analyzer(&args.ranking_algorithm);
-                            let excerpt = plan.select_in(path, 1, &source, analyzer, lines);
+                            let excerpt =
+                                plan.select_in(path, OneIndexed::MIN, &source, analyzer, lines);
                             budget.consume(excerpt.as_ref().map_or(0, |p| p.lines()));
                             Ok(excerpt.map(|p| PredictedRange {
                                 start: p.start,
@@ -320,8 +322,8 @@ pub(crate) fn evaluate(data: &Path, args: &crate::Args, config: &ReaperConfig) -
 
 #[derive(serde::Serialize)]
 struct PredictedRange {
-    start: usize,
-    end: usize,
+    start: OneIndexed,
+    end: OneIndexed,
     start_byte: usize,
     end_byte: usize,
 }

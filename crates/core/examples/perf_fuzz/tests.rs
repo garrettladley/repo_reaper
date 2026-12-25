@@ -55,7 +55,7 @@ fn invalid_labels_are_captured_even_when_save_all_is_disabled() -> Result<()> {
     let mut opts = options(root.path());
     opts.save_all = false;
     let mut corrupt = Pair::generate(&opts, 1, true);
-    corrupt.inputs[1].fixes[0].start = 0;
+    corrupt.inputs[1].fixes[0].end = repo_reaper_core::OneIndexed::MAX;
     let error = check(&opts, &corrupt, &config(), &mut Vec::new()).unwrap_err();
     let files = captures(root.path())?;
     assert_eq!(files.len(), 1);

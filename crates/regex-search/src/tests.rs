@@ -4,6 +4,7 @@ use std::{
 };
 
 use regex::Regex;
+use repo_reaper_one_indexed::OneIndexed;
 
 use super::{
     CorpusDocument, MmapRegexPostings, RegexCandidatePlan, RegexCorpus, RegexSearchEngine, Trigram,
@@ -59,7 +60,8 @@ fn search_returns_path_byte_range_line_range_and_matched_text() {
     let match_ = &matches[0];
     assert_eq!(match_.path, file);
     assert_eq!(match_.byte_range, 10..21);
-    assert_eq!(match_.line_range, 2..=2);
+    let line = OneIndexed::new(2).unwrap();
+    assert_eq!(match_.line_range, line..=line);
     assert_eq!(match_.matched_text, "answer = 42");
 }
 
@@ -127,7 +129,8 @@ fn search_uses_regex_line_boundary_flags_explicitly() {
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0].path, file);
     assert_eq!(matches[0].byte_range, 6..10);
-    assert_eq!(matches[0].line_range, 2..=2);
+    let line = OneIndexed::new(2).unwrap();
+    assert_eq!(matches[0].line_range, line..=line);
     assert_eq!(matches[0].matched_text, "beta");
 }
 
@@ -144,7 +147,10 @@ fn search_reports_multiline_match_line_ranges() {
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0].path, file);
     assert_eq!(matches[0].byte_range, 0..16);
-    assert_eq!(matches[0].line_range, 1..=3);
+    assert_eq!(
+        matches[0].line_range,
+        OneIndexed::MIN..=OneIndexed::new(3).unwrap()
+    );
     assert_eq!(matches[0].matched_text, "alpha\nbeta\ngamma");
 }
 
@@ -448,7 +454,10 @@ fn literal_search_verifies_candidates_and_reports_candidate_count() {
     assert_eq!(result.matches.len(), 1);
     assert_eq!(result.matches[0].path, matching);
     assert_eq!(result.matches[0].byte_range, 2..8);
-    assert_eq!(result.matches[0].line_range, 1..=1);
+    assert_eq!(
+        result.matches[0].line_range,
+        OneIndexed::MIN..=OneIndexed::MIN
+    );
     assert_eq!(result.matches[0].matched_text, "abcdef");
 }
 
@@ -947,10 +956,8 @@ fn repeated_indexed_regex_and_scan_preserve_exact_ranges() {
                 .count()
         };
         for row in reference {
-            assert_eq!(
-                row.line_range,
-                line(row.byte_range.start)..=line(row.byte_range.end)
-            );
+            assert_eq!(row.line_range.start().get(), line(row.byte_range.start));
+            assert_eq!(row.line_range.end().get(), line(row.byte_range.end));
         }
     }
     assert!(index.search_regex("[").is_err());

@@ -2,6 +2,7 @@
 use std::{fs, path::Path};
 
 use aho_corasick::{AhoCorasick, AhoCorasickKind};
+use repo_reaper_one_indexed::OneIndexed;
 use serde_json::{Value, json};
 
 use super::{
@@ -12,11 +13,11 @@ use super::{
 #[derive(Default)]
 struct Matches {
     files: usize,
-    lines: Vec<(usize, usize)>,
+    lines: Vec<(usize, OneIndexed)>,
 }
 
 impl Matches {
-    fn record(&mut self, file: usize, line: usize) {
+    fn record(&mut self, file: usize, line: OneIndexed) {
         if self.full() || self.lines.last() == Some(&(file, line)) {
             return;
         }
@@ -71,7 +72,7 @@ fn scan(root: &Path, paths: &[String], probes: &[Probe]) -> Result<Vec<Matches>>
                 {
                     continue;
                 }
-                hits[index].record(file, line_no + 1);
+                hits[index].record(file, OneIndexed::from_zero_indexed(line_no));
             }
         }
     }
@@ -110,7 +111,8 @@ mod tests {
     quickcheck::quickcheck! {
         fn bounded_records_equal_a_set_or_reject(events: Vec<(u8, u8)>, narrow: bool) -> bool {
             let mut hits: Vec<_> = events.into_iter().map(|(file, line)| {
-                (usize::from(file % if narrow { 7 } else { 13 }), usize::from(line))
+                let file = usize::from(file % if narrow { 7 } else { 13 });
+                (file, OneIndexed::from_zero_indexed(usize::from(line)))
             }).collect();
             hits.sort_unstable();
             let files: BTreeSet<_> = hits.iter().map(|p| p.0).collect();
@@ -152,9 +154,9 @@ mod tests {
             })
             .collect();
         let hits = scan(root.path(), &paths, &probes).unwrap();
-        assert_eq!(hits[0].lines, [(0, 3)]);
-        assert_eq!(hits[1].lines, [(0, 4)]);
-        assert_eq!(hits[2].lines, [(0, 4)]);
+        assert_eq!(hits[0].lines, [(0, OneIndexed::new(3).unwrap())]);
+        assert_eq!(hits[1].lines, [(0, OneIndexed::new(4).unwrap())]);
+        assert_eq!(hits[2].lines, [(0, OneIndexed::new(4).unwrap())]);
         assert_eq!(labels(root.path(), &paths, &probes, 16).unwrap().len(), 3);
     }
 }

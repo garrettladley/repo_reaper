@@ -16,6 +16,7 @@ repo-reaper-corpus = { path = "../crates/corpus" }
 repo-reaper-documents = { path = "../crates/documents" }
 repo-reaper-index = { path = "../crates/index", default-features = false, features = ["test-support"] }
 repo-reaper-inverted-file = { path = "../crates/inverted-file" }
+repo-reaper-one-indexed = { path = "../crates/one-indexed" }
 repo-reaper-passages = { path = "../crates/passages" }
 repo-reaper-position-kernel = { path = "../crates/position-kernel" }
 repo-reaper-postings = { path = "../crates/postings" }

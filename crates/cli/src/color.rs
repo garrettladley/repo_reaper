@@ -11,6 +11,7 @@ use std::{
     path::Path,
 };
 
+use repo_reaper_one_indexed::OneIndexed;
 use repo_reaper_passages::Passage;
 
 use crate::ColorChoice;
@@ -175,8 +176,8 @@ fn retry(url: &str) -> Result<String, Error> {
 /// sample hit drawn in that theme, as ranked text would be.
 pub(crate) fn list_themes(out: &mut impl Write, terminal: Terminal) -> io::Result<()> {
     let passage = Passage {
-        start: 1,
-        end: PREVIEW.lines().count(),
+        start: OneIndexed::MIN,
+        end: OneIndexed::new(PREVIEW.lines().count()).expect("nonempty preview"),
         start_byte: 0,
         end_byte: PREVIEW.len(),
         content: PREVIEW,
@@ -302,13 +303,13 @@ mod tests {
 
     use repo_reaper_passages::Passage;
 
-    use super::{LOCATION_COLOR, PATH_COLOR, RESET, Terminal, list_themes, theme};
+    use super::{LOCATION_COLOR, OneIndexed, PATH_COLOR, RESET, Terminal, list_themes, theme};
     use crate::ColorChoice;
 
     fn passage(content: &str) -> Passage<'_> {
         Passage {
-            start: 1,
-            end: content.lines().count(),
+            start: OneIndexed::MIN,
+            end: OneIndexed::new(content.lines().count()).unwrap(),
             start_byte: 0,
             end_byte: content.len(),
             content,
@@ -372,9 +373,10 @@ mod tests {
         for opener in ["", "/*\n"] {
             let source = format!("{opener}{filler}fn deep() {{}}\n");
             let start_byte = source.rfind("fn deep").unwrap();
+            let line = OneIndexed::from_zero_indexed(source[..start_byte].lines().count());
             let passage = Passage {
-                start: 4001,
-                end: 4001,
+                start: line,
+                end: line,
                 start_byte,
                 end_byte: source.len(),
                 content: &source[start_byte..],

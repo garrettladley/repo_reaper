@@ -1,3 +1,4 @@
+use repo_reaper_one_indexed::OneIndexed;
 use repo_reaper_ranking::MAX_PASSAGE_TERMS;
 use repo_reaper_search_kernel::coverage_event;
 
@@ -21,7 +22,8 @@ impl Windows {
     }
 
     #[inline]
-    pub(super) fn record(&mut self, end: usize, id: usize, weight: i32) {
+    pub(super) fn record(&mut self, line: OneIndexed, id: usize, weight: i32) {
+        let end = line.get();
         let Some((start, fresh)) = coverage_event(self.previous[id], end, self.width) else {
             return;
         };

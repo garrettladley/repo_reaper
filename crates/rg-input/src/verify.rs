@@ -4,6 +4,7 @@ use std::{io::Read, path::Path};
 
 use anyhow::{Context, Result, ensure};
 use memchr::{memchr, memchr_iter, memrchr};
+use repo_reaper_one_indexed::OneIndexed;
 use repo_reaper_text_kernel::covered_bytes;
 
 use super::{Block, Pending, Scope};
@@ -27,12 +28,12 @@ pub(super) fn verified<const N: usize>(
     let mut order = (0..rows.len()).collect::<Vec<_>>();
     order.sort_unstable_by_key(|&i| rows[i].first);
     let mut regions = Regions::default();
-    let mut line = 1;
+    let mut line = OneIndexed::MIN;
     for i in order {
         let row = &rows[i];
         let previous = if i == 0 { 0 } else { rows[i - 1].end };
         let value = &text[previous..row.end];
-        source.advance(row.first.checked_sub(line).context(BAD_LINE)?, row.offset)?;
+        source.advance(row.first.get() - line.get(), row.offset)?;
         source.check(value)?;
         regions.push(row.first, source.position, value, row.matched);
         line = row.first;
@@ -210,7 +211,7 @@ pub(super) struct Regions {
 }
 
 impl Regions {
-    pub(super) fn push(&mut self, first: usize, start: usize, text: &str, matched: bool) {
+    pub(super) fn push(&mut self, first: OneIndexed, start: usize, text: &str, matched: bool) {
         if let Some((block, hit)) = &mut self.active
             && let Some(shared) =
                 covered_bytes(block.start_byte, block.content.len(), start, text.len())

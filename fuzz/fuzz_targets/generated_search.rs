@@ -72,10 +72,8 @@ fn indexed(files: &[File], query: &str, literal: bool) {
             let actual = matches.next().expect("dropped a generated hit");
             assert_eq!(actual.path, Path::new(&doc.path));
             assert_eq!(actual.byte_range, expected.range());
-            assert_eq!(
-                actual.line_range,
-                line_at(expected.start())..=line_at(expected.end())
-            );
+            assert_eq!(actual.line_range.start().get(), line_at(expected.start()));
+            assert_eq!(actual.line_range.end().get(), line_at(expected.end()));
             assert_eq!(actual.matched_text, expected.as_str());
         }
     }

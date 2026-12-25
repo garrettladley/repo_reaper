@@ -41,7 +41,7 @@
 //!     .select(source, FieldAnalyzer::Code, 3)
 //!     .unwrap();
 //!
-//! assert_eq!((passage.start, passage.end), (3, 5));
+//! assert_eq!((passage.start.get(), passage.end.get()), (3, 5));
 //! assert_eq!(
 //!     passage.content,
 //!     "fn retry(backoff: Duration) {\n    sleep(backoff);\n}\n"
@@ -56,6 +56,7 @@ mod locations;
 mod windows;
 use lines::Lines;
 use locations::Location;
+use repo_reaper_one_indexed::OneIndexed;
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::{MAX_PASSAGE_TERMS, passage_terms};
 use repo_reaper_reader::RankedIndexReader;
@@ -70,8 +71,8 @@ pub const DEFAULT_LINES: usize = 21;
 /// Upper bound on the UTF-8 length of [`Passage::content`], whatever the line budget.
 pub const MAX_BYTES: usize = 4096;
 
-/// One contiguous slice. Lines are 1-based and inclusive. Byte offsets are
-/// 0-based with an exclusive end. CRLF and final newlines are preserved.
+/// One contiguous slice with inclusive line numbers and a half-open byte range.
+/// CRLF and final newlines are preserved.
 ///
 /// All positions are relative to the text given to [`PassageQuery::select`] or
 /// [`PassageQuery::select_in`], even when that text is a block of a larger file.
@@ -103,7 +104,7 @@ pub const MAX_BYTES: usize = 4096;
 ///     .select(source, FieldAnalyzer::Code, 1)
 ///     .unwrap();
 ///
-/// assert_eq!((passage.start, passage.end), (2, 2));
+/// assert_eq!((passage.start.get(), passage.end.get()), (2, 2));
 /// assert_eq!((passage.start_byte, passage.end_byte), (9, 19));
 /// assert_eq!(passage.content, "retry();\r\n");
 /// assert_eq!(passage.content, &source[passage.start_byte..passage.end_byte]);
@@ -111,10 +112,10 @@ pub const MAX_BYTES: usize = 4096;
 /// ```
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Passage<'s> {
-    /// First line, 1-based. Byte clipping can leave only part of it in `content`.
-    pub start: usize,
-    /// Last line, 1-based and inclusive. It can be partial, like `start`.
-    pub end: usize,
+    /// First line. Byte clipping can leave only part of it in `content`.
+    pub start: OneIndexed,
+    /// Last line included. It can be partial, like `start`.
+    pub end: OneIndexed,
     /// Offset of the first byte of `content`, always on a character boundary.
     pub start_byte: usize,
     /// Offset just past the last byte of `content`.
@@ -134,12 +135,13 @@ impl Passage<'_> {
     /// Counts the lines from `start` through `end`, including partial ones.
     ///
     /// ```
+    /// use repo_reaper_one_indexed::OneIndexed;
     /// use repo_reaper_passages::Passage;
     ///
     /// let content = "fn retry() {\n    connect();\n}\n";
     /// let passage = Passage {
-    ///     start: 5,
-    ///     end: 7,
+    ///     start: OneIndexed::new(5).unwrap(),
+    ///     end: OneIndexed::new(7).unwrap(),
     ///     start_byte: 40,
     ///     end_byte: 40 + content.len(),
     ///     content,
@@ -148,7 +150,7 @@ impl Passage<'_> {
     /// assert_eq!(passage.lines(), 3);
     /// ```
     pub fn lines(&self) -> usize {
-        self.end - self.start + 1
+        self.end.get() - self.start.to_zero_indexed()
     }
 }
 
@@ -184,7 +186,7 @@ impl Passage<'_> {
 ///
 /// let indexed = plan.select(source, FieldAnalyzer::Code, 1).unwrap();
 /// let edited = plan.select("\n\nretry();\n", FieldAnalyzer::Code, 1).unwrap();
-/// assert_eq!((indexed.start, edited.start), (2, 3));
+/// assert_eq!((indexed.start.get(), edited.start.get()), (2, 3));
 /// # Ok::<(), std::io::Error>(())
 /// ```
 pub struct PassageQuery<'a> {
@@ -335,7 +337,7 @@ impl<'a> PassageQuery<'a> {
     /// let plan = PassageQuery::new(&index, &query, &config);
     ///
     /// let first = plan.select(source, FieldAnalyzer::Code, 1).unwrap();
-    /// assert_eq!((first.start, first.content), (2, "retry();\n"));
+    /// assert_eq!((first.start.get(), first.content), (2, "retry();\n"));
     ///
     /// let header = plan.select("mod net;\nmod disk;\n", FieldAnalyzer::Code, 1).unwrap();
     /// assert_eq!((header.content, header.coverage), ("mod net;\n", 0));
@@ -349,25 +351,27 @@ impl<'a> PassageQuery<'a> {
         analyzer: FieldAnalyzer,
         lines: usize,
     ) -> Option<Passage<'s>> {
-        self.select_in(Path::new(""), 1, source, analyzer, lines)
+        self.select_in(Path::new(""), OneIndexed::MIN, source, analyzer, lines)
     }
 
-    /// Rank a file or a block beginning at one-based `first_line`. Returned
-    /// positions are local to the block. A location from the query contributes
-    /// once if its path and line fall within this block.
+    /// Rank a file or a block beginning at `first_line`. Returned positions
+    /// are local to the block. A location from the query contributes once
+    /// if its path and line fall within this block.
     ///
     /// Paths match when either is a whole-component suffix of the other. An empty
-    /// `path` or a zero `first_line` disables locations. Limits, clipping, ties and
-    /// `None` are as for [`select`](Self::select).
+    /// `path` disables locations. Limits, clipping, ties and `None` are as for
+    /// [`select`](Self::select).
     ///
     /// ```
     /// use std::path::Path;
     ///
+    /// use repo_reaper_one_indexed::OneIndexed;
     /// use repo_reaper_passages::PassageQuery;
     /// # use repo_reaper_query::AnalyzedQuery;
     /// # use repo_reaper_tokenizer::{Config, FieldAnalyzer};
     ///
     /// // Lines 40 through 42 of a larger file.
+    /// let first_line = OneIndexed::new(40).unwrap();
     /// let source = "retry();\nretry();\nclose();\n";
     /// # use std::path::PathBuf;
     /// # use repo_reaper_index::InvertedIndex;
@@ -388,21 +392,21 @@ impl<'a> PassageQuery<'a> {
     /// let query = AnalyzedQuery::new_code_search("retry fails at src/net.rs:42", &config);
     /// let plan = PassageQuery::new(&index, &query, &config);
     /// let select = |path| {
-    ///     plan.select_in(Path::new(path), 40, source, FieldAnalyzer::Code, 1)
+    ///     plan.select_in(Path::new(path), first_line, source, FieldAnalyzer::Code, 1)
     ///         .unwrap()
     /// };
     ///
     /// // The reference outweighs the matching term on local line 1.
     /// let referenced = select("src/net.rs");
-    /// assert_eq!((referenced.start, referenced.content), (3, "close();\n"));
-    /// assert_eq!(select("src/disk.rs").start, 1);
+    /// assert_eq!((referenced.start.get(), referenced.content), (3, "close();\n"));
+    /// assert_eq!(select("src/disk.rs").start, OneIndexed::MIN);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[cfg_attr(feature = "tracing", tracing::instrument(name = "rr.passage", level = "debug", skip_all, fields(bytes = source.len(), lines)))]
     pub fn select_in<'s>(
         &self,
         path: &Path,
-        first_line: usize,
+        first_line: OneIndexed,
         source: &'s str,
         analyzer: FieldAnalyzer,
         lines: usize,
@@ -427,15 +431,19 @@ impl<'a> PassageQuery<'a> {
             Some(first) => {
                 let last = hints.next_back().unwrap_or(first);
                 (
-                    first.saturating_sub(width),
-                    last.saturating_add(width - 1).min(count),
+                    first.get().saturating_sub(width),
+                    last.get().saturating_add(width - 1).min(count),
                 )
             }
         };
         let base = rows.offset(from);
         let region = &source[base..rows.offset(until)];
-        let (relative, coverage, mut peak) =
-            self.focus(region, analyzer, width, locations().map(|n| n - from));
+        let (relative, coverage, mut peak) = self.focus(
+            region,
+            analyzer,
+            width,
+            locations().map(|line| line.saturating_sub(from)),
+        );
         peak.byte += base;
         let best = from + relative;
         let first = display_start(count, lines, best, width);
@@ -444,10 +452,11 @@ impl<'a> PassageQuery<'a> {
 
         let (first_line, last_line) = if end - start > MAX_BYTES {
             // Keep the strongest lexeme in view even on a single minified line.
-            let location = locations().find(|&line| best < line && line <= best + width);
-            let (left, right) = location.map_or((best, best + width), |line| (line - 1, line));
-            let center = rows.offset(left);
-            let core = center..rows.offset(right);
+            let focus = best..best + width;
+            let location = locations().find(|line| focus.contains(&line.to_zero_indexed()));
+            let span = location.map_or(focus, |line| line.to_zero_indexed()..line.get());
+            let center = rows.offset(span.start);
+            let core = center..rows.offset(span.end);
             let anchor = if peak.weight == 0 {
                 center
             } else if core.contains(&peak.byte) {
@@ -462,7 +471,8 @@ impl<'a> PassageQuery<'a> {
             start = source.ceil_char_boundary(start);
             (rows.number(start), rows.number(end - 1))
         } else {
-            (first + 1, first + lines)
+            let first_line = OneIndexed::from_zero_indexed(first);
+            (first_line, first_line.saturating_add(lines - 1))
         };
         Some(Passage {
             start: first_line,
@@ -481,7 +491,7 @@ impl<'a> PassageQuery<'a> {
         region: &str,
         analyzer: FieldAnalyzer,
         width: usize,
-        references: impl Iterator<Item = usize>,
+        references: impl Iterator<Item = OneIndexed>,
     ) -> (usize, i32, Peak) {
         let mut windows = Windows::new(width);
         let mut references = references.peekable();
@@ -491,12 +501,12 @@ impl<'a> PassageQuery<'a> {
             } else {
                 0
             };
-        let mut record_locations = |through: usize, windows: &mut Windows| {
+        let mut record_locations = |through: OneIndexed, windows: &mut Windows| {
             while let Some(at) = references.next_if(|&n| n <= through) {
                 windows.record(at, MAX_PASSAGE_TERMS, LOCATION_WEIGHT);
             }
         };
-        let mut line = 1;
+        let mut line = OneIndexed::MIN;
         let mut cursor = 0;
         let mut peak = Peak::default();
         let mut observe = |byte, term: &str| {
@@ -517,7 +527,7 @@ impl<'a> PassageQuery<'a> {
                 .try_for_each_occurrence(region, self.config, &mut observe)
                 .is_continue()
         {
-            record_locations(usize::MAX, &mut windows);
+            record_locations(OneIndexed::MAX, &mut windows);
         }
         let (start, coverage) = windows.best();
         (start, coverage, peak)

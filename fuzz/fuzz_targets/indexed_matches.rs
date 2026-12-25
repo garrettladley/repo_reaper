@@ -60,7 +60,8 @@ fuzz_target!(|data: &[u8]| {
             let row = matches.next().unwrap();
             assert_eq!(row.path, Path::new(&i.to_string()));
             assert_eq!(row.byte_range, found.range());
-            assert_eq!(row.line_range, line(found.start())..=line(found.end()));
+            assert_eq!(row.line_range.start().get(), line(found.start()));
+            assert_eq!(row.line_range.end().get(), line(found.end()));
             assert_eq!(row.matched_text, found.as_str());
         }
     }

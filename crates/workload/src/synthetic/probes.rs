@@ -1,5 +1,7 @@
 use std::fmt::Write;
 
+use repo_reaper_one_indexed::OneIndexed;
+
 use super::{DOMAINS, Kind, MAX_QUERY_BYTES, OBJECTS, Recipe, Stream, VERBS};
 
 fn title(word: &str) -> String {
@@ -99,7 +101,11 @@ impl Recipe {
         };
         let limit = (budget / 2).min(MAX_QUERY_BYTES);
         let query = match self.kind {
-            Kind::Path => format!("{path}:{}:{}", rng.index(512) + 1, rng.index(96) + 1),
+            Kind::Path => {
+                let line = OneIndexed::from_zero_indexed(rng.index(512));
+                let column = OneIndexed::from_zero_indexed(rng.index(96));
+                format!("{path}:{line}:{column}")
+            }
             Kind::Phrase | Kind::Multiline | Kind::Unicode => format!("\"{literal}\""),
             Kind::Phrases => {
                 let mut text = String::with_capacity(limit);
@@ -130,7 +136,7 @@ impl Recipe {
                     "{} {literal} failed\n{error} {} at {path}:{}\nexpected \x60{literal}\x60",
                     rng.pick(&VERBS),
                     rng.pick(&OBJECTS),
-                    rng.index(256) + 1
+                    OneIndexed::from_zero_indexed(rng.index(256))
                 )
             }
             _ => literal.clone(),

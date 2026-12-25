@@ -6,6 +6,7 @@ use std::{collections::HashSet, path::Path};
 use anyhow::{Result, bail, ensure};
 use regex::Regex;
 use repo_reaper_core::{
+    OneIndexed,
     config::Config,
     passages::{DEFAULT_LINES, PassageQuery},
     query::AnalyzedQuery,
@@ -22,7 +23,7 @@ pub struct Action<'a> {
     mode: &'a str,
     issued: bool,
     files: usize,
-    first_relevant: Option<usize>,
+    first_relevant: Option<OneIndexed>,
     precision: f64,
     recall: f64,
     f1: f64,
@@ -34,9 +35,9 @@ pub struct Action<'a> {
 
 struct Hit<'a> {
     visible: &'a str,
-    focus: Option<usize>,
+    focus: Option<OneIndexed>,
     file: usize,
-    lines: Option<(usize, usize)>,
+    lines: Option<(OneIndexed, OneIndexed)>,
 }
 
 fn ranked<'a>(run: &Run<'a>, text: &str, config: &Config, k: usize) -> Result<Vec<Hit<'a>>> {
@@ -55,7 +56,7 @@ fn ranked<'a>(run: &Run<'a>, text: &str, config: &Config, k: usize) -> Result<Ve
             let f = &run.input.files[id];
             let excerpt = plan.select_in(
                 &row.doc_path,
-                1,
+                OneIndexed::MIN,
                 &f.content,
                 FieldAnalyzer::Code,
                 DEFAULT_LINES,
@@ -63,7 +64,13 @@ fn ranked<'a>(run: &Run<'a>, text: &str, config: &Config, k: usize) -> Result<Ve
             // A separate one-line localization score prevents a long excerpt
             // from earning precise credit by covering the entire file.
             let focus = plan
-                .select_in(&row.doc_path, 1, &f.content, FieldAnalyzer::Code, 1)
+                .select_in(
+                    &row.doc_path,
+                    OneIndexed::MIN,
+                    &f.content,
+                    FieldAnalyzer::Code,
+                    1,
+                )
                 .map(|s| s.start);
             Hit {
                 file: id,
@@ -84,10 +91,12 @@ fn scan<'a>(run: &Run<'a>, pattern: &str, k: usize) -> Result<Vec<Hit<'a>>> {
                 signature_admits(pattern, &entry.content),
                 "agent regex filter false negative"
             );
-            let start = 1 + entry.content[..found.start()]
-                .bytes()
-                .filter(|&b| b == b'\n')
-                .count();
+            let start = OneIndexed::from_zero_indexed(
+                entry.content[..found.start()]
+                    .bytes()
+                    .filter(|&b| b == b'\n')
+                    .count(),
+            );
             let extra = found.as_str().bytes().filter(|&b| b == b'\n').count();
             // Simulate a command that prints the first matching source line
             // in each result, in addition to the relative path.
@@ -101,7 +110,7 @@ fn scan<'a>(run: &Run<'a>, pattern: &str, k: usize) -> Result<Vec<Hit<'a>>> {
                 file,
                 visible: &entry.content[left..right],
                 focus: Some(start),
-                lines: Some((start, start + extra)),
+                lines: Some((start, start.saturating_add(extra))),
             });
         }
     }
@@ -155,7 +164,7 @@ pub fn replay<'a>(run: &Run<'a>, config: &Config, k: usize) -> Result<Vec<Action
                 !exposed(&input.files[row.file].path, name) && !exposed(row.visible, name)
             });
             if input.targets.contains(&row.file) {
-                first.get_or_insert(i + 1);
+                first.get_or_insert(OneIndexed::from_zero_indexed(i));
                 relevant += 1;
             }
             if let Some((start, end)) = row.lines {

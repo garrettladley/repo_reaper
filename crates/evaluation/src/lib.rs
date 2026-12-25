@@ -47,12 +47,13 @@
 ///
 /// ```
 /// use repo_reaper_evaluation::dataset::{RawResultData, Relevance, ResultData};
+/// use repo_reaper_one_indexed::OneIndexed;
 ///
 /// let raw: RawResultData = serde_json::from_str(
 ///     r#"{"path": "src/parser.rs", "content": "", "relevant": true, "rank": 1}"#,
 /// )?;
 /// let judged = ResultData::try_from(raw)?;
-/// assert!(matches!(judged.relevance, Relevance::Relevant(1)));
+/// assert!(matches!(judged.relevance, Relevance::Relevant(rank) if rank == OneIndexed::MIN));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub mod dataset;
@@ -70,8 +71,12 @@ pub mod error;
 /// ```
 /// use std::collections::BTreeMap;
 /// use repo_reaper_evaluation::features::export_pairwise_preferences;
+/// use repo_reaper_one_indexed::OneIndexed;
 ///
-/// let ranks = BTreeMap::from([("best.rs".into(), 1), ("good.rs".into(), 2)]);
+/// let ranks = BTreeMap::from([
+///     ("best.rs".into(), OneIndexed::MIN),
+///     ("good.rs".into(), OneIndexed::new(2).unwrap()),
+/// ]);
 /// let pairs = export_pairwise_preferences("q1", &ranks);
 /// assert_eq!(pairs.len(), 1);
 /// assert_eq!(pairs[0].preferred_doc.to_str(), Some("best.rs"));

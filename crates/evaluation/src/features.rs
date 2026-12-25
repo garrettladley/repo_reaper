@@ -4,6 +4,7 @@ use std::{
     path::PathBuf,
 };
 
+use repo_reaper_one_indexed::OneIndexed;
 use repo_reaper_postings::PostingList;
 use repo_reaper_query::{AnalyzedQuery, QueryTermProvenance};
 use repo_reaper_ranking::{RankingAlgo, Score};
@@ -19,18 +20,20 @@ use crate::dataset::{EvaluationData, Relevance};
 /// ```
 /// use std::collections::BTreeMap;
 /// use repo_reaper_evaluation::features::RankingFeatureRow;
+/// use repo_reaper_one_indexed::OneIndexed;
 ///
 /// let row = RankingFeatureRow {
 ///     query_id: "q1".into(),
 ///     query: "parser".into(),
 ///     query_intent: "Identifier".into(),
 ///     doc_path: "parser.rs".into(),
-///     rank: 1,
+///     rank: OneIndexed::MIN,
 ///     relevance: None,
 ///     features: BTreeMap::from([("ranking_score".into(), 2.5)]),
 ///     expansion_provenance: BTreeMap::new(),
 /// };
 /// let json = serde_json::to_value(&row)?;
+/// assert_eq!(json["rank"], 1);
 /// assert_eq!(json["features"]["ranking_score"], 2.5);
 /// assert!(json["relevance"].is_null());
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -48,10 +51,10 @@ pub struct RankingFeatureRow {
     /// Retrieved file, relative to the index root.
     pub doc_path: PathBuf,
     /// Position in the ranking, 1 being the best score.
-    pub rank: usize,
+    pub rank: OneIndexed,
     /// Judged order of preference, 1 being best. `None` covers both files judged
     /// non-relevant and files never judged.
-    pub relevance: Option<usize>,
+    pub relevance: Option<OneIndexed>,
     /// Feature values by name.
     pub features: BTreeMap<String, f64>,
     /// Query terms added by expansion, each mapped to `controlled_expansion` or
@@ -64,8 +67,12 @@ pub struct RankingFeatureRow {
 /// ```
 /// use std::collections::BTreeMap;
 /// use repo_reaper_evaluation::features::export_pairwise_preferences;
+/// use repo_reaper_one_indexed::OneIndexed;
 ///
-/// let ranks = BTreeMap::from([("a.rs".into(), 3), ("b.rs".into(), 1)]);
+/// let ranks = BTreeMap::from([
+///     ("a.rs".into(), OneIndexed::new(3).unwrap()),
+///     ("b.rs".into(), OneIndexed::MIN),
+/// ]);
 /// let pair = &export_pairwise_preferences("q1", &ranks)[0];
 /// assert_eq!(pair.preferred_doc.to_str(), Some("b.rs"));
 /// assert!(pair.preferred_relevance < pair.dispreferred_relevance);
@@ -79,22 +86,23 @@ pub struct PairwisePreferenceRow {
     /// Document that should rank lower. It is still a relevant document.
     pub dispreferred_doc: PathBuf,
     /// Judged rank of the preferred document, always the smaller of the two.
-    pub preferred_relevance: usize,
+    pub preferred_relevance: OneIndexed,
     /// Judged rank of the other document.
-    pub dispreferred_relevance: usize,
+    pub dispreferred_relevance: OneIndexed,
 }
 
 /// One exported row, tagged in JSON by a `kind` field.
 ///
 /// ```
 /// use repo_reaper_evaluation::features::{FeatureExportRecord, PairwisePreferenceRow};
+/// use repo_reaper_one_indexed::OneIndexed;
 ///
 /// let record = FeatureExportRecord::PairwisePreference(PairwisePreferenceRow {
 ///     query_id: "q1".into(),
 ///     preferred_doc: "a.rs".into(),
 ///     dispreferred_doc: "b.rs".into(),
-///     preferred_relevance: 1,
-///     dispreferred_relevance: 2,
+///     preferred_relevance: OneIndexed::MIN,
+///     dispreferred_relevance: OneIndexed::new(2).unwrap(),
 /// });
 /// let json = serde_json::to_value(&record)?;
 /// assert_eq!(json["kind"], "pairwise_preference");
@@ -139,6 +147,7 @@ pub enum FeatureIoError {
 /// use repo_reaper_evaluation::features::{
 ///     FeatureExportRecord, FeatureRecordSink, PairwisePreferenceRow,
 /// };
+/// use repo_reaper_one_indexed::OneIndexed;
 ///
 /// #[derive(Default)]
 /// struct Collected(Vec<FeatureExportRecord>);
@@ -157,8 +166,8 @@ pub enum FeatureIoError {
 ///     query_id: "q1".into(),
 ///     preferred_doc: "a.rs".into(),
 ///     dispreferred_doc: "b.rs".into(),
-///     preferred_relevance: 1,
-///     dispreferred_relevance: 2,
+///     preferred_relevance: OneIndexed::MIN,
+///     dispreferred_relevance: OneIndexed::new(2).unwrap(),
 /// }))?;
 /// assert_eq!(sink.0.len(), 1);
 /// # Ok::<(), Infallible>(())
@@ -173,13 +182,14 @@ pub trait FeatureRecordSink {
     /// use repo_reaper_evaluation::features::{
     ///     FeatureExportRecord, FeatureRecordSink, JsonlFeatureSink, PairwisePreferenceRow,
     /// };
+    /// use repo_reaper_one_indexed::OneIndexed;
     ///
     /// let record = FeatureExportRecord::PairwisePreference(PairwisePreferenceRow {
     ///     query_id: "q1".into(),
     ///     preferred_doc: "a.rs".into(),
     ///     dispreferred_doc: "b.rs".into(),
-    ///     preferred_relevance: 1,
-    ///     dispreferred_relevance: 2,
+    ///     preferred_relevance: OneIndexed::MIN,
+    ///     dispreferred_relevance: OneIndexed::new(2).unwrap(),
     /// });
     /// let mut bytes = Vec::new();
     /// let mut sink = JsonlFeatureSink::new(&mut bytes);
@@ -248,8 +258,12 @@ pub trait FeatureRecordSource {
 /// use repo_reaper_evaluation::features::{
 ///     FeatureExportRecord, FeatureRecordSink, JsonlFeatureSink, export_pairwise_preferences,
 /// };
+/// use repo_reaper_one_indexed::OneIndexed;
 ///
-/// let ranks = BTreeMap::from([("a.rs".into(), 1), ("b.rs".into(), 2)]);
+/// let ranks = BTreeMap::from([
+///     ("a.rs".into(), OneIndexed::MIN),
+///     ("b.rs".into(), OneIndexed::new(2).unwrap()),
+/// ]);
 /// let mut bytes = Vec::new();
 /// let mut sink = JsonlFeatureSink::new(&mut bytes);
 /// for row in export_pairwise_preferences("q1", &ranks) {
@@ -277,6 +291,7 @@ where
     /// use repo_reaper_evaluation::features::{
     ///     FeatureExportRecord, FeatureRecordSink, JsonlFeatureSink, PairwisePreferenceRow,
     /// };
+    /// use repo_reaper_one_indexed::OneIndexed;
     ///
     /// let mut writer = BufWriter::new(Vec::new());
     /// let mut sink = JsonlFeatureSink::new(&mut writer);
@@ -284,8 +299,8 @@ where
     ///     query_id: "q1".into(),
     ///     preferred_doc: "a.rs".into(),
     ///     dispreferred_doc: "b.rs".into(),
-    ///     preferred_relevance: 1,
-    ///     dispreferred_relevance: 2,
+    ///     preferred_relevance: OneIndexed::MIN,
+    ///     dispreferred_relevance: OneIndexed::new(2).unwrap(),
     /// }))?;
     /// writer.flush()?;
     /// assert_eq!(writer.get_ref().last(), Some(&b'\n'));
@@ -431,7 +446,7 @@ where
     I: RankedIndexReader + Sync,
 {
     for (query_index, example) in evaluation_data.examples.iter().enumerate() {
-        let query_id = format!("q{}", query_index + 1);
+        let query_id = format!("q{}", OneIndexed::from_zero_indexed(query_index));
         let relevance = example
             .results
             .iter()
@@ -439,7 +454,7 @@ where
                 Relevance::Relevant(rank) => Some((result.path.clone(), *rank)),
                 Relevance::NonRelevant => None,
             })
-            .collect::<BTreeMap<PathBuf, usize>>();
+            .collect::<BTreeMap<_, _>>();
 
         for row in export_feature_rows(
             index,
@@ -481,6 +496,7 @@ where
 /// ```
 /// use std::collections::BTreeMap;
 /// use repo_reaper_evaluation::features::export_feature_rows;
+/// use repo_reaper_one_indexed::OneIndexed;
 /// use repo_reaper_query::AnalyzedQuery;
 /// use repo_reaper_ranking::RankingAlgo;
 /// # use repo_reaper_index::InvertedIndex;
@@ -507,12 +523,14 @@ where
 ///     "q1",
 ///     &AnalyzedQuery::new("parse", &config),
 ///     10,
-///     &BTreeMap::from([("parser.rs".into(), 1)]),
+///     &BTreeMap::from([("parser.rs".into(), OneIndexed::MIN)]),
 /// );
 /// assert_eq!(rows[0].doc_path.to_str(), Some("parser.rs"));
-/// assert_eq!((rows[0].rank, rows[0].relevance), (1, Some(1)));
+/// assert_eq!(rows[0].rank, OneIndexed::MIN);
+/// assert_eq!(rows[0].relevance, Some(OneIndexed::MIN));
 /// assert_eq!(rows[0].features["path_exact_contains_query"], 1.0);
-/// assert_eq!((rows[1].rank, rows[1].relevance), (2, None));
+/// assert_eq!(rows[1].rank.get(), 2);
+/// assert_eq!(rows[1].relevance, None);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn export_feature_rows<I>(
@@ -521,7 +539,7 @@ pub fn export_feature_rows<I>(
     query_id: &str,
     query: &AnalyzedQuery,
     top_n: usize,
-    relevance: &BTreeMap<PathBuf, usize>,
+    relevance: &BTreeMap<PathBuf, OneIndexed>,
 ) -> Vec<RankingFeatureRow>
 where
     I: RankedIndexReader + Sync,
@@ -539,7 +557,7 @@ where
             query: query.original_text().to_string(),
             query_intent: format!("{:?}", query.intent()),
             doc_path: score.doc_path.clone(),
-            rank: rank + 1,
+            rank: OneIndexed::from_zero_indexed(rank),
             relevance: relevance.get(&score.doc_path).copied(),
             features: features_for_score(index, query, score),
             expansion_provenance: expansion_provenance(query),
@@ -556,8 +574,14 @@ where
 /// ```
 /// use std::collections::BTreeMap;
 /// use repo_reaper_evaluation::features::export_pairwise_preferences;
+/// use repo_reaper_one_indexed::OneIndexed;
 ///
-/// let ranks = BTreeMap::from([("a.rs".into(), 2), ("b.rs".into(), 1), ("c.rs".into(), 2)]);
+/// let second = OneIndexed::new(2).unwrap();
+/// let ranks = BTreeMap::from([
+///     ("a.rs".into(), second),
+///     ("b.rs".into(), OneIndexed::MIN),
+///     ("c.rs".into(), second),
+/// ]);
 /// let rows = export_pairwise_preferences("q1", &ranks);
 /// let pairs: Vec<_> = rows
 ///     .iter()
@@ -567,7 +591,7 @@ where
 /// ```
 pub fn export_pairwise_preferences(
     query_id: &str,
-    relevance: &BTreeMap<PathBuf, usize>,
+    relevance: &BTreeMap<PathBuf, OneIndexed>,
 ) -> Vec<PairwisePreferenceRow> {
     let judged = relevance.iter().collect::<Vec<_>>();
     let mut rows = Vec::new();
@@ -678,6 +702,7 @@ mod tests {
     };
 
     use repo_reaper_index::InvertedIndex;
+    use repo_reaper_one_indexed::OneIndexed;
     use repo_reaper_query::AnalyzedQuery;
     use repo_reaper_ranking::{BM25HyperParams, RankingAlgo};
 
@@ -713,9 +738,9 @@ mod tests {
         let rows = export_pairwise_preferences(
             "q1",
             &BTreeMap::from([
-                (PathBuf::from("a.rs"), 1),
-                (PathBuf::from("b.rs"), 3),
-                (PathBuf::from("c.rs"), 2),
+                (PathBuf::from("a.rs"), OneIndexed::MIN),
+                (PathBuf::from("b.rs"), OneIndexed::new(3).unwrap()),
+                (PathBuf::from("c.rs"), OneIndexed::new(2).unwrap()),
             ]),
         );
 
@@ -731,8 +756,8 @@ mod tests {
             query_id: "q1".to_string(),
             preferred_doc: PathBuf::from("a.rs"),
             dispreferred_doc: PathBuf::from("b.rs"),
-            preferred_relevance: 1,
-            dispreferred_relevance: 2,
+            preferred_relevance: OneIndexed::MIN,
+            dispreferred_relevance: OneIndexed::new(2).unwrap(),
         });
 
         JsonlFeatureSink::new(&mut bytes)

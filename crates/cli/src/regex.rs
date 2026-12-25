@@ -4,6 +4,7 @@ use std::{
 };
 
 use anyhow::Result;
+use repo_reaper_one_indexed::OneIndexed;
 use repo_reaper_regex_search::{RegexMatchRef, RegexSearchEngine};
 
 pub(crate) fn run(
@@ -69,8 +70,8 @@ struct Hit<'a> {
     path: &'a Path,
     start_byte: usize,
     end_byte: usize,
-    start: usize,
-    end: usize,
+    start: OneIndexed,
+    end: OneIndexed,
     content: &'a str,
 }
 
@@ -134,7 +135,7 @@ fn print_regex_match(
         write!(
             output,
             "{off}:{line_on}{}{off}:{match_on}",
-            match_.line_range.start() + offset
+            match_.line_range.start().saturating_add(offset)
         )?;
         write_text(output, line, text.terminal)?;
         writeln!(output, "{off}")?;
@@ -170,11 +171,11 @@ mod tests {
 
     use repo_reaper_regex_search::RegexMatchRef;
 
-    use super::{Text, print_regex_match};
+    use super::{OneIndexed, Text, print_regex_match};
 
     fn printed(text: &str, first_line: usize, terminal: bool) -> String {
-        let lines = text.matches('\n').count();
-        let last = first_line + lines.saturating_sub(usize::from(text.ends_with('\n')));
+        let first_line = OneIndexed::new(first_line).unwrap();
+        let last = first_line.saturating_add(text.matches('\n').count());
         let row = RegexMatchRef {
             path: Path::new("./a.rs"),
             byte_range: 0..text.len(),

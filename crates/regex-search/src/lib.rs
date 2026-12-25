@@ -18,7 +18,8 @@
 //!
 //! let scanned = RegexSearchEngine::new(dir.path()).search(r"answer = \d+")?;
 //! assert_eq!(scanned[0].matched_text, "answer = 42");
-//! assert_eq!(scanned[0].line_range, 2..=2);
+//! assert_eq!(scanned[0].line_range.start().get(), 2);
+//! assert_eq!(scanned[0].line_range.end().get(), 2);
 //!
 //! let indexed = TrigramIndex::new(dir.path()).search_regex(r"answer = \d+")?;
 //! assert_eq!(indexed.matches, scanned);
@@ -43,6 +44,7 @@ pub use batch::{RegexBatch, signature_admits};
 pub use corpus::{CorpusDocument, FileSystemCorpus, RegexCorpus};
 pub use disk_postings::MmapRegexPostings;
 pub use engine::RegexSearchEngine;
+use repo_reaper_one_indexed::OneIndexed;
 pub use repo_reaper_regex_plan::{Plan as RegexCandidatePlan, Trigram, plan_pattern};
 use repo_reaper_text_kernel::advance_line;
 #[cfg(feature = "test-support")]
@@ -61,7 +63,7 @@ fn matches_from_ranges<'a>(
     ranges: impl Iterator<Item = Range<usize>> + 'a,
 ) -> impl Iterator<Item = RegexMatchRef<'a>> + 'a {
     let mut previous = 0;
-    let mut line = 1;
+    let mut line = OneIndexed::MIN;
     ranges.map(move |byte_range| {
         let bytes = content.as_bytes();
         let first = advance_line(bytes, previous, byte_range.start, line);

@@ -11,6 +11,7 @@ tracing = ["dep:tracing", "repo-reaper-fs-walk/tracing"]
 
 [dependencies]
 repo-reaper-fs-walk.workspace = true
+repo-reaper-one-indexed = { workspace = true, features = ["serde"] }
 repo-reaper-text-kernel.workspace = true
 
 anyhow.workspace = true

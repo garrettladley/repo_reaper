@@ -6,12 +6,13 @@
 //! its arguments, the result is unspecified, and may be a panic, if it is not met.
 //!
 //! ```
+//! use repo_reaper_one_indexed::OneIndexed;
 //! use repo_reaper_text_kernel::{advance_line, line_body_end, next_delimiter};
 //!
 //! let source = b"x = 1\n# note\n";
 //! let comment = next_delimiter(source, 0);
 //! assert_eq!(comment, 6);
-//! assert_eq!(advance_line(source, 0, comment, 1), 2);
+//! assert_eq!(advance_line(source, 0, comment, OneIndexed::MIN).get(), 2);
 //!
 //! let (end, next) = line_body_end(source, comment, 12);
 //! assert_eq!(&source[comment..end], b"# note");
@@ -28,6 +29,10 @@ macro_rules! proof {
 }
 
 mod delimiters;
+// Verus runs without Cargo, so include the same OneIndexed implementation by path.
+#[cfg(verus_only)]
+#[path = "../../one-indexed/src/index.rs"]
+mod index;
 mod lines;
 mod literal;
 mod marker;

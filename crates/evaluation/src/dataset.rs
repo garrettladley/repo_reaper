@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
+use repo_reaper_one_indexed::OneIndexed;
 use repo_reaper_query::{AnalyzedQuery, QueryExpansionConfig};
 use repo_reaper_tokenizer::Config;
 
@@ -266,6 +267,7 @@ impl EvaluationCorpus {
 ///
 /// ```
 /// use repo_reaper_evaluation::dataset::{QueryShape, RawExample};
+/// use repo_reaper_one_indexed::OneIndexed;
 ///
 /// let raw: RawExample = serde_json::from_str(
 ///     r#"{
@@ -276,7 +278,7 @@ impl EvaluationCorpus {
 ///     }"#,
 /// )?;
 /// assert_eq!(raw.query_shape, QueryShape::Path);
-/// assert_eq!(raw.results[0].rank, Some(1));
+/// assert_eq!(raw.results[0].rank, Some(OneIndexed::MIN));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(serde::Deserialize, Debug)]
@@ -438,7 +440,7 @@ pub struct RawResultData {
     pub relevant: bool,
     /// Order of preference, 1 being best. Required when `relevant` is true and
     /// dropped when it is false.
-    pub rank: Option<usize>,
+    pub rank: Option<OneIndexed>,
     /// Spans that support the judgment. Empty when absent.
     #[serde(default)]
     pub evidence: Vec<EvidenceSpan>,
@@ -455,16 +457,17 @@ pub struct RawResultData {
 /// let span: EvidenceSpan = serde_json::from_str(
 ///     r#"{"start_line": 3, "end_line": 4, "snippet": "fn parse() {\n}"}"#,
 /// )?;
-/// assert_eq!(span.end_line - span.start_line + 1, 2);
+/// assert_eq!(span.start_line.get(), 3);
+/// assert_eq!(span.end_line.get(), 4);
 /// assert_eq!(span.snippet.lines().count(), 2);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(serde::Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EvidenceSpan {
-    /// First line, 1-based by convention. Not checked against the file.
-    pub start_line: usize,
-    /// Last line, inclusive by convention. Not checked against `start_line`.
-    pub end_line: usize,
+    /// First line. Not checked against the file.
+    pub start_line: OneIndexed,
+    /// Last line, inclusive. Not checked against `start_line`.
+    pub end_line: OneIndexed,
     /// Text of the span. Its byte length is what token efficiency counts.
     pub snippet: String,
 }
@@ -473,12 +476,13 @@ pub struct EvidenceSpan {
 ///
 /// ```
 /// use repo_reaper_evaluation::dataset::{RawResultData, Relevance, ResultData};
+/// use repo_reaper_one_indexed::OneIndexed;
 ///
 /// let judged = ResultData::try_from(RawResultData {
 ///     path: "vendor/parser.rs".into(),
 ///     content: String::new(),
 ///     relevant: false,
-///     rank: Some(2),
+///     rank: OneIndexed::new(2),
 ///     evidence: vec![],
 /// })?;
 /// // The rank of a non-relevant file is dropped.
@@ -520,8 +524,13 @@ impl TryFrom<RawResultData> for ResultData {
 ///
 /// ```
 /// use repo_reaper_evaluation::dataset::Relevance;
+/// use repo_reaper_one_indexed::OneIndexed;
 ///
-/// let judgments = [Relevance::Relevant(2), Relevance::NonRelevant, Relevance::Relevant(1)];
+/// let judgments = [
+///     Relevance::Relevant(OneIndexed::new(2).unwrap()),
+///     Relevance::NonRelevant,
+///     Relevance::Relevant(OneIndexed::MIN),
+/// ];
 /// let best = judgments
 ///     .iter()
 ///     .filter_map(|judgment| match judgment {
@@ -529,12 +538,12 @@ impl TryFrom<RawResultData> for ResultData {
 ///         Relevance::NonRelevant => None,
 ///     })
 ///     .min();
-/// assert_eq!(best, Some(1));
+/// assert_eq!(best, Some(OneIndexed::MIN));
 /// ```
 pub enum Relevance {
     /// Answers the query. Holds the order of preference, where 1 is best and
     /// equal numbers are ties. Feature export uses it; metrics do not.
-    Relevant(usize),
+    Relevant(OneIndexed),
     /// Judged and found not to answer the query.
     NonRelevant,
 }
@@ -587,7 +596,22 @@ mod tests {
 
         assert!(matches!(parsed.corpus, EvaluationCorpus::Tree { .. }));
         assert_eq!(parsed.examples[0].query_shape, QueryShape::Conceptual);
-        assert_eq!(parsed.examples[0].results[0].evidence[0].start_line, 35);
+        assert_eq!(
+            parsed.examples[0].results[0].evidence[0].start_line.get(),
+            35
+        );
+    }
+
+    #[test]
+    fn rejects_zero_ranks_and_line_numbers() {
+        let result = r#"{"path":"main.rs","content":"","relevant":true,"rank":0}"#;
+        assert!(serde_json::from_str::<super::RawResultData>(result).is_err());
+        for span in [
+            r#"{"start_line":0,"end_line":1,"snippet":"x"}"#,
+            r#"{"start_line":1,"end_line":0,"snippet":"x"}"#,
+        ] {
+            assert!(serde_json::from_str::<super::EvidenceSpan>(span).is_err());
+        }
     }
 
     #[test]

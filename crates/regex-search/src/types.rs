@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use repo_reaper_one_indexed::OneIndexed;
 use repo_reaper_types::DocId;
 
 use super::Trigram;
@@ -73,7 +74,8 @@ pub enum RegexPostingsError {
 /// assert_eq!(matches.len(), 1);
 /// assert_eq!(matches[0].path, path);
 /// assert_eq!(matches[0].byte_range, 4..10);
-/// assert_eq!(matches[0].line_range, 2..=3);
+/// assert_eq!(matches[0].line_range.start().get(), 2);
+/// assert_eq!(matches[0].line_range.end().get(), 3);
 /// assert_eq!(matches[0].matched_text, "two\nth");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -85,9 +87,9 @@ pub struct RegexSearchMatch {
     /// 0-based byte offsets into the file, end exclusive. Empty for an empty
     /// match.
     pub byte_range: Range<usize>,
-    /// 1-based lines from the start of the match to its end offset, inclusive.
+    /// Lines from the start of the match to its end offset, inclusive.
     /// A match that ends with a line feed includes the line after it.
-    pub line_range: RangeInclusive<usize>,
+    pub line_range: RangeInclusive<OneIndexed>,
     /// The source text at `byte_range`.
     pub matched_text: String,
 }
@@ -114,9 +116,9 @@ pub struct RegexMatchRef<'a> {
     /// 0-based byte offsets into the file, end exclusive. Empty for an empty
     /// match.
     pub byte_range: Range<usize>,
-    /// 1-based lines from the start of the match to its end offset, inclusive.
+    /// Lines from the start of the match to its end offset, inclusive.
     /// A match that ends with a line feed includes the line after it.
-    pub line_range: RangeInclusive<usize>,
+    pub line_range: RangeInclusive<OneIndexed>,
     /// The source text at `byte_range`.
     pub matched_text: &'a str,
 }
@@ -126,17 +128,20 @@ impl RegexMatchRef<'_> {
     ///
     /// ```
     /// use std::path::Path;
+    /// use repo_reaper_one_indexed::OneIndexed;
     /// use repo_reaper_regex_search::RegexMatchRef;
     ///
+    /// let line = OneIndexed::new(2).unwrap();
     /// let hit = RegexMatchRef {
     ///     path: Path::new("a.txt"),
     ///     byte_range: 4..7,
-    ///     line_range: 2..=2,
+    ///     line_range: line..=line,
     ///     matched_text: "two",
     /// };
     /// let owned = hit.into_owned();
     /// assert_eq!(owned.path, Path::new("a.txt"));
     /// assert_eq!(owned.byte_range, 4..7);
+    /// assert_eq!(owned.line_range, line..=line);
     /// assert_eq!(owned.matched_text, "two");
     /// ```
     pub fn into_owned(self) -> RegexSearchMatch {

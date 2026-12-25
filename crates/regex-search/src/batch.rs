@@ -248,6 +248,8 @@ pub fn signature_admits(pattern: &str, content: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use repo_reaper_one_indexed::OneIndexed;
+
     use super::*;
     use crate::RegexSearchEngine;
 
@@ -293,7 +295,8 @@ mod tests {
                 .visit_borrowed(pattern, |m| {
                     assert_eq!(m.path, path);
                     assert_eq!(m.byte_range, end..end + 8);
-                    assert_eq!(m.line_range, 385..=385);
+                    let line = OneIndexed::new(385).unwrap();
+                    assert_eq!(m.line_range, line..=line);
                     assert_eq!(m.matched_text, "βneedle");
                     Ok(())
                 })

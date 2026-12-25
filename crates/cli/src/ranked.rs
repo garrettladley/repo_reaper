@@ -9,6 +9,7 @@ use anyhow::Result;
 use repo_reaper_cache::{Layout, Loaded, open_frozen, prepare};
 use repo_reaper_corpus::FileSystemIndexCorpus;
 use repo_reaper_index::InvertedIndex;
+use repo_reaper_one_indexed::OneIndexed;
 use repo_reaper_passages::{LineBudget, Passage, PassageQuery};
 use repo_reaper_query::AnalyzedQuery;
 use repo_reaper_ranking::{
@@ -300,7 +301,7 @@ impl<'a> Session<'a> {
                     source = scope.read(path)?;
                     loaded.verify_source(path, &source)?;
                     whole = Some(source.as_str());
-                    query.select_in(path, 1, &source, field, lines)
+                    query.select_in(path, OneIndexed::MIN, &source, field, lines)
                 }
             } else {
                 None

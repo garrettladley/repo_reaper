@@ -101,9 +101,8 @@ impl Input {
             for fix in &self.fixes {
                 ensure!(
                     self.targets.contains(&fix.file)
-                        && fix.start > 0
                         && fix.end >= fix.start
-                        && fix.end <= self.files[fix.file].content.lines().count(),
+                        && fix.end.get() <= self.files[fix.file].content.lines().count(),
                     "invalid pre-fix line range"
                 );
             }

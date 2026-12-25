@@ -14,12 +14,17 @@ use crate::dataset::EvidenceSpan;
 /// ```
 /// use repo_reaper_evaluation::dataset::EvidenceSpan;
 /// use repo_reaper_evaluation::metrics::{GroundednessResult, evaluate_groundedness_at_k};
+/// use repo_reaper_one_indexed::OneIndexed;
 /// use repo_reaper_ranking::Score;
 ///
 /// let judged = [("a.rs", true), ("noise.rs", false)].map(|(path, relevant)| GroundednessResult {
 ///     path: path.into(),
 ///     relevant,
-///     evidence: vec![EvidenceSpan { start_line: 1, end_line: 1, snippet: "x".into() }],
+///     evidence: vec![EvidenceSpan {
+///         start_line: OneIndexed::MIN,
+///         end_line: OneIndexed::MIN,
+///         snippet: "x".into(),
+///     }],
 /// });
 /// let ranked = ["a.rs", "noise.rs"].map(|path| Score { doc_path: path.into(), score: 0.0 });
 /// let scores = evaluate_groundedness_at_k(&ranked, &judged, 2);
@@ -104,12 +109,17 @@ impl GroundednessEvaluation {
 /// ```
 /// use repo_reaper_evaluation::dataset::EvidenceSpan;
 /// use repo_reaper_evaluation::metrics::{GroundednessResult, evaluate_groundedness_at_k};
+/// use repo_reaper_one_indexed::OneIndexed;
 /// use repo_reaper_ranking::Score;
 ///
 /// let judged = ["a.rs", "b.rs"].map(|path| GroundednessResult {
 ///     path: path.into(),
 ///     relevant: true,
-///     evidence: vec![EvidenceSpan { start_line: 1, end_line: 1, snippet: "x".into() }],
+///     evidence: vec![EvidenceSpan {
+///         start_line: OneIndexed::MIN,
+///         end_line: OneIndexed::MIN,
+///         snippet: "x".into(),
+///     }],
 /// });
 /// let ranked = [Score { doc_path: "a.rs".into(), score: 1.0 }];
 /// let scores = evaluate_groundedness_at_k(&ranked, &judged, 10);

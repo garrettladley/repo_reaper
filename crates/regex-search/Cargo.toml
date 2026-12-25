@@ -17,6 +17,7 @@ tracing = [
 [dependencies]
 repo-reaper-documents.workspace = true
 repo-reaper-fs-walk.workspace = true
+repo-reaper-one-indexed.workspace = true
 repo-reaper-postings-kernel.workspace = true
 repo-reaper-regex-plan.workspace = true
 repo-reaper-search-kernel.workspace = true
