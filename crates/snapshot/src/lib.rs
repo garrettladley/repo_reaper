@@ -216,12 +216,35 @@ pub fn snapshot_path(index_dir: &Path) -> PathBuf {
     index_dir.join(SNAPSHOT_FILE)
 }
 
+/// Words that identify a stemmer by its output, since [`Config::stemmer`] doesn't
+/// expose its algorithm. There is one inflected word per supported language, and
+/// every two algorithms stem at least one of them differently.
+const STEMMER_PROBES: [&str; 18] = [
+    "والكتابات",
+    "husene",
+    "mogelijkheden",
+    "running",
+    "taloissa",
+    "nationalité",
+    "häuser",
+    "ανθρώπους",
+    "házakban",
+    "velocemente",
+    "husenes",
+    "informações",
+    "copiilor",
+    "книгами",
+    "corriendo",
+    "flickorna",
+    "புத்தகங்கள்",
+    "kitaplardan",
+];
+
 /// Hashes the settings that decide whether a saved index can be reused.
 ///
-/// The hash covers the n-gram size, the stop words in any order,
-/// [`SNAPSHOT_SCHEMA_VERSION`] and whether the syntax parser is compiled in.
-/// It doesn't cover the stemmer, so configurations that differ only in stemming
-/// language hash the same. The value may change between Rust releases.
+/// The hash covers the n-gram size, the stemming algorithm, the stop words in any
+/// order, [`SNAPSHOT_SCHEMA_VERSION`] and whether the syntax parser is compiled in.
+/// The value may change between Rust releases.
 ///
 /// ```
 /// use std::collections::HashSet;
@@ -230,15 +253,16 @@ pub fn snapshot_path(index_dir: &Path) -> PathBuf {
 /// use repo_reaper_tokenizer::Config;
 /// use rust_stemmers::{Algorithm, Stemmer};
 ///
-/// let config = |n_grams, stop_words: [&str; 2]| Config {
+/// let config = |n_grams, algorithm, stop_words: [&str; 2]| Config {
 ///     n_grams,
-///     stemmer: Stemmer::create(Algorithm::English),
+///     stemmer: Stemmer::create(algorithm),
 ///     stop_words: HashSet::from(stop_words.map(String::from)),
 /// };
 ///
-/// let hash = config_hash(&config(1, ["the", "a"]));
-/// assert_eq!(hash, config_hash(&config(1, ["a", "the"])));
-/// assert_ne!(hash, config_hash(&config(2, ["the", "a"])));
+/// let hash = config_hash(&config(1, Algorithm::English, ["the", "a"]));
+/// assert_eq!(hash, config_hash(&config(1, Algorithm::English, ["a", "the"])));
+/// assert_ne!(hash, config_hash(&config(2, Algorithm::English, ["the", "a"])));
+/// assert_ne!(hash, config_hash(&config(1, Algorithm::French, ["the", "a"])));
 /// ```
 pub fn config_hash(config: &Config) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -246,6 +270,9 @@ pub fn config_hash(config: &Config) -> u64 {
     SNAPSHOT_SCHEMA_VERSION.hash(&mut hasher);
     repo_reaper_index::HAS_SYNTAX_PARSER.hash(&mut hasher);
     config.n_grams.hash(&mut hasher);
+    for word in STEMMER_PROBES {
+        config.stemmer.stem(word).hash(&mut hasher);
+    }
     let mut stop_words = config.stop_words.iter().collect::<Vec<_>>();
     stop_words.sort();
     for word in stop_words {
@@ -482,7 +509,7 @@ mod tests {
     use repo_reaper_types::DocumentField;
     use rust_stemmers::{Algorithm, Stemmer};
 
-    use super::{SnapshotError, load_snapshot, snapshot_path, write_snapshot};
+    use super::{SnapshotError, config_hash, load_snapshot, snapshot_path, write_snapshot};
 
     fn config() -> Config {
         Config {
@@ -595,5 +622,66 @@ pub fn bm25_score() {
             load_snapshot(index_dir.path(), source.path(), &config).unwrap_err(),
             SnapshotError::Schema { .. }
         ));
+    }
+
+    #[test]
+    fn config_hash_tells_every_stemmer_apart() {
+        // No wildcard arm, so a new algorithm must be added to `ALGORITHMS`.
+        fn position(algorithm: Algorithm) -> usize {
+            match algorithm {
+                Algorithm::Arabic => 0,
+                Algorithm::Danish => 1,
+                Algorithm::Dutch => 2,
+                Algorithm::English => 3,
+                Algorithm::Finnish => 4,
+                Algorithm::French => 5,
+                Algorithm::German => 6,
+                Algorithm::Greek => 7,
+                Algorithm::Hungarian => 8,
+                Algorithm::Italian => 9,
+                Algorithm::Norwegian => 10,
+                Algorithm::Portuguese => 11,
+                Algorithm::Romanian => 12,
+                Algorithm::Russian => 13,
+                Algorithm::Spanish => 14,
+                Algorithm::Swedish => 15,
+                Algorithm::Tamil => 16,
+                Algorithm::Turkish => 17,
+            }
+        }
+        const ALGORITHMS: [Algorithm; 18] = [
+            Algorithm::Arabic,
+            Algorithm::Danish,
+            Algorithm::Dutch,
+            Algorithm::English,
+            Algorithm::Finnish,
+            Algorithm::French,
+            Algorithm::German,
+            Algorithm::Greek,
+            Algorithm::Hungarian,
+            Algorithm::Italian,
+            Algorithm::Norwegian,
+            Algorithm::Portuguese,
+            Algorithm::Romanian,
+            Algorithm::Russian,
+            Algorithm::Spanish,
+            Algorithm::Swedish,
+            Algorithm::Tamil,
+            Algorithm::Turkish,
+        ];
+        let hash = |algorithm| {
+            config_hash(&Config {
+                stemmer: Stemmer::create(algorithm),
+                ..config()
+            })
+        };
+
+        for (i, a) in ALGORITHMS.into_iter().enumerate() {
+            assert_eq!(position(a), i);
+            assert_eq!(hash(a), hash(a), "{a:?}");
+            for b in &ALGORITHMS[..i] {
+                assert_ne!(hash(a), hash(*b), "{a:?} and {b:?}");
+            }
+        }
     }
 }

@@ -731,8 +731,6 @@ pub fn open_frozen(
 ///   edit the index holds every term.
 ///
 /// Every visible file is read and hashed, even when the snapshot is reused.
-/// The stemmer is not part of the compatibility check, so pass `reindex` after
-/// changing it.
 ///
 /// ```
 /// # use std::collections::HashSet;

@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, fs, path::Path};
 
-use repo_reaper_cache::{Layout, Status, open_frozen, prepare};
+use repo_reaper_cache::{CacheError, Layout, Status, open_frozen, prepare};
 use repo_reaper_corpus::FileSystemIndexCorpus;
 use repo_reaper_index::InvertedIndex;
 use repo_reaper_query::AnalyzedQuery;
@@ -222,6 +222,46 @@ fn projection_reuses_its_original_snapshot_and_only_resolves_new_terms() {
     }
     assert_eq!(reader.index.vocabulary_size(), full.index.vocabulary_size());
     same_results(&reader.index, &full.index, &config);
+}
+
+#[test]
+fn changing_the_stemmer_rebuilds_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cache = root.join("cache");
+    fs::write(root.join("guide.md"), "running").unwrap();
+    let english = config();
+    let french = Config {
+        stemmer: Stemmer::create(Algorithm::French),
+        ..config()
+    };
+    // The other modes keep exact tokens.
+    let layout = Layout {
+        mode: IndexMode::Plain,
+        ..LAYOUT
+    };
+    let load = |config| prepare(root, Some(&cache), config, layout, false, None).unwrap();
+    let freq = |index: &InvertedIndex, term: &str| index.doc_freq(&Term(term.into()));
+
+    let mut first = load(&english);
+    assert_eq!(first.status, Status::Built);
+    assert_eq!(freq(&first.index, "run"), 1);
+    assert_eq!(load(&english).status, Status::Reused);
+    let mut tracker = first.tracker.take().unwrap();
+    assert!(matches!(
+        tracker.refresh(&mut first.index, &french),
+        Err(CacheError::Incompatible)
+    ));
+    assert!(matches!(
+        open_frozen(root, &cache, &french, layout, None),
+        Err(CacheError::Incompatible)
+    ));
+
+    let rebuilt = load(&french);
+    assert_eq!(rebuilt.status, Status::Built);
+    assert_eq!(freq(&rebuilt.index, "run"), 0);
+    assert_eq!(freq(&rebuilt.index, "running"), 1);
+    assert_eq!(load(&french).status, Status::Reused);
 }
 
 #[test]
