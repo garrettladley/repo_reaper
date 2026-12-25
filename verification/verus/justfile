@@ -1,8 +1,5 @@
+set default-list
 set working-directory := '../..'
-
-[private]
-default:
-    @just --list verus
 
 # run the proofs, then check that they reject known bugs
 check: mutants

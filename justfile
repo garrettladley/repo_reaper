@@ -1,4 +1,6 @@
+set minimum-version := '1.55.0'
 set shell := ["bash", "-euo", "pipefail", "-c"]
+set script-interpreter := ["bash", "-euo", "pipefail"]
 set positional-arguments
 
 # benchmarks, seeded replays and generated corpora
@@ -17,16 +19,18 @@ mod aeneas 'verification/aeneas'
 default:
     @just --list --list-submodules
 
-# run everything a merge requires: the checks, the proofs and the fuzz targets
+# run everything a merge requires, one stage at a time because fuzzing uses every core
 [group("ci")]
 ci: check verify fuzz::all
 
 # run the checks in the CI workflow, without the slower proofs and fuzzing
 [group("ci")]
-check: fmt-check lint test doc-check deny py-fmt-check py-lint py-test py-typecheck bench::replay
+[parallel]
+check: fmt-check lint test doctest doc-check deny py-fmt-check py-lint py-test py-typecheck bench::replay
 
 # check the Verus and Lean proofs and run their mutation tests
 [group("ci")]
+[parallel]
 verify: verus::check aeneas::check
 
 # check formatting
@@ -41,11 +45,17 @@ lint:
     cargo clippy --workspace --all-targets --all-features -- -D warnings
     cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets --all-features -- -D warnings
 
-# run all workspace tests with warnings as errors: just test -- --nocapture
+# run all workspace tests except doctests, with warnings as errors: just test -- --nocapture
 [env("CARGO_BUILD_WARNINGS", "deny")]
 [group("ci")]
 test *ARGS:
-    cargo test --workspace "$@"
+    cargo test --workspace --lib --bins --tests --examples "$@"
+
+# run the examples in the documentation, with warnings as errors
+[env("CARGO_BUILD_WARNINGS", "deny")]
+[group("ci")]
+doctest *ARGS:
+    cargo test --workspace --doc "$@"
 
 # check public API examples in all libraries or one crate, e.g. just doc-check ranking
 [group("ci")]
@@ -108,9 +118,8 @@ test-crate crate *ARGS:
     cargo test -p "repo-reaper-$1" "${@:2}"
 
 # score a fresh seeded corpus, e.g. just eval --ranking-algorithm bm25f
+[script]
 eval *ARGS:
-    #!/usr/bin/env bash
-    set -euo pipefail
     mkdir -p target
     work="$(mktemp -d target/eval.XXXXXXXX)"
     trap 'rm -rf -- "$work"' EXIT
