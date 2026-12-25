@@ -7,7 +7,7 @@ use repo_reaper_types::{DocumentField, FileType};
 /// Declared names, import lines, comments and strings borrowed from source text.
 ///
 /// One set of rules covers almost every language, so results are approximate.
-/// Only [`Hints::for_file_type`] adapts them, for single quotes in Rust. A name
+/// Only [`Hints::for_file_type`] adapts them, for strings and `#` in Rust. A name
 /// counts as declared when it follows a keyword such as `fn`, `def` or `class`
 /// at the start of a line, after any modifiers such as `pub` or `async`.
 /// Comments open with `//`, `#`, `--` or `/*`. Strings use single, double, triple
@@ -42,14 +42,18 @@ pub struct Hints<'a> {
 enum Continued {
     Comment,
     String(u8, usize),
+    /// A Rust raw string, closed by a quote and this many hashes.
+    RawString(usize),
 }
 
 impl<'a> Hints<'a> {
     /// Starts an empty scan for one file, whose lines go to [`push_line`](Self::push_line).
     ///
     /// In Rust, a single quote opens a string only if it starts a char or byte
-    /// literal. Lifetimes and loop labels are skipped. Every other type scans like
-    /// [`Hints::default`].
+    /// literal. Lifetimes and loop labels are skipped. A double-quoted string may span
+    /// lines, a raw string has no escapes and ends at its own hashes, and either one runs
+    /// to the end of the file if unclosed. `#` does not open a comment. Every other type
+    /// scans like [`Hints::default`].
     ///
     /// ```
     /// use repo_reaper_code_intelligence::Hints;
@@ -60,6 +64,15 @@ impl<'a> Hints<'a> {
     ///
     /// assert_eq!(hints.fragments(DocumentField::StringLiteral), ["/"]);
     /// assert_eq!(hints.fragments(DocumentField::Comment), [" parts"]);
+    ///
+    /// hints.push_line("let usage = r#\"say \"hi\"");
+    /// hints.push_line("fn or() // leave\"#;");
+    ///
+    /// assert_eq!(
+    ///     hints.fragments(DocumentField::StringLiteral),
+    ///     ["/", "say \"hi\"", "fn or() // leave"],
+    /// );
+    /// assert_eq!(hints.fragments(DocumentField::Symbol), ["split"]);
     /// ```
     pub fn for_file_type(file_type: FileType) -> Self {
         Self {
@@ -70,8 +83,9 @@ impl<'a> Hints<'a> {
 
     /// Scans all of `text` in one pass, trimming leading ASCII whitespace per line.
     ///
-    /// The language is unknown here, so a Rust lifetime can pass for an open quote.
-    /// Use [`Hints::for_file_type`] when the file type is known.
+    /// The language is unknown here, so a Rust lifetime can pass for an open quote and
+    /// a raw string for a comment. Use [`Hints::for_file_type`] when the file type is
+    /// known.
     ///
     /// Malformed input is accepted. An unclosed comment, triple-quoted string or
     /// backtick string runs to the end of the text. Any other unclosed quote
@@ -212,6 +226,15 @@ impl<'a> Hints<'a> {
                     cursor = end + width;
                     *continued = None;
                 }
+                Some(Continued::RawString(hashes)) => {
+                    let Some(end) = closing_raw_quote(line, cursor, hashes) else {
+                        self.strings.push(&line[cursor..]);
+                        return;
+                    };
+                    self.strings.push(&line[cursor..end]);
+                    cursor = end + 1 + hashes;
+                    *continued = None;
+                }
                 None => {
                     let b = bytes[cursor];
                     let next = bytes.get(cursor + 1).copied();
@@ -230,7 +253,9 @@ impl<'a> Hints<'a> {
                             return;
                         }
                         (b'#', _)
-                            if next != Some(b'[') && !bytes[cursor..].starts_with(b"#include") =>
+                            if !self.rust
+                                && next != Some(b'[')
+                                && !bytes[cursor..].starts_with(b"#include") =>
                         {
                             self.comments.push(&line[cursor + 1..]);
                             return;
@@ -244,6 +269,13 @@ impl<'a> Hints<'a> {
                                 && bytes[cursor - 1].is_ascii_alphanumeric() =>
                         {
                             cursor += 1
+                        }
+                        (b'"', _) if self.rust => {
+                            *continued = Some(match raw_string_hashes(&line[..cursor]) {
+                                Some(hashes) => Continued::RawString(hashes),
+                                None => Continued::String(b, 1),
+                            });
+                            cursor += 1;
                         }
                         (b'\'' | b'"' | b'`', _) => {
                             let width = if next == Some(b) && bytes.get(cursor + 2) == Some(&b) {
@@ -283,6 +315,29 @@ fn opens_char_literal(tail: &str) -> bool {
         Some('\'') | None => false,
         Some(c) => tail.as_bytes().get(c.len_utf8()) == Some(&b'\''),
     }
+}
+
+/// The number of hashes in the `r`, `br` or `cr` prefix that ends `head`, the
+/// text before a double quote in Rust. `None` if the quote opens a normal string.
+fn raw_string_hashes(head: &str) -> Option<usize> {
+    let marker = head.trim_end_matches('#');
+    let before = marker.strip_suffix('r')?;
+    let before = before.strip_suffix(['b', 'c']).unwrap_or(before);
+    (!before.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+        .then_some(head.len() - marker.len())
+}
+
+/// The first double quote in `line` from `start` that `hashes` hashes follow.
+fn closing_raw_quote(line: &str, start: usize, hashes: usize) -> Option<usize> {
+    let tail = &line[start..];
+    tail.match_indices('"')
+        .map(|(i, _)| i)
+        .find(|&i| {
+            tail.as_bytes()[i + 1..]
+                .get(..hashes)
+                .is_some_and(|run| run.iter().all(|&b| b == b'#'))
+        })
+        .map(|i| start + i)
 }
 
 #[cfg(test)]
@@ -345,6 +400,108 @@ mod tests {
         );
         assert_eq!(hints.fragments(StringLiteral), ["a", "z", "0", "9", "it's"]);
         assert_eq!(hints.fragments(Comment), [" note"]);
+    }
+
+    #[test]
+    fn rust_strings_span_lines_with_or_without_a_backslash() {
+        let hints = scan_as(
+            FileType::Rust,
+            r##"let s = "first \
+                fn hidden() # // \" 'x' /*
+
+                last"; // note
+            let t = "
+            use nothing;
+            "; fn_call("", "one"); // tail
+            fn visible() {}"##,
+        );
+        assert_eq!(
+            hints.fragments(StringLiteral),
+            [
+                "first \\",
+                "fn hidden() # // \\\" 'x' /*",
+                "last",
+                "use nothing;",
+                "",
+                "",
+                "one"
+            ]
+        );
+        assert_eq!(hints.fragments(Comment), [" note", " tail"]);
+        assert_eq!(hints.fragments(Symbol), ["visible"]);
+        assert!(hints.fragments(Import).is_empty());
+    }
+
+    #[test]
+    fn rust_raw_strings_end_at_their_own_hashes() {
+        for (literal, body) in [
+            (r#"r"a\""#, r"a\"),
+            (r###"r#"a "b" # // c"#"###, r##"a "b" # // c"##),
+            (r####"br##"a"# \"##"####, r##"a"# \"##),
+            (r###"cr#"/* 'a"#"###, "/* 'a"),
+            (r###"br"#""###, "#"),
+            (r###"cr"--""###, "--"),
+            (r###"r#""#"###, ""),
+            (r###"(r#"""#"###, "\""),
+        ] {
+            let text = format!("{literal}, \"b\"; // note\nfn next() {{}}");
+            let hints = scan_as(FileType::Rust, &text);
+            assert_eq!(hints.fragments(StringLiteral), [body, "b"], "{text}");
+            assert_eq!(hints.fragments(Comment), [" note"], "{text}");
+            assert_eq!(hints.fragments(Symbol), ["next"], "{text}");
+        }
+        // Only a whole `r`, `br` or `cr` prefix makes a string raw.
+        for prefix in ["", "b", "c", "bar", "_r", "xbr", "ér", "#"] {
+            let text = format!(r#"{prefix}"a\"b" // note"#);
+            let hints = scan_as(FileType::Rust, &text);
+            assert_eq!(hints.fragments(StringLiteral), [r#"a\"b"#], "{text}");
+            assert_eq!(hints.fragments(Comment), [" note"], "{text}");
+        }
+    }
+
+    #[test]
+    fn rust_raw_strings_span_lines() {
+        let hints = scan_as(
+            FileType::Rust,
+            r###"let s = r##"one \
+                fn hidden() {} "# still
+                "##; // note
+            fn visible() {}"###,
+        );
+        assert_eq!(
+            hints.fragments(StringLiteral),
+            ["one \\", "fn hidden() {} \"# still", ""]
+        );
+        assert_eq!(hints.fragments(Comment), [" note"]);
+        assert_eq!(hints.fragments(Symbol), ["visible"]);
+    }
+
+    #[test]
+    fn unterminated_rust_strings_run_to_the_end() {
+        for opener in ["\"", "r\"", "r##\""] {
+            let text = format!("{opener}open\nfn hidden() {{}} // text #");
+            let hints = scan_as(FileType::Rust, &text);
+            assert_eq!(
+                hints.fragments(StringLiteral),
+                ["open", "fn hidden() {} // text #"]
+            );
+            assert!(hints.fragments(Symbol).is_empty());
+            assert!(hints.fragments(Comment).is_empty());
+        }
+    }
+
+    #[test]
+    fn rust_hashes_do_not_open_comments() {
+        for code in [
+            "#![allow(dead_code)]",
+            "#[derive(Debug)]",
+            "let r#type = r#match;",
+            "quote! { #name #(#items),* }",
+        ] {
+            let text = format!("{code} // note");
+            let hints = scan_as(FileType::Rust, &text);
+            assert_eq!(hints.fragments(Comment), [" note"], "{code}");
+        }
     }
 
     #[test]
