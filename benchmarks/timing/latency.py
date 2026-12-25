@@ -1,12 +1,13 @@
 """Measure complete first and subsequent responses over real CLI pipes."""
+
 import argparse
-from collections.abc import Sequence
 import json
-from pathlib import Path
 import statistics
 import subprocess
 import time
-from typing import NamedTuple, Optional
+from collections.abc import Sequence
+from pathlib import Path
+from typing import NamedTuple
 
 from benchmarks.common.cli import BINARY, add_runs, positive
 from benchmarks.common.data import encode_jsonl, parse_json, sha256
@@ -26,15 +27,15 @@ class Args(argparse.Namespace):
     runs: int
     regex: bool
     files: bool
-    index_dir: Optional[str]
-    count: Optional[int]
-    evaluation: Optional[Path]
-    directory: Optional[str]
+    index_dir: str | None
+    count: int | None
+    evaluation: Path | None
+    directory: str | None
     queries: list[str]
 
 
 def reference(command: Command) -> Response:
-    proc = subprocess.run(command, stdout=subprocess.PIPE)
+    proc = subprocess.run(command, stdout=subprocess.PIPE, check=False)
     found = check_search(proc, 'single query')
     if not proc.stdout.endswith(b'\n') or proc.stdout.count(b'\n') != 1:
         raise ValueError('expected a single JSON response')
@@ -52,7 +53,7 @@ def session(command: Command, payload: Sequence[bytes], expected: Sequence[Respo
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         assert proc.stdin and proc.stdout
         try:
-            for index, (record, response) in enumerate(zip(payload, expected)):
+            for index, (record, response) in enumerate(zip(payload, expected, strict=True)):
                 if index:
                     start = time.perf_counter_ns()
                 proc.stdin.write(record)
@@ -84,9 +85,9 @@ def main() -> None:
     source.add_argument('--directory')
     parser.add_argument('queries', nargs='*')
     args = parser.parse_args(namespace=Args())
-    if args.regex and (args.files or args.index_dir):
+    if args.regex and (args.files or args.index_dir is not None):
         parser.error('ranked options are incompatible with regex')
-    if args.index_dir and args.baseline:
+    if args.index_dir is not None and args.baseline:
         parser.error('measure distinct cache directories in separate runs')
     if args.evaluation:
         if args.queries:
@@ -102,7 +103,7 @@ def main() -> None:
     payload = [encode_jsonl([query]) for query in queries]
     base = [*(['regex'] if args.regex else []), '-d', root, '--json', *(['--files'] if args.files else [])]
     expected = [reference([args.binary, *base, '--', query]) for query in queries]
-    if args.index_dir:
+    if args.index_dir is not None:
         base.extend(['--index-dir', args.index_dir])
     commands = [[binary, *base, '--batch'] for binary in [*args.baseline, args.binary]]
     for command in commands:
@@ -112,14 +113,22 @@ def main() -> None:
         order = [(i + turn // 2) % len(commands) for i in range(len(commands))]
         for i in alternate(order, turn):
             timings[i].append(session(commands[i], payload, expected))
-    for command, samples in zip(commands, timings):
+    for command, samples in zip(commands, timings, strict=True):
         subsequent = sorted(ms for sample in samples for ms in sample[1:])
-        print(json.dumps(dict(command=command, requests=count, samples_ms=samples,
-                              input_hash=sha256(b''.join(payload)),
-                              responses=[dict(bytes=response.size, hits=response.hits) for response in expected],
-                              first_ms=statistics.median(sample[0] for sample in samples),
-                              subsequent_ms=statistics.median(subsequent),
-                              p95_ms=subsequent[(95 * len(subsequent) - 1) // 100])))
+        print(
+            json.dumps(
+                {
+                    'command': command,
+                    'requests': count,
+                    'samples_ms': samples,
+                    'input_hash': sha256(b''.join(payload)),
+                    'responses': [{'bytes': response.size, 'hits': response.hits} for response in expected],
+                    'first_ms': statistics.median(sample[0] for sample in samples),
+                    'subsequent_ms': statistics.median(subsequent),
+                    'p95_ms': subsequent[(95 * len(subsequent) - 1) // 100],
+                }
+            )
+        )
 
 
 if __name__ == '__main__':

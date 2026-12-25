@@ -1,12 +1,13 @@
 """Compare fresh CLI searches, giving every repository one vote."""
+
 import argparse
-from collections.abc import Sequence
 import json
-from pathlib import Path
 import re
 import statistics
 import subprocess
 import sys
+from collections.abc import Sequence
+from pathlib import Path
 from typing import Literal, TypedDict
 
 from benchmarks.common.cli import BINARY, add_runs
@@ -44,6 +45,7 @@ class Ratio(TypedDict):
 
 class Source(TreeSize):
     """The part of a prepared input needed to repeat its searches."""
+
     queries: dict[str, str]
 
 
@@ -64,35 +66,53 @@ def ratios(samples: Sequence[Comparison]) -> dict[str, Ratio]:
     for key in ('ms', 'cpu_ms', 'rss_mib'):
         values = {s['repo']: s['candidate']['median'][key] / s['baseline']['median'][key] for s in samples}
         worst = max(values, key=values.__getitem__)
-        result[key] = Ratio(candidate_over_baseline=statistics.geometric_mean(values.values()),
-                            faster_or_smaller=sum(v < 1 for v in values.values()),
-                            worst_repo=worst, worst_ratio=values[worst])
+        result[key] = Ratio(
+            candidate_over_baseline=statistics.geometric_mean(values.values()),
+            faster_or_smaller=sum(v < 1 for v in values.values()),
+            worst_repo=worst,
+            worst_ratio=values[worst],
+        )
     return result
 
 
 def measure(row: Row, args: Args, reverse: bool) -> RepoSample:
-    if (not re.fullmatch('[0-9a-f]{40}', row['base'])
-            or not re.fullmatch('[a-zA-Z0-9_.-]+', row['id'])
-            or row.get('corpus_policy') != CORPUS_POLICY):
+    if (
+        not re.fullmatch('[0-9a-f]{40}', row['base'])
+        or not re.fullmatch('[a-zA-Z0-9_.-]+', row['id'])
+        or row.get('corpus_policy') != CORPUS_POLICY
+    ):
         raise ValueError('expected a direct run on an isolated corpus')
     dest = task_dir(args.cache, row)
     source = read_json(Source, prepared_path(dest, row))
-    if (json_sha256(source['queries']) != row['query_hash']
-            or (row['files'], row['bytes']) != (source['files'], source['bytes'])):
+    if json_sha256(source['queries']) != row['query_hash'] or (row['files'], row['bytes']) != (
+        source['files'],
+        source['bytes'],
+    ):
         raise ValueError('corpus or query mismatch')
     env = isolated_environment(dest)
-    commands = [[str(binary), '-d', str(dest / 'tree'), '--', source['queries'][args.query]]
-                for binary in (args.baseline, args.binary)]
+    commands = [
+        [str(binary), '-d', str(dest / 'tree'), '--', source['queries'][args.query]]
+        for binary in (args.baseline, args.binary)
+    ]
     # Warm up both executables, check output outside the timed section.
     outputs = [subprocess.check_output(command, env=env) for command in commands]
     if not args.allow_output_change and outputs[0] != outputs[1]:
-        raise ValueError(f"search output changed for {row['id']}")
+        raise ValueError(f'search output changed for {row["id"]}')
     order = -1 if reverse else 1
     stats = interleave(commands[::order], args.runs, env=env)[::order]
-    baseline, candidate = [SearchResult(output_sha256=sha256(output), **result)
-                           for result, output in zip(stats, outputs)]
-    return RepoSample(repo=row['repo'], id=row['id'], base=row['base'], files=row['files'], bytes=row['bytes'],
-                      query_hash=row['query_hash'], baseline=baseline, candidate=candidate)
+    baseline, candidate = [
+        SearchResult(output_sha256=sha256(output), **result) for result, output in zip(stats, outputs, strict=True)
+    ]
+    return RepoSample(
+        repo=row['repo'],
+        id=row['id'],
+        base=row['base'],
+        files=row['files'],
+        bytes=row['bytes'],
+        query_hash=row['query_hash'],
+        baseline=baseline,
+        candidate=candidate,
+    )
 
 
 def main() -> None:
@@ -103,8 +123,11 @@ def main() -> None:
     parser.add_argument('--baseline', type=Path, required=True)
     add_runs(parser)
     parser.add_argument('--query', choices=['issue', 'literals', 'title'], default='issue')
-    parser.add_argument('--allow-output-change', action='store_true',
-                        help='compare versions with intentionally different rankers or formats')
+    parser.add_argument(
+        '--allow-output-change',
+        action='store_true',
+        help='compare versions with intentionally different rankers or formats',
+    )
     args = parser.parse_args(namespace=Args())
     rows = load(args.tasks)
     validate(rows)
@@ -112,10 +135,24 @@ def main() -> None:
     for i, row in enumerate(representatives(rows.values())):
         sample = measure(row, args, i % 2 == 1)
         samples.append(sample)
-        print(row['repo'], *(round(result['median']['ms'], 2) for result in (sample['baseline'], sample['candidate'])),
-              file=sys.stderr, flush=True)
-    print(json.dumps(dict(baseline=file_sha256(args.baseline), candidate=file_sha256(args.binary),
-                          query=args.query, repositories=len(samples), ratios=ratios(samples), samples=samples)))
+        print(
+            row['repo'],
+            *(round(result['median']['ms'], 2) for result in (sample['baseline'], sample['candidate'])),
+            file=sys.stderr,
+            flush=True,
+        )
+    print(
+        json.dumps(
+            {
+                'baseline': file_sha256(args.baseline),
+                'candidate': file_sha256(args.binary),
+                'query': args.query,
+                'repositories': len(samples),
+                'ratios': ratios(samples),
+                'samples': samples,
+            }
+        )
+    )
 
 
 if __name__ == '__main__':

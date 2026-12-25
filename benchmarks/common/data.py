@@ -1,16 +1,15 @@
 """Hashes and typed JSON input shared by every suite."""
-from collections.abc import Iterable, Iterator, Mapping
-from functools import lru_cache
+
 import hashlib
 import json
-from pathlib import Path
 import re
-from typing import Literal, TypeVar, Union, cast, get_args, get_origin, get_type_hints
+from collections.abc import Iterable, Iterator, Mapping
+from functools import cache
+from pathlib import Path
+from typing import Literal, TypeIs, Union, cast, get_args, get_origin, get_type_hints, is_typeddict
 
-T = TypeVar('T')
 
-
-def sha256(data: Union[str, bytes]) -> str:
+def sha256(data: str | bytes) -> str:
     return hashlib.sha256(data.encode() if isinstance(data, str) else data).hexdigest()
 
 
@@ -38,9 +37,14 @@ def checksums(lines: Iterable[str], name: str = r'[\w.-]+') -> dict[str, str]:
     return entries
 
 
-@lru_cache(maxsize=None)
-def fields(kind: type) -> Mapping[str, object]:
-    return get_type_hints(kind)
+@cache
+def fields(kind: type) -> tuple[frozenset[str], Mapping[str, object]]:
+    required = cast(frozenset[str], vars(kind)['__required_keys__'])
+    return required, get_type_hints(kind)
+
+
+def is_json_object(value: object) -> TypeIs[dict[str, object]]:
+    return isinstance(value, dict) and all(isinstance(key, str) for key in value)
 
 
 def convert(kind: object, value: object, where: str) -> object:
@@ -63,19 +67,23 @@ def convert(kind: object, value: object, where: str) -> object:
             return [convert(args[0], item, f'{where}[{i}]') for i, item in enumerate(value)]
     elif origin is tuple:
         if isinstance(value, (list, tuple)) and len(value) == len(args):
-            return tuple(convert(arg, item, f'{where}[{i}]') for i, (arg, item) in enumerate(zip(args, value)))
+            return tuple(
+                convert(arg, item, f'{where}[{i}]') for i, (arg, item) in enumerate(zip(args, value, strict=True))
+            )
     elif origin is dict:
         if isinstance(value, dict):
             return {key: convert(args[1], item, f'{where}.{key}') for key, item in value.items()}
-    elif isinstance(kind, type) and hasattr(kind, '__required_keys__'):
-        if isinstance(value, dict):
-            missing = kind.__required_keys__ - value.keys()
+    elif is_typeddict(kind):
+        if is_json_object(value):
+            required, hints = fields(kind)
+            missing = required - value.keys()
             if missing:
                 raise ValueError(f'{where} is missing {", ".join(sorted(missing))}')
-            hints = fields(kind)
             # Unknown fields survive so that older and newer files stay readable.
-            return {key: convert(hints[key], item, f'{where}.{key}') if key in hints else item
-                    for key, item in value.items()}
+            return {
+                key: convert(hints[key], item, f'{where}.{key}') if key in hints else item
+                for key, item in value.items()
+            }
     elif kind is float:
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             return value
@@ -87,20 +95,20 @@ def convert(kind: object, value: object, where: str) -> object:
     raise ValueError(f'{where} has an unexpected value of type {type(value).__name__}')
 
 
-def decode(kind: type[T], value: object, where: str = 'value') -> T:
+def decode[T](kind: type[T], value: object, where: str = 'value') -> T:
     """Return parsed JSON as the given type, or raise ValueError where it differs."""
     return cast(T, convert(kind, value, where))
 
 
-def parse_json(kind: type[T], raw: Union[str, bytes]) -> T:
+def parse_json[T](kind: type[T], raw: str | bytes) -> T:
     return decode(kind, json.loads(raw))
 
 
-def read_json(kind: type[T], path: Path) -> T:
+def read_json[T](kind: type[T], path: Path) -> T:
     return decode(kind, json.loads(path.read_bytes()), path.name)
 
 
-def read_jsonl(kind: type[T], path: Path) -> Iterator[T]:
+def read_jsonl[T](kind: type[T], path: Path) -> Iterator[T]:
     """Decode each line and report the line number of a malformed row."""
     with path.open('rb') as stream:
         for number, line in enumerate(stream, 1):

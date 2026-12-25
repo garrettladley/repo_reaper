@@ -1,12 +1,12 @@
 """Replay one ripgrep stream per issue through both versions of the ranked CLI."""
+
 import argparse
-from collections.abc import Sequence
 import json
 import os
-from pathlib import Path
 import subprocess
 import tempfile
-from typing import Optional
+from collections.abc import Sequence
+from pathlib import Path
 
 from benchmarks.common.cli import BINARY, add_runs
 from benchmarks.common.data import json_sha256
@@ -30,7 +30,7 @@ class ReplayRow(Measurement):
 
 class Args(argparse.Namespace):
     binary: Path
-    baseline: Optional[Path]
+    baseline: Path | None
     cache: Path
     runs: int
     transport: Transport
@@ -50,7 +50,7 @@ def benchmark(cache: Path, task: Task, binaries: Sequence[Path], runs: int, tran
         else:
             candidates = len(agent.replay(root, words, stream, TIMEOUT)[0])
         if not candidates:
-            raise ValueError(f"empty candidate pool for {task['id']}")
+            raise ValueError(f'empty candidate pool for {task["id"]}')
         fd = stream.fileno()
         previous = Path.cwd()
         try:
@@ -61,13 +61,22 @@ def benchmark(cache: Path, task: Task, binaries: Sequence[Path], runs: int, tran
                 os.lseek(fd, 0, os.SEEK_SET)
                 outputs.append(subprocess.check_output(command, stdin=fd, timeout=TIMEOUT))
             if any(output != outputs[0] for output in outputs):
-                raise ValueError(f"rerankers disagree for {task['id']}")
+                raise ValueError(f'rerankers disagree for {task["id"]}')
             measurements = interleave(commands, runs, fd)
         finally:
             os.chdir(previous)
-        return [ReplayRow(id=task['id'], transport=transport, binary=str(path), bytes=os.fstat(fd).st_size,
-                          candidates=candidates, input_hash=json_sha256([issue, words]), **result)
-                for path, result in zip(binaries, measurements)]
+        return [
+            ReplayRow(
+                id=task['id'],
+                transport=transport,
+                binary=str(path),
+                bytes=os.fstat(fd).st_size,
+                candidates=candidates,
+                input_hash=json_sha256([issue, words]),
+                **result,
+            )
+            for path, result in zip(binaries, measurements, strict=True)
+        ]
 
 
 def main() -> None:

@@ -44,19 +44,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
+        if: &needs-rust ${{ !startsWith(matrix.check, 'py-') }}
         with:
           components: rustfmt
       # Last, so that stable is the default.
       - uses: dtolnay/rust-toolchain@stable
+        if: *needs-rust
         with:
           components: clippy
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.9"
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - uses: taiki-e/install-action@v2
         with:
-          tool: just,cargo-deny
+          tool: ${{ matrix.check == 'deny' && 'just,cargo-deny' || 'just' }}
+      - name: Install ripgrep for the integration tests
+        if: matrix.check == 'py-test'
+        run: |
+          if ! command -v rg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ripgrep
+          fi
       - uses: Swatinem/rust-cache@v2
+        if: *needs-rust
         with:
           key: ${{ matrix.check }}
           save-if: ${{ github.ref == 'refs/heads/main' }}

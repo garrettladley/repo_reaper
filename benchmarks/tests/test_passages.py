@@ -56,23 +56,29 @@ class PassageTest(unittest.TestCase):
         self.assertEqual(score_spans(['model.py'], [middle], blocks, 10)['hit'], 0)
         span = Span(start=13, end=15, start_byte=0, end_byte=21)
         scores = score_spans(['x', 'model.py'], [middle, span], blocks, 10)
-        self.assertEqual(scores, dict(hit=1.0, mrr=0.5, file_recall=1, edit_recall=2 / 3,
-                                      bytes=30, lines_used=4))
+        self.assertEqual(
+            scores, {'hit': 1.0, 'mrr': 0.5, 'file_recall': 1, 'edit_recall': 2 / 3, 'bytes': 30, 'lines_used': 4}
+        )
         self.assertEqual(score_spans(['x', 'model.py'], [middle, span], blocks, 1)['hit'], 0)
 
     def test_byte_caps_clamping_and_crlf(self) -> None:
-        for text in [b'', b'\r\n', b'a\r\nb\r\nneedle', b'needle\nsecond\n',
-                     ('🌎' * 3000 + 'needle' + 'α' * 3000).encode()]:
+        for text in [
+            b'',
+            b'\r\n',
+            b'a\r\nb\r\nneedle',
+            b'needle\nsecond\n',
+            ('🌎' * 3000 + 'needle' + '\u03b1' * 3000).encode(),
+        ]:
             for width in [1, 3, 21]:
                 span = fixed_window(text, width, ['needle'])
                 validate(text, span, width)
                 if b'needle' in text:
                     assert span
-                    self.assertIn(b'needle', text[span['start_byte']:span['end_byte']])
+                    self.assertIn(b'needle', text[span['start_byte'] : span['end_byte']])
                     self.assertLessEqual(span['end_byte'] - span['start_byte'], MAX_BYTES)
 
     def test_bad_predictions_rejected(self) -> None:
-        text = 'α\nnext'.encode()
+        text = '\u03b1\nnext'.encode()
         for a, b in [(0, 1), (0, 0), (-1, 2), (0, 8), (0, 7), (3, 6)]:
             with self.assertRaises(ValueError):
                 validate(text, Span(start=1, end=1, start_byte=a, end_byte=b), 2)

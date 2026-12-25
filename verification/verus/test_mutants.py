@@ -1,15 +1,15 @@
 import hashlib
 import os
+import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 from zipfile import ZipFile
 
 from verification.verus import proofs
 from verification.verus.cases import MUTANTS, Mutant
 from verification.verus.mutants import failed_proof, mutate
 
-SOURCE = '''\
+SOURCE = """\
 fn first() {
     step(1);
 }
@@ -19,22 +19,25 @@ impl Row {
         step(2);
     }
 }
-'''
+"""
 PROOF = 'error: postcondition not satisfied\n'
 VERDICT = 'verification results:: 3 verified, 1 errors\n'
 
 
 class MutateTest(unittest.TestCase):
     def test_changes_only_the_named_function(self) -> None:
-        self.assertEqual(mutate(SOURCE, Mutant('m', 'second', 'step(1)', r'step(\1)')),
-                         SOURCE.replace('if x { step(1)', r'if x { step(\1)'))
+        self.assertEqual(
+            mutate(SOURCE, Mutant('m', 'second', 'step(1)', r'step(\1)')),
+            SOURCE.replace('if x { step(1)', r'if x { step(\1)'),
+        )
 
     def test_rejects_mutations_that_do_not_apply_once(self) -> None:
         for function, before, after, message in (
-                ('third', 'step(1)', 'step(3)', 'no function third'),
-                ('first', 'step(2)', 'step(3)', 'occurs 0 times'),
-                ('second', 'step(', 'stop(', 'occurs 2 times'),
-                ('first', 'step(1)', 'step(1)', 'changes nothing')):
+            ('third', 'step(1)', 'step(3)', 'no function third'),
+            ('first', 'step(2)', 'step(3)', 'occurs 0 times'),
+            ('second', 'step(', 'stop(', 'occurs 2 times'),
+            ('first', 'step(1)', 'step(1)', 'changes nothing'),
+        ):
             with self.subTest(message), self.assertRaisesRegex(ValueError, message):
                 mutate(SOURCE, Mutant('m', function, before, after))
 
@@ -55,14 +58,15 @@ class FailedProofTest(unittest.TestCase):
 
     def test_rejects_every_other_outcome(self) -> None:
         for status, output in (
-                (0, 'verification results:: 4 verified, 0 errors\n'),
-                (0, PROOF + VERDICT),
-                (1, PROOF),
-                (1, VERDICT),
-                (1, PROOF + 'verification results:: 4 verified, 0 errors\n'),
-                (1, 'error[E0308]: mismatched types\n' + PROOF + VERDICT),
-                (1, 'error: function body check: Resource limit (rlimit) exceeded\n' + VERDICT),
-                (1, PROOF + 'error: while loop: resource limit exceeded\n' + VERDICT)):
+            (0, 'verification results:: 4 verified, 0 errors\n'),
+            (0, PROOF + VERDICT),
+            (1, PROOF),
+            (1, VERDICT),
+            (1, PROOF + 'verification results:: 4 verified, 0 errors\n'),
+            (1, 'error[E0308]: mismatched types\n' + PROOF + VERDICT),
+            (1, 'error: function body check: Resource limit (rlimit) exceeded\n' + VERDICT),
+            (1, PROOF + 'error: while loop: resource limit exceeded\n' + VERDICT),
+        ):
             with self.subTest(output=output, status=status), self.assertRaises(ValueError):
                 failed_proof(status, output)
 

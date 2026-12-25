@@ -1,13 +1,13 @@
 """Time independent processes, including startup and teardown."""
-from collections.abc import Mapping, Sequence
+
 import os
 import statistics
 import subprocess
 import sys
 import time
-from typing import Optional, TypedDict, TypeVar
+from collections.abc import Mapping, Sequence
+from typing import TypedDict
 
-T = TypeVar('T')
 Command = list[str]
 Sample = dict[str, float]
 
@@ -17,13 +17,14 @@ class Measurement(TypedDict):
     median: Sample
 
 
-def run(command: Command, input_fd: Optional[int] = None, first_byte: bool = False, *,
-        env: Optional[Mapping[str, str]] = None) -> Sample:
+def run(
+    command: Command, input_fd: int | None = None, first_byte: bool = False, *, env: Mapping[str, str] | None = None
+) -> Sample:
     """Run one process. With first_byte, time and drain stdout instead of discarding it."""
     read, write = os.pipe() if first_byte else (-1, -1)
     actions: list[tuple[object, ...]] = [
-        (os.POSIX_SPAWN_DUP2, write, 1) if first_byte else
-        (os.POSIX_SPAWN_OPEN, 1, os.devnull, os.O_WRONLY, 0)]
+        (os.POSIX_SPAWN_DUP2, write, 1) if first_byte else (os.POSIX_SPAWN_OPEN, 1, os.devnull, os.O_WRONLY, 0)
+    ]
     if input_fd is not None:
         actions.append((os.POSIX_SPAWN_DUP2, input_fd, 0))
     first_ms = None
@@ -54,17 +55,23 @@ def run(command: Command, input_fd: Optional[int] = None, first_byte: bool = Fal
     return sample
 
 
-def alternate(items: Sequence[T], turn: int) -> Sequence[T]:
+def alternate[T](items: Sequence[T], turn: int) -> Sequence[T]:
     """Reverse the order on every other turn."""
-    return items[::1 if turn % 2 == 0 else -1]
+    return items[:: 1 if turn % 2 == 0 else -1]
 
 
 def measurement(samples: list[Sample]) -> Measurement:
-    return dict(samples=samples, median={key: statistics.median(row[key] for row in samples) for key in samples[0]})
+    return {'samples': samples, 'median': {key: statistics.median(row[key] for row in samples) for key in samples[0]}}
 
 
-def interleave(commands: Sequence[Command], runs: int, input_fd: Optional[int] = None,
-               first_byte: bool = False, *, env: Optional[Mapping[str, str]] = None) -> list[Measurement]:
+def interleave(
+    commands: Sequence[Command],
+    runs: int,
+    input_fd: int | None = None,
+    first_byte: bool = False,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> list[Measurement]:
     """Collect independent process samples after the caller's discarded warm-up."""
     if runs < 1:
         raise ValueError('expected a positive run count')
@@ -77,7 +84,7 @@ def interleave(commands: Sequence[Command], runs: int, input_fd: Optional[int] =
     return [measurement(rows) for rows in results]
 
 
-def check_search(result: 'subprocess.CompletedProcess[bytes]', name: str) -> bool:
+def check_search(result: subprocess.CompletedProcess[bytes], name: str) -> bool:
     """Return whether a grep-like command matched. Any status other than 0 or 1 is a failure."""
     if result.returncode not in (0, 1):
         raise RuntimeError(f'{name} failed with {result.returncode}')

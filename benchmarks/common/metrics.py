@@ -1,7 +1,8 @@
 """File retrieval metrics shared by the issue and generated suites."""
-from collections.abc import Collection, Iterable, Sequence
+
 import math
 import statistics
+from collections.abc import Collection, Iterable, Sequence
 
 Scores = dict[str, float]
 
@@ -21,7 +22,9 @@ def metrics(ranked: Sequence[str], relevant: Iterable[str], k: int) -> Scores:
         return sum(1 / math.log2(rank + 1) for rank in ranks)
 
     return {
-        'hit': float(bool(hits)), 'precision': len(hits) / k, 'recall': len(hits) / gold,
+        'hit': float(bool(hits)),
+        'precision': len(hits) / k,
+        'recall': len(hits) / gold,
         'f1': 2 * len(hits) / (k + gold),
         'mrr': 1 / hits[0] if hits else 0.0,
         'map': sum(n / rank for n, rank in enumerate(hits, 1)) / gold,

@@ -1,10 +1,11 @@
 """Check the kernel proofs with a pinned Verus, installing it if it is missing."""
+
 import os
-from pathlib import Path
 import platform
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 from verification.download import verified_archive
 
@@ -43,10 +44,18 @@ def install() -> Path:
         print(f'installing Verus {VERSION} into {directory}', file=sys.stderr)
         url = f'https://github.com/verus-lang/verus/releases/download/release/{VERSION}/verus-{VERSION}-{name}.zip'
         fetch(url, sha256, release)
-    if subprocess.run(['rustup', 'run', TOOLCHAIN, 'rustc', '--version'],
-                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
-        subprocess.run(['rustup', 'toolchain', 'install', TOOLCHAIN, '--profile', 'minimal', '--no-self-update'],
-                       check=True)
+    if (
+        subprocess.run(
+            ['rustup', 'run', TOOLCHAIN, 'rustc', '--version'],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        ).returncode
+        != 0
+    ):
+        subprocess.run(
+            ['rustup', 'toolchain', 'install', TOOLCHAIN, '--profile', 'minimal', '--no-self-update'], check=True
+        )
     return release / 'verus'
 
 
@@ -57,16 +66,27 @@ def kernel_source(kernel: str) -> Path:
 def command(verus: Path, kernel: str, source: Path) -> list[str]:
     # --no-cheating rejects assume, admit, external_body and axioms.
     # --no-external-by-default checks every function, annotated or not.
-    return [str(verus), str(source / 'lib.rs'), '--crate-type', 'lib', '--crate-name', f'repo_reaper_{kernel}_kernel',
-            '--edition', '2024', '--no-cheating', '--no-external-by-default',
-            '--num-threads', os.environ.get('VERUS_THREADS', '3')]
+    return [
+        str(verus),
+        str(source / 'lib.rs'),
+        '--crate-type',
+        'lib',
+        '--crate-name',
+        f'repo_reaper_{kernel}_kernel',
+        '--edition',
+        '2024',
+        '--no-cheating',
+        '--no-external-by-default',
+        '--num-threads',
+        os.environ.get('VERUS_THREADS', '3'),
+    ]
 
 
 def check() -> Path:
     """Verify every kernel, then return the Verus binary."""
     verus = install()
     for kernel in KERNELS:
-        if subprocess.run(command(verus, kernel, kernel_source(kernel))).returncode != 0:
+        if subprocess.run(command(verus, kernel, kernel_source(kernel)), check=False).returncode != 0:
             raise SystemExit(f'error: the {kernel} kernel does not verify')
     return verus
 

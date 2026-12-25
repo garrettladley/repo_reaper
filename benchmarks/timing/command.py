@@ -1,8 +1,8 @@
 """Time a command, optionally against a baseline binary with the same arguments."""
+
 import argparse
 import json
 from pathlib import Path
-from typing import Optional
 
 from benchmarks.common.cli import add_runs
 from benchmarks.common.process import Measurement, interleave
@@ -10,8 +10,8 @@ from benchmarks.common.process import Measurement, interleave
 
 class Args(argparse.Namespace):
     runs: int
-    baseline: Optional[str]
-    input: Optional[Path]
+    baseline: str | None
+    input: Path | None
     first_byte: bool
     command: list[str]
 
@@ -27,10 +27,10 @@ def main() -> None:
     if not args.command:
         parser.error('expected a command')
     commands = [args.command]
-    if args.baseline:
+    if args.baseline is not None:
         commands.insert(0, [args.baseline, *args.command[1:]])
 
-    def samples(fd: Optional[int] = None) -> list[Measurement]:
+    def samples(fd: int | None = None) -> list[Measurement]:
         interleave(commands, 1, fd, args.first_byte)
         return interleave(commands, args.runs, fd, args.first_byte)
 
@@ -39,7 +39,7 @@ def main() -> None:
             results = samples(stream.fileno())
     else:
         results = samples()
-    for command, measures in zip(commands, results):
+    for command, measures in zip(commands, results, strict=True):
         print(json.dumps(dict(command=command, **measures)))
 
 

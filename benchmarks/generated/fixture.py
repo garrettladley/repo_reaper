@@ -1,7 +1,8 @@
 """Read the evaluation files written by the workload generators."""
+
+import re
 from collections.abc import Iterable
 from pathlib import Path
-import re
 from typing import TypedDict
 
 from benchmarks.common.data import read_json
@@ -32,8 +33,11 @@ def patterns(examples: Iterable[Example]) -> list[str]:
             raise ValueError('expected generated identifier queries')
         name = match[1]
         verb, tail = name.split('_', 1)
-        result.append([name, rf'\b{name}\b', rf'(?:{verb}|missing)_{tail}',
-                       rf'{verb}_[a-z]+_{tail.split("_", 1)[1]}'][len(result) % 4])
+        result.append(
+            [name, rf'\b{name}\b', rf'(?:{verb}|missing)_{tail}', rf'{verb}_[a-z]+_{tail.split("_", 1)[1]}'][
+                len(result) % 4
+            ]
+        )
     return result
 
 

@@ -1,9 +1,9 @@
 import json
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from benchmarks.issues.agent import path_stream, replay, suggest
@@ -14,8 +14,7 @@ class SuggestTest(unittest.TestCase):
         with patch('benchmarks.issues.agent.subprocess.run') as proc:
             proc.return_value = subprocess.CompletedProcess([], 0, b'["foo","bar"]')
             self.assertEqual(suggest(Path('rr'), '--leading-flag', 10), ['foo', 'bar'])
-            self.assertEqual(proc.call_args.args[0],
-                             ['rr', '--suggest', '--json', '-n3', '--', '--leading-flag'])
+            self.assertEqual(proc.call_args.args[0], ['rr', '--suggest', '--json', '-n3', '--', '--leading-flag'])
             for bad in [b'["a","a"]', b'[null]', b'[""]', b'["a","b","c","d"]', b'[]']:
                 proc.return_value = subprocess.CompletedProcess([], 0, bad)
                 with self.assertRaises(ValueError):
@@ -31,7 +30,10 @@ class AgentTest(unittest.TestCase):
             (root / 'a b').write_text('abc() abc()')
             (root / '-x').write_text('abc\n')
             cases: list[tuple[list[str], set[str]]] = [
-                ([], set()), (['missing'], set()), (['abc()', '--no-ignore'], {'.a\nb', 'a b'})]
+                ([], set()),
+                (['missing'], set()),
+                (['abc()', '--no-ignore'], {'.a\nb', 'a b'}),
+            ]
             for words, expected in cases:
                 with tempfile.TemporaryFile() as stream:
                     names, _ = path_stream(root, words, stream, 30)

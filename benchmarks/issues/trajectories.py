@@ -1,10 +1,11 @@
 """Extract simple grep arguments from a pinned run. Never execute a recorded command."""
-from collections.abc import Iterable
-from pathlib import Path
+
 import re
 import shlex
 import subprocess
-from typing import Optional, TypedDict
+from collections.abc import Iterable
+from pathlib import Path
+from typing import TypedDict
 
 from benchmarks.common.data import checksums, parse_json, sha256
 from benchmarks.issues.models import Task
@@ -37,13 +38,29 @@ def recorded_tasks(selected: Iterable[Task]) -> list[Task]:
 
 def checked(cache: Path, name: str, fetch: bool = False) -> list[Message]:
     expected = DIGESTS.get(name)
-    if not expected:
+    if expected is None:
         raise ValueError('unknown trajectory')
     path = cache / 'actions' / (name + '.json')
     download = fetch and not path.is_file()
-    raw = subprocess.check_output(['curl', '--proto', '=https', '-fsS', '--max-filesize', '4194304',
-                                   '--max-time', '45', '--retry', '2', f'{BASE}/{name}/{name}.traj.json'],
-                                  ) if download else path.read_bytes()
+    raw = (
+        subprocess.check_output(
+            [
+                'curl',
+                '--proto',
+                '=https',
+                '-fsS',
+                '--max-filesize',
+                '4194304',
+                '--max-time',
+                '45',
+                '--retry',
+                '2',
+                f'{BASE}/{name}/{name}.traj.json',
+            ],
+        )
+        if download
+        else path.read_bytes()
+    )
     if sha256(raw) != expected:
         raise ValueError(f'unexpected trajectory hash for {name}')
     if download:
@@ -68,9 +85,10 @@ def read_only(argv: list[str]) -> bool:
     return False
 
 
-def pattern(args: list[str]) -> Optional[str]:
+def pattern(args: list[str]) -> str | None:
     """Discard paths, option values, regex syntax and multi-pattern requests."""
-    explicit, positional = [], []
+    explicit: list[str] = []
+    positional: list[str] = []
     tokens = iter(args)
     for token in tokens:
         if token == '-e':
@@ -95,7 +113,7 @@ def probes(messages: Iterable[Message]) -> list[str]:
     for message in messages:
         if message.get('role') != 'assistant':
             continue
-        blocks = re.findall(r'\x60{3}bash[ \t]*\n(.*?)\x60{3}', message['content'], re.S)
+        blocks = re.findall(r'\x60{3}bash[ \t]*\n(.*?)\x60{3}', message['content'], re.DOTALL)
         if len(blocks) != 1:
             break
         action = blocks[0].strip()
@@ -109,7 +127,7 @@ def probes(messages: Iterable[Message]) -> list[str]:
             break
         if first[0] == 'grep':
             word = pattern(first[1:])
-            if word and word not in words:
+            if word is not None and word not in words:
                 words.append(word)
                 if len(words) == 3:
                     break

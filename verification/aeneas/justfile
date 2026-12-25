@@ -10,8 +10,8 @@ check: proofs mutants
 
 # check the proofs. Pass --update to regenerate the Lean first
 proofs *ARGS:
-    python3 -B -m verification.aeneas.proofs "$@"
+    uv run --locked --no-dev -m verification.aeneas.proofs "$@"
 
 # check that the proofs reject known bugs
 mutants:
-    python3 -B -m verification.aeneas.mutants
+    uv run --locked --no-dev -m verification.aeneas.mutants

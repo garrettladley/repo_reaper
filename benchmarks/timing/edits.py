@@ -1,12 +1,12 @@
 """Measure the first fresh lookup after each small edit on a private generated tree."""
+
 import argparse
-from collections.abc import Iterable
 import json
 import os
-from pathlib import Path
 import subprocess
 import tempfile
-from typing import Optional
+from collections.abc import Iterable
+from pathlib import Path
 
 from benchmarks.common.cli import BINARY, add_runs, positive
 from benchmarks.common.data import parse_json
@@ -15,7 +15,7 @@ from benchmarks.common.process import Sample, alternate, measurement, run
 
 class Args(argparse.Namespace):
     binary: str
-    baseline: Optional[str]
+    baseline: str | None
     generator: str
     scale: str
     seed: int
@@ -35,15 +35,16 @@ def update(paths: Iterable[Path], version: int) -> None:
 
 def collect(args: Args, directory: Path) -> None:
     fixture = directory / 'fixture'
-    subprocess.run([args.generator, str(fixture), args.scale, str(args.seed)],
-                   stdout=subprocess.DEVNULL, check=True)
+    subprocess.run([args.generator, str(fixture), args.scale, str(args.seed)], stdout=subprocess.DEVNULL, check=True)
     tree = fixture / 'tree'
     paths = [tree / f'edited{i:04d}.src' for i in range(args.edits)]
     (tree / 'fixed.src').write_bytes(b'oldneedle\n')
     update(paths, 0)
     lookup = ['--json', '-d', str(tree), 'oldneedle']
-    commands = [[binary, '--index-dir', str(directory / f'index{i}'), *lookup]
-                for i, binary in enumerate(binary for binary in (args.baseline, args.binary) if binary)]
+    commands = [
+        [binary, '--index-dir', str(directory / f'index{i}'), *lookup]
+        for i, binary in enumerate(binary for binary in (args.baseline, args.binary) if binary is not None)
+    ]
     samples: list[list[Sample]] = [[] for _ in commands]
     for command in commands:
         run(command)
@@ -60,10 +61,20 @@ def collect(args: Args, directory: Path) -> None:
         update(paths, turn + 3)
         for i in alternate(range(len(commands)), turn):
             samples[i].append(run(commands[i]))
-    for i, (command, rows) in enumerate(zip(commands, samples)):
+    for i, (command, rows) in enumerate(zip(commands, samples, strict=True)):
         size = sum(p.stat().st_size for p in (directory / f'index{i}').rglob('*') if p.is_file())
-        print(json.dumps(dict(binary=command[0], scale=args.scale, seed=args.seed, edits=args.edits,
-                              cache_bytes=size, **measurement(rows))))
+        print(
+            json.dumps(
+                dict(
+                    binary=command[0],
+                    scale=args.scale,
+                    seed=args.seed,
+                    edits=args.edits,
+                    cache_bytes=size,
+                    **measurement(rows),
+                )
+            )
+        )
 
 
 def main() -> None:

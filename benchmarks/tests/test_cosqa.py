@@ -1,26 +1,34 @@
 import hashlib
 import json
-from pathlib import Path
 import tempfile
-from typing import Optional
 import unittest
+from pathlib import Path
+from typing import override
 
 from benchmarks.common.data import decode
 from benchmarks.public import cosqa
 
 
 class CoSQATest(unittest.TestCase):
+    @override
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.output = self.root / 'out'
-        self.a = 'def first():\r\n    return "α"\r\n'
+        self.a = 'def first():\r\n    return "\u03b1"\r\n'
         self.b = 'def last():\n    pass'
         self.mapping = self.write('map.txt', {self.b: 42, self.a: 0})
         self.questions: list[cosqa.JsonObject] = [
-            dict(idx='b', doc='  Get α?\n', code=self.a, retrieval_idx=0, label=1, code_tokens='unused'),
-            dict(idx='a', doc='Do nothing', code=self.b, retrieval_idx=42),
+            {
+                'idx': 'b',
+                'doc': '  Get \u03b1?\n',
+                'code': self.a,
+                'retrieval_idx': 0,
+                'label': 1,
+                'code_tokens': 'unused',
+            },
+            {'idx': 'a', 'doc': 'Do nothing', 'code': self.b, 'retrieval_idx': 42},
         ]
         self.test = self.write('test.json', self.questions)
 
@@ -32,7 +40,7 @@ class CoSQATest(unittest.TestCase):
             path.write_text(json.dumps(data))
         return path
 
-    def prepare(self, manifest: Optional[Path] = None, order: Optional[list[str]] = None) -> cosqa.Receipt:
+    def prepare(self, manifest: Path | None = None, order: list[str] | None = None) -> cosqa.Receipt:
         return cosqa.prepare(self.mapping, self.test, self.output, manifest=manifest, order=order, split='sample')
 
     def test_raw_sources_and_questions_preserved_and_separate(self) -> None:
@@ -47,15 +55,16 @@ class CoSQATest(unittest.TestCase):
         files, queries, labels = cosqa.verify(self.output)
         self.assertEqual(list(files), ['000000.py', '000001.py'])
         self.assertEqual(list(queries), ['b', 'a'])
-        self.assertEqual(cosqa.read(self.output / 'queries.jsonl'),
-                         [dict(id=q['idx'], query=q['doc']) for q in self.questions])
+        self.assertEqual(
+            cosqa.read(self.output / 'queries.jsonl'), [{'id': q['idx'], 'query': q['doc']} for q in self.questions]
+        )
         corpus = self.output / 'corpus'
         self.assertEqual({p.name for p in corpus.iterdir()}, set(files))
         for row in self.questions:
             code = decode(str, row['code']).encode()
             name = labels[decode(str, row['idx'])]
             self.assertEqual((corpus / name).read_bytes(), code)
-            self.assertEqual(files[name], dict(sha256=hashlib.sha256(code).hexdigest()))
+            self.assertEqual(files[name], {'sha256': hashlib.sha256(code).hexdigest()})
         with self.assertRaises(FileExistsError):
             self.prepare()
 
@@ -69,14 +78,19 @@ class CoSQATest(unittest.TestCase):
         self.assertEqual((self.output / 'corpus' / labels['a']).read_bytes(), self.b.encode())
 
     def test_jsonl_supplied_layout_and_shared_answer(self) -> None:
-        self.mapping = self.write('code.jsonl', [dict(id='x', code=self.a), dict(id=0, code=self.b)])
-        self.test = self.write('test.jsonl', [dict(id='q', query='a', code_id='0'),
-                                   dict(id='r', query='a', code_id=0, code=self.b)])
-        original = {name: dict(sha256=hashlib.sha256(code.encode()).hexdigest(), source=i)
-                    for i, (name, code) in enumerate([('one.py', self.b), ('two.py', self.a)])}
+        self.mapping = self.write('code.jsonl', [{'id': 'x', 'code': self.a}, {'id': 0, 'code': self.b}])
+        self.test = self.write(
+            'test.jsonl',
+            [{'id': 'q', 'query': 'a', 'code_id': '0'}, {'id': 'r', 'query': 'a', 'code_id': 0, 'code': self.b}],
+        )
+        original = {
+            name: {'sha256': hashlib.sha256(code.encode()).hexdigest(), 'source': i}
+            for i, (name, code) in enumerate([('one.py', self.b), ('two.py', self.a)])
+        }
         receipt = self.prepare(manifest=self.write('names.json', original))
-        self.assertEqual(receipt['manifest_sha256'],
-                         hashlib.sha256(json.dumps(original, sort_keys=True).encode()).hexdigest())
+        self.assertEqual(
+            receipt['manifest_sha256'], hashlib.sha256(json.dumps(original, sort_keys=True).encode()).hexdigest()
+        )
         files, _, labels = cosqa.verify(self.output)
         self.assertEqual(files, original)
         self.assertEqual(labels, {'q': 'one.py', 'r': 'one.py'})
@@ -84,15 +98,26 @@ class CoSQATest(unittest.TestCase):
     def test_ambiguous_or_invalid_labels_and_sources(self) -> None:
         first = self.questions[0]
         invalid: list[list[cosqa.JsonObject]] = [
-            [], [first, first], [{**first, 'label': 0}], [{**first, 'code_id': 42}], [{**first, 'query': 'changed'}],
-            [{**first, 'id': 'changed'}], [{**first, 'retrieval_idx': 42}], [{**first, 'retrieval_idx': False}],
-            [{**first, 'retrieval_idx': '0'}], [{**first, 'retrieval_idx': -1}], [{**first, 'code': self.a.rstrip()}],
-            [dict(id='x', query='?', code_id=1)], [dict(id='x', query='?')], [{**first, 'doc': ''}]]
+            [],
+            [first, first],
+            [{**first, 'label': 0}],
+            [{**first, 'code_id': 42}],
+            [{**first, 'query': 'changed'}],
+            [{**first, 'id': 'changed'}],
+            [{**first, 'retrieval_idx': 42}],
+            [{**first, 'retrieval_idx': False}],
+            [{**first, 'retrieval_idx': '0'}],
+            [{**first, 'retrieval_idx': -1}],
+            [{**first, 'code': self.a.rstrip()}],
+            [{'id': 'x', 'query': '?', 'code_id': 1}],
+            [{'id': 'x', 'query': '?'}],
+            [{**first, 'doc': ''}],
+        ]
         for rows in invalid:
             with self.subTest(rows=rows), self.assertRaises(ValueError):
                 cosqa.prepare(self.mapping, self.write('bad.json', rows), self.output, split='sample')
             self.assertFalse(self.output.exists())
-        maps: list[object] = [{self.a: 0, self.b: '0'}, [dict(code=self.a, id=i) for i in range(2)]]
+        maps: list[object] = [{self.a: 0, self.b: '0'}, [{'code': self.a, 'id': i} for i in range(2)]]
         for data in maps:
             with self.assertRaises(ValueError):
                 cosqa.snippets(data)
@@ -101,7 +126,7 @@ class CoSQATest(unittest.TestCase):
             self.prepare()
 
     def test_jsonl_diagnostics_and_release_checks(self) -> None:
-        path = self.write('rows.jsonl', [dict(id='a'), None])
+        path = self.write('rows.jsonl', [{'id': 'a'}, None])
         with self.assertRaisesRegex(ValueError, r'rows.jsonl:2: expected a JSON object'):
             list(cosqa.jsonl(path))
         self.prepare()
@@ -114,13 +139,13 @@ class CoSQATest(unittest.TestCase):
     def test_bad_manifest_never_writes_sources(self) -> None:
         for name in ('../escape.py', '/x.py', 'd/x.py', '.config', 'absent.py'):
             with self.subTest(name=name), self.assertRaises(ValueError):
-                self.prepare(manifest=self.write('manifest.json', {name: dict(sha256='f' * 64)}))
+                self.prepare(manifest=self.write('manifest.json', {name: {'sha256': 'f' * 64}}))
             self.assertFalse(self.output.exists())
 
     def test_distinct_file_ranks_failures_and_cutoffs(self) -> None:
-        self.mapping = self.write('code.jsonl', [dict(id=i, code=f'x = {i}') for i in range(11)])
+        self.mapping = self.write('code.jsonl', [{'id': i, 'code': f'x = {i}'} for i in range(11)])
         ids = ['one', 'five', 'ten', 'eleven', 'miss', 'error', 'timeout']
-        self.test = self.write('test.jsonl', [dict(id=q, query=q, code_id=0) for q in ids])
+        self.test = self.write('test.jsonl', [{'id': q, 'query': q, 'code_id': 0} for q in ids])
         self.prepare()
         files, _, labels = cosqa.verify(self.output)
         target = labels['one']
@@ -128,25 +153,45 @@ class CoSQATest(unittest.TestCase):
         absolute = str((self.output / 'corpus' / others[0]).resolve())
         repeated = ['./' + others[0], absolute] * 10
         predictions: list[cosqa.JsonObject] = [
-            dict(id='one', paths=[target]), dict(id='five', paths=others[:4] + [target]),
-            dict(id='ten', paths=repeated + others[:9] + [target, target]),
-            dict(id='eleven', paths=others + [target]), dict(id='miss', paths=[]),
-            dict(id='error', status='error'),
-            dict(id='timeout', status='timeout', paths=[target])]
+            {'id': 'one', 'paths': [target]},
+            {'id': 'five', 'paths': [*others[:4], target]},
+            {'id': 'ten', 'paths': repeated + others[:9] + [target, target]},
+            {'id': 'eleven', 'paths': [*others, target]},
+            {'id': 'miss', 'paths': []},
+            {'id': 'error', 'status': 'error'},
+            {'id': 'timeout', 'status': 'timeout', 'paths': [target]},
+        ]
         summary, rows = cosqa.score(self.output, reversed(predictions))
         self.assertEqual([row['id'] for row in rows], ids)
         self.assertEqual([row['rank'] for row in rows], [1, 5, 10, 11, None, None, None])
-        self.assertEqual(summary, dict(n=7, errors=2, statuses=dict(complete=5, error=1, timeout=1),
-                                       hit1=1/7, hit5=2/7, hit10=3/7, hit100=4/7, mrr10=1.3/7))
+        self.assertEqual(
+            summary,
+            {
+                'n': 7,
+                'errors': 2,
+                'statuses': {'complete': 5, 'error': 1, 'timeout': 1},
+                'hit1': 1 / 7,
+                'hit5': 2 / 7,
+                'hit10': 3 / 7,
+                'hit100': 4 / 7,
+                'mrr10': 1.3 / 7,
+            },
+        )
 
     def test_predictions_must_cover_every_id_and_only_real_files(self) -> None:
         self.prepare()
         target = cosqa.verify(self.output)[2]['b']
-        a: cosqa.JsonObject = dict(id='a', paths=[])
-        b: cosqa.JsonObject = dict(id='b', paths=[target])
+        a: cosqa.JsonObject = {'id': 'a', 'paths': []}
+        b: cosqa.JsonObject = {'id': 'b', 'paths': [target]}
         invalid: list[list[cosqa.JsonObject]] = [
-            [a], [a, b, a], [a, b, dict(id='z', paths=[])], [a, {**b, 'query': 'other'}],
-            [a, {**b, 'query_sha256': 'f' * 64}], [a, {**b, 'status': 'typo'}], [a, {**b, 'paths': target}]]
+            [a],
+            [a, b, a],
+            [a, b, {'id': 'z', 'paths': []}],
+            [a, {**b, 'query': 'other'}],
+            [a, {**b, 'query_sha256': 'f' * 64}],
+            [a, {**b, 'status': 'typo'}],
+            [a, {**b, 'paths': target}],
+        ]
         for rows in invalid:
             with self.assertRaises(ValueError):
                 cosqa.score(self.output, rows)

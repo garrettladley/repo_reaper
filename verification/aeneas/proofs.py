@@ -1,8 +1,9 @@
 """Check the crates/postings-kernel proofs."""
+
 import argparse
 import difflib
-from pathlib import Path
 import tempfile
+from pathlib import Path
 
 from verification.aeneas.tools import HERE, REPO, extract, fail, install_tools, lake_build, prepare_lake, step
 
@@ -15,15 +16,24 @@ class Args(argparse.Namespace):
 
 
 def stale_diff(checked_in: str, generated: str) -> str:
-    return ''.join(difflib.unified_diff(checked_in.splitlines(keepends=True), generated.splitlines(keepends=True),
-                                        'PostingsKernel/Generated.lean', 'regenerated'))
+    return ''.join(
+        difflib.unified_diff(
+            checked_in.splitlines(keepends=True),
+            generated.splitlines(keepends=True),
+            'PostingsKernel/Generated.lean',
+            'regenerated',
+        )
+    )
 
 
 def missing_axiom_reports(log: str) -> list[str]:
     """Theorems that the build did not report as using only Lean's standard axioms."""
-    return [theorem for theorem in THEOREMS
-            if f"'repo_reaper_postings_kernel.{theorem}' depends on axioms: "
-               '[propext, Classical.choice, Quot.sound]' not in log]
+    return [
+        theorem
+        for theorem in THEOREMS
+        if f"'repo_reaper_postings_kernel.{theorem}' depends on axioms: "
+        '[propext, Classical.choice, Quot.sound]' not in log
+    ]
 
 
 def main() -> None:

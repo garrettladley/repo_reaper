@@ -1,6 +1,6 @@
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from benchmarks.common.data import checksums
@@ -39,23 +39,34 @@ class TrajectoryTests(unittest.TestCase):
 
     def test_search_only_uses_the_initial_exploration_prefix(self) -> None:
         messages = [
-            action('grep -r injected', 'user'), action('ls'),
+            action('grep -r injected', 'user'),
+            action('ls'),
             action('nl -ba pkg/base | sed -n "1,30p"'),
             action('grep -rnw . --exclude-dir=tmp -e "class Sample"'),
             action('grep -in "class Sample" pkg/unrelated'),
             action('grep -n target path | head -10'),
-            action('sed -i "s/target/new/" path'), action('grep new path'),
+            action('sed -i "s/target/new/" path'),
+            action('grep new path'),
         ]
         with patch('subprocess.run', side_effect=AssertionError):
             self.assertEqual(probes(messages), ['class Sample', 'target'])
 
     def test_excludes_complex_patterns_commands_and_paths(self) -> None:
-        for command in ['echo hello', 'grep x; grep y', 'grep -n $(whoami) x',
-                        'cat >file', 'grep regex.* src/code', 'grep -e first -e second',
-                        'grep -f /dev/null path', 'grep a path | rm x', 'grep "unbalanced']:
+        for command in [
+            'echo hello',
+            'grep x; grep y',
+            'grep -n $(whoami) x',
+            'cat >file',
+            'grep regex.* src/code',
+            'grep -e first -e second',
+            'grep -f /dev/null path',
+            'grep a path | rm x',
+            'grep "unbalanced',
+        ]:
             self.assertEqual(probes([action(command)]), [])
-        self.assertEqual(probes([action(f'grep -n term_{i} /path_{i}') for i in range(5)]),
-                         ['term_0', 'term_1', 'term_2'])
+        self.assertEqual(
+            probes([action(f'grep -n term_{i} /path_{i}') for i in range(5)]), ['term_0', 'term_1', 'term_2']
+        )
 
     def test_rejects_unknown_or_damaged_traces_offline(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -71,17 +82,29 @@ class TrajectoryTests(unittest.TestCase):
     def test_no_search_counts_as_a_miss_and_coverage_is_separate(self) -> None:
         def row(active: bool) -> Row:
             hits = ['a'] if active else []
-            return changed(issue_row({'agent': hits, 'count': hits}), candidates=len(hits),
-                           candidate_hits=len(hits), rg_seconds=0, rerank_seconds=0,
-                           probes='recorded', candidate_counts=[1] if active else [])
+            return changed(
+                issue_row({'agent': hits, 'count': hits}),
+                candidates=len(hits),
+                candidate_hits=len(hits),
+                rg_seconds=0,
+                rerank_seconds=0,
+                probes='recorded',
+                candidate_counts=[1] if active else [],
+            )
+
         report = summarize({'a': row(True), 'b': row(False)})
         self.assertEqual(report['tasks_with_probes'], 1)
         self.assertEqual(report['candidate_funnel'], [0.5] * 3)
         self.assertEqual(report['queries']['agent']['recall'], 0.5)
         self.assertEqual(report['given_probes']['agent']['recall'], 1.0)
         changes: list[dict[str, object]] = [
-            dict(candidate_counts=[]), dict(candidate_counts=[2, 1]), dict(candidate_counts=[-1, 1]),
-            dict(candidate_hits=2), dict(candidate_counts=[0, 0, 0, 1]), dict(candidates=0, candidate_counts=[])]
+            {'candidate_counts': []},
+            {'candidate_counts': [2, 1]},
+            {'candidate_counts': [-1, 1]},
+            {'candidate_hits': 2},
+            {'candidate_counts': [0, 0, 0, 1]},
+            {'candidates': 0, 'candidate_counts': []},
+        ]
         for invalid in changes:
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 summarize({'a': changed(row(True), **invalid)})

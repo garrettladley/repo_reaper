@@ -40,6 +40,7 @@ jobs:
         check: ${{ fromJSON(needs.plan.outputs.proofs) }}
     steps:
       - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - uses: taiki-e/install-action@v2
         with:
           tool: just

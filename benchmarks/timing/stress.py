@@ -1,4 +1,5 @@
 """Generate small stress inputs for the command timer in a new directory."""
+
 import argparse
 import json
 from pathlib import Path
@@ -31,11 +32,14 @@ def sparse_hits(root: Path, implicit_offsets: bool) -> None:
                 for _ in range(8):
                     out.write(b'q\n' * (1 << 19))
                 out.write(b'parse_network_packet\ntrailer\n')
-            data: dict[str, object] = dict(path={'text': str(path)}, line_number=(1 << 22) + 1,
-                                           lines={'text': 'parse_network_packet\n'})
+            data: dict[str, object] = {
+                'path': {'text': str(path)},
+                'line_number': (1 << 22) + 1,
+                'lines': {'text': 'parse_network_packet\n'},
+            }
             if not implicit_offsets:
                 data['absolute_offset'] = 1 << 23
-            print(json.dumps(dict(type='match', data=data)), file=events)
+            print(json.dumps({'type': 'match', 'data': data}), file=events)
 
 
 def main() -> None:

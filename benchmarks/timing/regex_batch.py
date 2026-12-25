@@ -1,12 +1,13 @@
 """Time regex batches on a mixed fixture, including launch, output and exit."""
+
 import argparse
-from collections.abc import Sequence
 import hashlib
 import json
-from pathlib import Path
 import subprocess
 import tempfile
-from typing import IO, Optional, TypedDict
+from collections.abc import Sequence
+from pathlib import Path
+from typing import IO, TypedDict
 
 from benchmarks.common.cli import BINARY, add_runs, positive
 from benchmarks.common.data import encode_jsonl, parse_json, sha256
@@ -29,10 +30,10 @@ class BatchRow(Output, Measurement):
 class Args(argparse.Namespace):
     fixture: Path
     binary: Path
-    baseline: Optional[Path]
+    baseline: Path | None
     runs: int
-    count: Optional[int]
-    patterns: Optional[Path]
+    count: int | None
+    patterns: Path | None
 
 
 def pattern(row: Example) -> str:
@@ -76,8 +77,10 @@ def benchmark(root: Path, queries: bytes, binaries: Sequence[Path], runs: int) -
     count = queries.count(b'\n')
     if count == 0 or not queries.endswith(b'\n'):
         raise ValueError('expected newline-terminated queries')
-    commands = [[str(binary), '--respect-gitignore', 'false', 'regex', '-d', str(root),
-                 '--json', '--batch'] for binary in binaries]
+    commands = [
+        [str(binary), '--respect-gitignore', 'false', 'regex', '-d', str(root), '--json', '--batch']
+        for binary in binaries
+    ]
     with tempfile.TemporaryFile() as source:
         source.write(queries)
         reference = warmup(commands[0], source, count)
@@ -85,8 +88,10 @@ def benchmark(root: Path, queries: bytes, binaries: Sequence[Path], runs: int) -
             if warmup(command, source, count) != reference:
                 raise ValueError(f'changed regex output from {command[0]}')
         samples = interleave(commands, runs, source.fileno(), first_byte=True)
-    return [BatchRow(binary=command[0], queries=count, input_hash=sha256(queries), **reference, **result)
-            for command, result in zip(commands, samples)]
+    return [
+        BatchRow(binary=command[0], queries=count, input_hash=sha256(queries), **reference, **result)
+        for command, result in zip(commands, samples, strict=True)
+    ]
 
 
 def main() -> None:

@@ -1,11 +1,9 @@
 # Benchmarks
 
-Run from the workspace root. `just bench check` installs the pinned Python
-tools in `.tools/benchmarks`, then runs the tests and type checks.
+Run from the workspace root with Rust, just and uv installed. The first
+`uv run` sets up the pinned Python environment.
 
 ```sh
-just bench check
-. .tools/benchmarks/bin/activate
 cargo build --locked --release -p repo-reaper-cli --bin rr
 ```
 
@@ -21,7 +19,7 @@ to compare builds.
 ```sh
 just bench corpus target/example medium
 target/release/rr --evaluate --eval-data target/example/eval.json
-python3 -m benchmarks.timing.command target/release/rr -d target/example/tree 'order status job'
+uv run --locked -m benchmarks.timing.command target/release/rr -d target/example/tree 'order status job'
 ```
 
 ## Find files from issue descriptions
@@ -30,10 +28,10 @@ Compare the ranked files with the files changed by each fix. This example
 uses Git, curl and ripgrep. Only `fetch` needs the network.
 
 ```sh
-python3 -m benchmarks.issues fetch --split dev --repo gin-gonic/gin
-python3 -m benchmarks.issues prepare --split dev --repo gin-gonic/gin
-python3 -m benchmarks.issues run --split dev --repo gin-gonic/gin --output target/gin.jsonl
-python3 -m benchmarks.issues.report target/gin.jsonl
+uv run --locked -m benchmarks.issues fetch --split dev --repo gin-gonic/gin
+uv run --locked -m benchmarks.issues prepare --split dev --repo gin-gonic/gin
+uv run --locked -m benchmarks.issues run --split dev --repo gin-gonic/gin --output target/gin.jsonl
+uv run --locked -m benchmarks.issues.report target/gin.jsonl
 ```
 
 Use the same selection for `fetch`, `prepare` and `run`. Omit `--repo` to include

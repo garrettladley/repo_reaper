@@ -3,7 +3,7 @@ import unittest
 from verification.aeneas.mutants import KERNEL, MUTANTS, failed_theorems, mutate
 from verification.aeneas.tools import HERE, REPO
 
-PROOFS = '''\
+PROOFS = """\
 import Kernel
 theorem first (n : Nat) :
     n = n := by
@@ -11,7 +11,7 @@ theorem first (n : Nat) :
 
 theorem second : True := by
   trivial
-'''
+"""
 FOOTER = 'error: Lean exited with code 1\nerror: build failed\n'
 
 
@@ -40,9 +40,11 @@ class FailedTheoremsTest(unittest.TestCase):
         self.assertEqual(failed_theorems(FOOTER, PROOFS), set())
 
     def test_other_failures_do_not_count(self) -> None:
-        for log, reason in ((error(1), 'before the first theorem'),
-                            (error(4, 'Unknown identifier `union_loop`'), 'went missing'),
-                            ('error: PostingsKernel/Generated.lean:9:0: bad\n', 'outside the proofs'),
-                            ('error: build failed: disk full\n', 'outside the proofs')):
+        for log, reason in (
+            (error(1), 'before the first theorem'),
+            (error(4, 'Unknown identifier `union_loop`'), 'went missing'),
+            ('error: PostingsKernel/Generated.lean:9:0: bad\n', 'outside the proofs'),
+            ('error: build failed: disk full\n', 'outside the proofs'),
+        ):
             with self.subTest(log), self.assertRaisesRegex(ValueError, reason):
                 failed_theorems(error(4) + log + FOOTER, PROOFS)

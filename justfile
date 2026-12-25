@@ -19,7 +19,7 @@ default:
 
 # run the checks in the CI workflow
 [group("ci")]
-ci: fmt-check lint test doc-check deny bench::check bench::replay
+ci: fmt-check lint test doc-check deny py-fmt-check py-lint py-test py-typecheck bench::replay
 
 # check the Verus and Lean proofs and run their mutation tests
 [group("ci")]
@@ -44,7 +44,7 @@ test *ARGS:
 # check public API examples in all libraries or one crate, e.g. just doc-check ranking
 [group("ci")]
 doc-check crate="":
-    python3 -B -m verification.doc_check "$1"
+    uv run --locked --no-dev -m verification.doc_check "$1"
 
 # check dependency licenses, sources, bans and advisories
 [group("ci")]
@@ -60,6 +60,31 @@ audit:
 [group("ci")]
 @matrix recipe:
     just --dump --dump-format json | jq -ce --arg recipe "$1" '[.recipes[$recipe].dependencies[] | if .arguments == [] then .recipe else error("\(.recipe) needs a recipe of its own to pass arguments") end]'
+
+# format Python
+[group("python")]
+py-fmt:
+    uv run --locked ruff format
+
+# check Python formatting
+[group("python")]
+py-fmt-check:
+    uv run --locked ruff format --check
+
+# lint Python
+[group("python")]
+py-lint:
+    uv run --locked ruff check
+
+# run benchmark and verification tests
+[group("python")]
+py-test:
+    uv run --locked -m unittest discover
+
+# type check Python
+[group("python")]
+py-typecheck:
+    uv run --locked ty check
 
 # format with nightly, which rustfmt.toml needs
 fmt:

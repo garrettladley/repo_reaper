@@ -9,8 +9,8 @@ check: mutants
 
 # check the proofs
 proofs:
-    python3 -B -m verification.verus.proofs
+    uv run --locked --no-dev -m verification.verus.proofs
 
 # check the proofs, then that they reject known bugs
 mutants:
-    python3 -B -m verification.verus.mutants
+    uv run --locked --no-dev -m verification.verus.mutants

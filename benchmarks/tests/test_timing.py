@@ -1,10 +1,10 @@
-from collections.abc import Sequence
 import json
 import os
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from collections.abc import Sequence
+from pathlib import Path
 from unittest.mock import patch
 
 from benchmarks.common.process import Command, Measurement, interleave, run
@@ -18,22 +18,30 @@ from benchmarks.timing import cache, command, latency, repos
 
 
 def constant(n: float) -> Measurement:
-    return Measurement(samples=[], median=dict(ms=n, cpu_ms=n, rss_mib=n))
+    return Measurement(samples=[], median={'ms': n, 'cpu_ms': n, 'rss_mib': n})
 
 
 class RepositoryTest(unittest.TestCase):
     def test_mixed_source_manifest_contains_only_checked_development_roots(self) -> None:
         repo = next(f'org/{i}' for i in range(50) if split(f'org/{i}') == 'dev')
-        row = changed(issue_row({'issue': ['src/lib.rs']}, repo), split='dev', mode='run',
-                      corpus_policy=CORPUS_POLICY, checked_count=True, base='1' * 40, files=5, bytes=16,
-                      relevant={'hidden.rs': []})
+        row = changed(
+            issue_row({'issue': ['src/lib.rs']}, repo),
+            split='dev',
+            mode='run',
+            corpus_policy=CORPUS_POLICY,
+            checked_count=True,
+            base='1' * 40,
+            files=5,
+            bytes=16,
+            relevant={'hidden.rs': []},
+        )
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'run.jsonl'
             (task_dir(path.parent, row) / 'tree').mkdir(parents=True)
             path.write_text(json.dumps(row))
-            result, = mix.sources([path])
+            (result,) = mix.sources([path])
             self.assertEqual(set(result), {'root', 'base', 'name', 'files', 'bytes'})
-            changes: list[dict[str, object]] = [dict(split='test'), dict(checked_count=False), dict(mode='agent')]
+            changes: list[dict[str, object]] = [{'split': 'test'}, {'checked_count': False}, {'mode': 'agent'}]
             for change in changes:
                 path.write_text(json.dumps({**row, **change}))
                 with self.assertRaises(ValueError):
@@ -48,15 +56,20 @@ class RepositoryTest(unittest.TestCase):
                 list(mix.sources([path], 'test'))
 
     def test_representatives_ignore_ranks_and_use_deterministic_ties(self) -> None:
-        rows = [SizedTree(repo=repo, id=ident, bytes=size) for repo, ident, size in [
-            ('b', 'm', 5), ('a', 'c', 100), ('a', 'y', 10), ('a', 'a', 10), ('b', 'z', 4)]]
+        rows = [
+            SizedTree(repo=repo, id=ident, bytes=size)
+            for repo, ident, size in [('b', 'm', 5), ('a', 'c', 100), ('a', 'y', 10), ('a', 'a', 10), ('b', 'z', 4)]
+        ]
         for order in (rows, rows[::-1]):
             self.assertEqual([r['id'] for r in representatives(order)], ['y', 'm'])
 
     def test_ratios_give_each_repository_one_vote(self) -> None:
         def sample(repo: str, baseline: float, candidate: float) -> repos.Comparison:
-            return repos.Comparison(repo=repo, baseline=repos.SearchResult(output_sha256='', **constant(baseline)),
-                                    candidate=repos.SearchResult(output_sha256='', **constant(candidate)))
+            return repos.Comparison(
+                repo=repo,
+                baseline=repos.SearchResult(output_sha256='', **constant(baseline)),
+                candidate=repos.SearchResult(output_sha256='', **constant(candidate)),
+            )
 
         samples = [sample('a', 900, 300), sample('b', 1, 3)]
         timing = repos.ratios(samples)['ms']
@@ -83,23 +96,29 @@ class CacheTest(unittest.TestCase):
                 snapshot.write_bytes(b'content')
             return b'[]'
 
-        def untimed(commands: Sequence[Command], runs: int) -> list[Measurement]:
+        def untimed(commands: Sequence[Command], _runs: int) -> list[Measurement]:
             return [constant(0) for _ in commands]
 
-        with tempfile.TemporaryDirectory() as temp, \
-                patch('benchmarks.timing.cache.subprocess.check_output', side_effect=response), \
-                patch('benchmarks.timing.cache.interleave', side_effect=untimed) as interleaved:
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch('benchmarks.timing.cache.subprocess.check_output', side_effect=response),
+            patch('benchmarks.timing.cache.interleave', side_effect=untimed) as interleaved,
+        ):
+
             def measure(frozen: bool = False) -> list[cache.CacheRow]:
                 return list(cache.measure(['a', 'b'], Path('root'), '-x', 3, Path(temp), frozen))
 
-            self.assertEqual([(r['binary'], r['mode'], r['disk_bytes']) for r in measure()],
-                             [('a', 'rebuild', 7), ('b', 'rebuild', 7), ('a', 'warm', 7), ('b', 'warm', 7)])
+            self.assertEqual(
+                [(r['binary'], r['mode'], r['disk_bytes']) for r in measure()],
+                [('a', 'rebuild', 7), ('b', 'rebuild', 7), ('a', 'warm', 7), ('b', 'warm', 7)],
+            )
             warm = interleaved.call_args.args[0]
             self.assertNotEqual(warm[0][2], warm[1][2])
             self.assertEqual(warm[0][-2:], ['--', '-x'])
 
-            self.assertEqual([row['mode'] for row in measure(frozen=True)],
-                             ['rebuild'] * 2 + ['warm'] * 2 + ['frozen'] * 2)
+            self.assertEqual(
+                [row['mode'] for row in measure(frozen=True)], ['rebuild'] * 2 + ['warm'] * 2 + ['frozen'] * 2
+            )
             reads = interleaved.call_args.args[0]
             self.assertEqual(reads[2], ['a', '--frozen-index', *reads[0][1:]])
             self.assertEqual(reads[3], ['b', '--frozen-index', *reads[1][1:]])
@@ -112,14 +131,16 @@ class CacheTest(unittest.TestCase):
             interleaved.side_effect = corrupt
             with self.assertRaisesRegex(ValueError, 'rewrote'):
                 measure()
-        with patch('benchmarks.timing.cache.subprocess.check_output', side_effect=[b'[]', b'[1]']):
-            with self.assertRaisesRegex(ValueError, 'ranked output'):
-                list(cache.measure(['a'], Path('root'), 'x', 1, Path('unused')))
+        with (
+            patch('benchmarks.timing.cache.subprocess.check_output', side_effect=[b'[]', b'[1]']),
+            self.assertRaisesRegex(ValueError, 'ranked output'),
+        ):
+            list(cache.measure(['a'], Path('root'), 'x', 1, Path('unused')))
 
 
 class LatencyTest(unittest.TestCase):
     def test_pipes_flush_in_order_and_reject_wrong_responses(self) -> None:
-        script = "import sys\nfor line in sys.stdin: print(line.strip(), flush=True)"
+        script = 'import sys\nfor line in sys.stdin: print(line.strip(), flush=True)'
         responses = [latency.reference([sys.executable, '-c', f'print("[{n}]")']) for n in [1, 2]]
         payload = [b'[1]\n', b'[2]\n']
         echo = [sys.executable, '-c', script]
@@ -154,9 +175,18 @@ class MeasurementTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / 'stream'
             source.write_bytes(b'payload')
-            argv = ['command', '--runs', '1', '--input', str(source),
-                    '--baseline', sys.executable, sys.executable, '-c',
-                    'import sys; sys.exit(sys.stdin.buffer.read() != b"payload")']
+            argv = [
+                'command',
+                '--runs',
+                '1',
+                '--input',
+                str(source),
+                '--baseline',
+                sys.executable,
+                sys.executable,
+                '-c',
+                'import sys; sys.exit(sys.stdin.buffer.read() != b"payload")',
+            ]
             with patch.object(sys, 'argv', argv), patch('builtins.print') as output:
                 command.main()
             self.assertEqual(output.call_count, 2)

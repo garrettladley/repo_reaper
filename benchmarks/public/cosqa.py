@@ -1,7 +1,7 @@
 """Prepare and score a local CoSQA retrieval split, using only the standard library.
 
-    python3 -m benchmarks.public.cosqa prepare code_idx_map.txt cosqa-retrieval-dev-500.json OUT --split dev
-    python3 -m benchmarks.public.cosqa score OUT RUN.jsonl
+    uv run --locked -m benchmarks.public.cosqa prepare code_idx_map.txt cosqa-retrieval-dev-500.json OUT --split dev
+    uv run --locked -m benchmarks.public.cosqa score OUT RUN.jsonl
 
 The map is a JSON object from raw code to snippet ID. The query array supplies
 idx, doc, code, retrieval_idx and label=1. Equivalent .jsonl files use {id, code}
@@ -19,16 +19,17 @@ JSON object mapping filenames to {sha256, ...} to recover a specific layout.
 Otherwise filenames follow source digest order, independent of labels. Keep
 the supplied query order or pass --order with a JSON array of all query IDs.
 """
+
 import argparse
-from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
 import json
-from pathlib import Path
 import re
 import tempfile
-from typing import Literal, Optional, TypedDict
+from collections import Counter
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from pathlib import Path
+from typing import Literal, TypedDict
 
-from benchmarks.common.data import decode, json_sha256, sha256
+from benchmarks.common.data import decode, is_json_object, json_sha256, sha256
 
 Split = Literal['dev', 'test', 'sample']
 # Pins for the source ID to byte digest map and the development queries and
@@ -66,7 +67,7 @@ class Receipt(TypedDict):
 class Rank(TypedDict):
     id: str
     status: str
-    rank: Optional[int]
+    rank: int | None
 
 
 class RequiredSummary(TypedDict):
@@ -88,12 +89,12 @@ class Args(argparse.Namespace):
     code_map: Path
     questions: Path
     output: Path
-    manifest: Optional[Path]
-    order: Optional[Path]
+    manifest: Path | None
+    order: Path | None
     split: Split
-    repeat: Optional[int]
+    repeat: int | None
     run: Path
-    rows: Optional[Path]
+    rows: Path | None
 
 
 def unique(pairs: Iterable[tuple[str, object]]) -> JsonObject:
@@ -110,7 +111,7 @@ def jsonl(path: Path) -> Iterator[JsonObject]:
         for number, line in enumerate(stream, 1):
             try:
                 row: object = json.loads(line, object_pairs_hook=unique)
-                if not isinstance(row, dict):
+                if not is_json_object(row):
                     raise ValueError('expected a JSON object')
             except ValueError as error:
                 raise ValueError(f'{path}:{number}: {error}') from error
@@ -138,7 +139,7 @@ def snippet_id(value: object) -> str:
 def snippets(data: object) -> tuple[dict[str, bytes], dict[str, str]]:
     """Return the source bytes by digest and the digests by snippet ID."""
     if isinstance(data, dict):
-        data = [dict(code=code, id=ident) for code, ident in data.items()]
+        data = [{'code': code, 'id': ident} for code, ident in data.items()]
     rows = decode(list[JsonObject], data, 'snippet map')
     if not rows:
         raise ValueError('empty snippet map')
@@ -170,8 +171,7 @@ def filenames(manifest: Manifest) -> dict[str, str]:
     return names
 
 
-def questions(data: object, ids: Mapping[str, str],
-              names: Mapping[str, str]) -> tuple[dict[str, str], dict[str, str]]:
+def questions(data: object, ids: Mapping[str, str], names: Mapping[str, str]) -> tuple[dict[str, str], dict[str, str]]:
     """Return the query text and the target filename for each question ID."""
     rows = decode(list[JsonObject], data, 'questions')
     if not rows:
@@ -187,7 +187,7 @@ def questions(data: object, ids: Mapping[str, str],
             raise ValueError(f'duplicate query ID {ident!r}')
         if 'label' in row and (type(row['label']) is not int or row['label'] != 1):
             raise ValueError(f'expected one positive label for {ident}')
-        targets: set[Optional[str]] = set()
+        targets: set[str | None] = set()
         if 'code' in row:
             targets.add(sha256(text(row['code'])))
         if 'retrieval_idx' in row:
@@ -205,7 +205,7 @@ def questions(data: object, ids: Mapping[str, str],
     return queries, labels
 
 
-def panel(queries: Iterable[str], repeat: Optional[int] = None) -> list[str]:
+def panel(queries: Iterable[str], repeat: int | None = None) -> list[str]:
     """Select by ID alone. Round -1 is preparation, rounds 0 through 5 are warm."""
     selected = sorted(queries, key=sha256)[:60]
     if repeat is None:
@@ -215,9 +215,9 @@ def panel(queries: Iterable[str], repeat: Optional[int] = None) -> list[str]:
     return sorted(selected, key=lambda q: sha256(f'{repeat}/{q}'))
 
 
-def fingerprint(manifest: Manifest, queries: Mapping[str, str], labels: Mapping[str, str],
-                split: Split) -> Receipt:
+def fingerprint(manifest: Manifest, queries: Mapping[str, str], labels: Mapping[str, str], split: Split) -> Receipt:
     """Hash the prepared inputs and compare them with the pins for their split."""
+
     def sequence(items: Iterable[str]) -> str:
         return sha256('\n'.join(items))
 
@@ -230,20 +230,36 @@ def fingerprint(manifest: Manifest, queries: Mapping[str, str], labels: Mapping[
         answers = {q: [queries[q], manifest[labels[q]]['sha256']] for q in queries}
         if json_sha256(answers) != DEV:
             raise ValueError('unexpected development questions or answers')
-    return dict(split=split, files=len(manifest), queries=len(queries),
-                distinct_targets=len(set(labels.values())), manifest_sha256=manifest_hash,
-                queries_sha256=json_sha256(list(queries.items())), labels_sha256=json_sha256(labels),
-                matching_test_order=sequence(queries) == QUERY_ORDER,
-                matching_manifest=manifest_hash == MANIFEST)
+    return {
+        'split': split,
+        'files': len(manifest),
+        'queries': len(queries),
+        'distinct_targets': len(set(labels.values())),
+        'manifest_sha256': manifest_hash,
+        'queries_sha256': json_sha256(list(queries.items())),
+        'labels_sha256': json_sha256(labels),
+        'matching_test_order': sequence(queries) == QUERY_ORDER,
+        'matching_manifest': manifest_hash == MANIFEST,
+    }
 
 
-def prepare(code_map: Path, test: Path, output: Path, *, manifest: Optional[Path] = None,
-            order: Optional[Sequence[str]] = None, split: Split = 'test') -> Receipt:
+def prepare(
+    code_map: Path,
+    test: Path,
+    output: Path,
+    *,
+    manifest: Path | None = None,
+    order: Sequence[str] | None = None,
+    split: Split = 'test',
+) -> Receipt:
     sources, ids = snippets(read(code_map))
     if split != 'sample' and (len(sources) != 6267 or json_sha256(ids) != CODE_MAP):
         raise ValueError('expected the 6,267 original snippets (use --split sample for fixtures)')
-    files = (decode(Manifest, read(manifest), 'manifest') if manifest is not None else
-             {f'{i:06}.py': SnippetFile(sha256=key) for i, key in enumerate(sorted(sources))})
+    files = (
+        decode(Manifest, read(manifest), 'manifest')
+        if manifest is not None
+        else {f'{i:06}.py': SnippetFile(sha256=key) for i, key in enumerate(sorted(sources))}
+    )
     names = filenames(files)
     if names.keys() != sources.keys():
         raise ValueError('manifest and code map disagree')
@@ -263,8 +279,15 @@ def prepare(code_map: Path, test: Path, output: Path, *, manifest: Optional[Path
     return receipt
 
 
-def write_bundle(output: Path, names: Mapping[str, str], sources: Mapping[str, bytes], queries: Mapping[str, str],
-                 files: Manifest, labels: Mapping[str, str], receipt: Receipt) -> None:
+def write_bundle(
+    output: Path,
+    names: Mapping[str, str],
+    sources: Mapping[str, bytes],
+    queries: Mapping[str, str],
+    files: Manifest,
+    labels: Mapping[str, str],
+    receipt: Receipt,
+) -> None:
     corpus = output / 'corpus'
     corpus.mkdir()
     for key, name in names.items():
@@ -272,7 +295,7 @@ def write_bundle(output: Path, names: Mapping[str, str], sources: Mapping[str, b
             stream.write(sources[key])
     with (output / 'queries.jsonl').open('w', encoding='utf8') as stream:
         for ident, query in queries.items():
-            print(json.dumps(dict(id=ident, query=query)), file=stream)
+            print(json.dumps({'id': ident, 'query': query}), file=stream)
     for name, data in [('manifest', files), ('labels', labels), ('receipt', receipt)]:
         (output / f'{name}.json').write_text(json.dumps(data) + '\n', encoding='utf8')
 
@@ -294,14 +317,17 @@ def verify(output: Path) -> tuple[Manifest, dict[str, str], dict[str, str]]:
     queries = {text(row['id']): text(row['query']) for row in rows}
     labels = decode(dict[str, str], read(output / 'labels.json'), 'labels')
     receipt = decode(Receipt, read(output / 'receipt.json'), 'receipt')
-    if (len(rows) != len(queries) or queries.keys() != labels.keys()
-            or not set(labels.values()) <= manifest.keys()
-            or fingerprint(manifest, queries, labels, receipt['split']) != receipt):
+    if (
+        len(rows) != len(queries)
+        or queries.keys() != labels.keys()
+        or not set(labels.values()) <= manifest.keys()
+        or fingerprint(manifest, queries, labels, receipt['split']) != receipt
+    ):
         raise ValueError('prepared inputs changed')
     return manifest, queries, labels
 
 
-def rank(paths: object, target: str, files: Manifest, corpus: Path) -> Optional[int]:
+def rank(paths: object, target: str, files: Manifest, corpus: Path) -> int | None:
     """Rank distinct files in their first-seen order, checking the entire output."""
     seen: set[str] = set()
     first = None
@@ -326,8 +352,9 @@ def score(output: Path, predictions: Iterable[JsonObject]) -> tuple[Summary, lis
         ident = text(row['id'])
         if ident in results or ident not in queries:
             raise ValueError(f'duplicate or unknown prediction ID {ident!r}')
-        if (row.get('query', queries[ident]) != queries[ident]
-                or 'query_sha256' in row and row['query_sha256'] != sha256(queries[ident])):
+        if row.get('query', queries[ident]) != queries[ident] or (
+            'query_sha256' in row and row['query_sha256'] != sha256(queries[ident])
+        ):
             raise ValueError(f'changed query for {ident}')
         status = text(row.get('status', 'complete'))
         if status not in ('complete', 'error', 'timeout'):
@@ -345,14 +372,20 @@ def score(output: Path, predictions: Iterable[JsonObject]) -> tuple[Summary, lis
     def hit(k: int) -> float:
         return sum(r <= k for r in ranks) / n
 
-    return Summary(n=n, statuses=dict(statuses), errors=n - statuses['complete'],
-                   mrr10=sum(1 / r for r in ranks if r <= 10) / n,
-                   hit1=hit(1), hit5=hit(5), hit10=hit(10), hit100=hit(100)), rows
+    return Summary(
+        n=n,
+        statuses=dict(statuses),
+        errors=n - statuses['complete'],
+        mrr10=sum(1 / r for r in ranks if r <= 10) / n,
+        hit1=hit(1),
+        hit5=hit(5),
+        hit10=hit(10),
+        hit100=hit(100),
+    ), rows
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
     build = commands.add_parser('prepare')
     build.add_argument('code_map', type=Path)
@@ -372,12 +405,22 @@ def main() -> None:
     try:
         if args.command == 'prepare':
             order = decode(list[str], read(args.order), 'order') if args.order else None
-            print(json.dumps(prepare(args.code_map, args.questions, args.output, manifest=args.manifest,
-                                     order=order, split=args.split)))
+            print(
+                json.dumps(
+                    prepare(
+                        args.code_map,
+                        args.questions,
+                        args.output,
+                        manifest=args.manifest,
+                        order=order,
+                        split=args.split,
+                    )
+                )
+            )
         elif args.command == 'panel':
             _, queries, _ = verify(args.output)
             for ident in panel(queries, args.repeat):
-                print(json.dumps(dict(id=ident, query=queries[ident])))
+                print(json.dumps({'id': ident, 'query': queries[ident]}))
         else:
             summary, rows = score(args.output, jsonl(args.run))
             if args.rows:

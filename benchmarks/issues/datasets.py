@@ -3,13 +3,15 @@
 Read benchmark records and Git blobs as data. No build, solution, verifier,
 repository hook or environment setup from a benchmark is executed.
 """
-from collections.abc import Iterator, Set
+
 import itertools
-from pathlib import Path
 import re
 import subprocess
 import tempfile
-from typing import TYPE_CHECKING, TypeVar
+from collections.abc import Iterator
+from collections.abc import Set as AbstractSet
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 from benchmarks.common.data import checksums, decode, file_sha256
 from benchmarks.issues.models import SampleMode, Suite, Task
@@ -18,7 +20,6 @@ from benchmarks.issues.sampling import cohort, panel
 if TYPE_CHECKING:
     from duckdb import DuckDBPyConnection
 
-T = TypeVar('T')
 LIVE = ('SWE-bench-Live/MultiLang', 'dd79647e74fd1db6297b636edbed3a528bf0ef05')
 LANGUAGES = ('c', 'cpp', 'cs', 'go', 'java', 'js', 'rust', 'ts')
 KOTLIN = '5558009c15c1b2c316104f04258f18b7df4753a3'
@@ -50,16 +51,19 @@ def parquet(cache: Path, name: str, fetch: bool) -> str:
     return str(path)
 
 
-def query(db: 'DuckDBPyConnection', kind: type[T], sql: str, *args: str) -> T:
+def query[T](db: DuckDBPyConnection, kind: type[T], sql: str, *args: str) -> T:
     return decode(kind, db.execute(sql, args).fetchall())
 
 
 def task(dataset: str, repo: str, ident: str, base: str, issue: str) -> Task:
-    if (not re.fullmatch(r'[\w.-]+/[\w.-]+', repo, flags=re.ASCII)
-            or any(part in ('.', '..') for part in repo.split('/'))
-            or not re.fullmatch('[a-zA-Z0-9_.-]+', ident)
-            or not re.fullmatch('[0-9a-f]{40}', base)
-            or not issue.strip() or '\0' in issue):
+    if (
+        not re.fullmatch(r'[\w.-]+/[\w.-]+', repo, flags=re.ASCII)
+        or any(part in ('.', '..') for part in repo.split('/'))
+        or not re.fullmatch('[a-zA-Z0-9_.-]+', ident)
+        or not re.fullmatch('[0-9a-f]{40}', base)
+        or not issue.strip()
+        or '\0' in issue
+    ):
         raise ValueError(f'invalid task metadata for {ident!r}')
     return Task(dataset=dataset, repo=repo, id=ident, base=base, issue=issue)
 
@@ -71,11 +75,15 @@ def extra_task(dataset: str, repo: str, ident: str, base: str, issue: str, langu
     return result
 
 
-def swe(db: 'DuckDBPyConnection', cache: Path, fetch: bool, sample: SampleMode) -> Iterator[Task]:
+def swe(db: DuckDBPyConnection, cache: Path, fetch: bool, sample: SampleMode) -> Iterator[Task]:
     for name in ('verified', 'multi'):
-        rows = query(db, list[tuple[str, str, str, str, str]],
-                     'SELECT repo, instance_id, base_commit, problem_statement, patch '
-                     'FROM read_parquet(?) ORDER BY repo, instance_id', parquet(cache, name, fetch))
+        rows = query(
+            db,
+            list[tuple[str, str, str, str, str]],
+            'SELECT repo, instance_id, base_commit, problem_statement, patch '
+            'FROM read_parquet(?) ORDER BY repo, instance_id',
+            parquet(cache, name, fetch),
+        )
         for _, group in itertools.groupby(rows, key=lambda row: row[0]):
             tasks = []
             for repo, ident, base, issue, patch in group:
@@ -89,15 +97,27 @@ def kotlin(cache: Path, fetch: bool) -> Iterator[Task]:
     git = ['git', '-C', str(path)]
     if fetch and not path.exists():
         subprocess.run(['git', 'init', '--bare', '-q', path], check=True)
-    if fetch and subprocess.run([*git, 'cat-file', '-e', KOTLIN], stderr=subprocess.DEVNULL).returncode:
+    if fetch and subprocess.run([*git, 'cat-file', '-e', KOTLIN], stderr=subprocess.DEVNULL, check=False).returncode:
         # The environment images and large archives are unnecessary.
-        subprocess.run([*git, '-c', 'fetch.fsckObjects=true', '-c', 'pack.threads=1', 'fetch',
-                        '-q', '--no-tags', '--depth=1', '--filter=blob:limit=262144',
-                        'https://github.com/Kotlin/kotlin-swe-bench.git',
-                        KOTLIN + ':refs/tasks/collection'], check=True)
+        subprocess.run(
+            [
+                *git,
+                '-c',
+                'fetch.fsckObjects=true',
+                '-c',
+                'pack.threads=1',
+                'fetch',
+                '-q',
+                '--no-tags',
+                '--depth=1',
+                '--filter=blob:limit=262144',
+                'https://github.com/Kotlin/kotlin-swe-bench.git',
+                KOTLIN + ':refs/tasks/collection',
+            ],
+            check=True,
+        )
     root = 'tasks/benchmark_2.0'
-    entries = subprocess.check_output([*git, 'ls-tree', '--name-only', f'{KOTLIN}:{root}'],
-                                      text=True).splitlines()
+    entries = subprocess.check_output([*git, 'ls-tree', '--name-only', f'{KOTLIN}:{root}'], text=True).splitlines()
     if len(entries) != 71:
         raise ValueError('incomplete Kotlin benchmark')
 
@@ -106,40 +126,53 @@ def kotlin(cache: Path, fetch: bool) -> Iterator[Task]:
 
     for entry in entries:
         # Parse only the literal provenance fields from the pinned release.
-        repo, = re.findall(r'^repository_url = "https://github.com/([^"]+)"$', read(entry, 'task.toml'), re.M)
-        base, = re.findall(r'^git checkout ([a-f0-9]{40})$', read(entry, 'environment/debug/prepare.sh'), re.M)
+        (repo,) = re.findall(r'^repository_url = "https://github.com/([^"]+)"$', read(entry, 'task.toml'), re.MULTILINE)
+        (base,) = re.findall(
+            r'^git checkout ([a-f0-9]{40})$', read(entry, 'environment/debug/prepare.sh'), re.MULTILINE
+        )
         result = extra_task('kotlin', repo, entry, base, read(entry, 'instruction.md'), 'kotlin')
         result['patch'] = read(entry, 'solution/fix.patch')
         yield result
 
 
-def fixes(db: 'DuckDBPyConnection', cache: Path, fetch: bool, name: str) -> Iterator[Task]:
+def fixes(db: DuckDBPyConnection, cache: Path, fetch: bool, name: str) -> Iterator[Task]:
     # Only the Pro table has a language column. The others are split by language.
     column, args = ('repo_language', []) if name == 'pro' else ('?', [name.split('-')[1]])
     for repo, ident, base, issue, patch, language in query(
-            db, list[tuple[str, str, str, str, str, str]],
-            f'SELECT repo, instance_id, base_commit, problem_statement, patch, {column} FROM read_parquet(?)',
-            *args, parquet(cache, name, fetch)):
+        db,
+        list[tuple[str, str, str, str, str, str]],
+        f'SELECT repo, instance_id, base_commit, problem_statement, patch, {column} FROM read_parquet(?)',
+        *args,
+        parquet(cache, name, fetch),
+    ):
         result = extra_task(name, repo, ident, base, issue, language)
         result['patch'] = patch
         yield result
 
 
-def fix_panel(db: 'DuckDBPyConnection', cache: Path, fetch: bool, sample: SampleMode,
-              excluded: Set[str]) -> Iterator[Task]:
+def fix_panel(
+    db: DuckDBPyConnection, cache: Path, fetch: bool, sample: SampleMode, excluded: AbstractSet[str]
+) -> Iterator[Task]:
     # A repository with a Q&A task belongs exclusively to that panel.
-    atlas = query(db, list[tuple[str]], 'SELECT DISTINCT lower(repository_url) FROM read_parquet(?)',
-                  parquet(cache, 'atlas', fetch))
+    atlas = query(
+        db,
+        list[tuple[str]],
+        'SELECT DISTINCT lower(repository_url) FROM read_parquet(?)',
+        parquet(cache, 'atlas', fetch),
+    )
     names = ['pro', *('live-' + lang for lang in LANGUAGES)]
     sources = [('kotlin', kotlin(cache, fetch)), *((name, fixes(db, cache, fetch, name)) for name in names)]
-    yield from panel(sources, excluded | {repo for repo, in atlas}, sample)
+    yield from panel(sources, excluded | {repo for (repo,) in atlas}, sample)
 
 
-def qa(db: 'DuckDBPyConnection', cache: Path, fetch: bool, excluded: Set[str]) -> Iterator[Task]:
+def qa(db: DuckDBPyConnection, cache: Path, fetch: bool, excluded: AbstractSet[str]) -> Iterator[Task]:
     for repo, ident, base, prompt, language, answer in query(
-            db, list[tuple[str, str, str, str, str, str]],
-            'SELECT repository_url, task_id, repository_base_commit, prompt, language, reference_answer '
-            'FROM read_parquet(?) ORDER BY repository_url, task_id', parquet(cache, 'atlas', fetch)):
+        db,
+        list[tuple[str, str, str, str, str, str]],
+        'SELECT repository_url, task_id, repository_base_commit, prompt, language, reference_answer '
+        'FROM read_parquet(?) ORDER BY repository_url, task_id',
+        parquet(cache, 'atlas', fetch),
+    ):
         if repo.lower() not in excluded:
             result = extra_task('atlas', repo, ident, base, prompt, language)
             result['answer'] = answer

@@ -1,8 +1,8 @@
 import math
-from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from pathlib import Path
 
 from benchmarks.common.data import decode
 from benchmarks.common.metrics import metrics
@@ -64,16 +64,31 @@ diff --git a/new b/new
             summarize({'task': issue_row({'issue': []})}, {})
 
     def test_probe_comparisons_require_identical_issue_and_transport(self) -> None:
-        row = changed(issue_row({'agent': ['a'], 'count': []}), mode='agent', query_hash='new', issue_hash='issue',
-                      context=3, transport='paths', rg_seconds=0.2, rerank_seconds=0.8, candidate_counts=[1])
+        row = changed(
+            issue_row({'agent': ['a'], 'count': []}),
+            mode='agent',
+            query_hash='new',
+            issue_hash='issue',
+            context=3,
+            transport='paths',
+            rg_seconds=0.2,
+            rerank_seconds=0.8,
+            candidate_counts=[1],
+        )
         old = changed(row, query_hash='old')
         with self.assertRaises(ValueError):
             summarize({'x': row}, {'x': old})
         result = summarize({'x': row}, {'x': old}, compare_probes=True)
         self.assertEqual(result['changed_sessions'], 1)
         changes: list[dict[str, object]] = [
-            dict(context=2), dict(transport='lines'), dict(issue_hash='other'), dict(mode='run'),
-            dict(issue_hash=None), dict(base='other'), dict(corpus_policy='other')]
+            {'context': 2},
+            {'transport': 'lines'},
+            {'issue_hash': 'other'},
+            {'mode': 'run'},
+            {'issue_hash': None},
+            {'base': 'other'},
+            {'corpus_policy': 'other'},
+        ]
         for change in changes:
             with self.assertRaises(ValueError):
                 summarize({'x': row}, {'x': changed(old, **change)}, compare_probes=True)
@@ -81,13 +96,15 @@ diff --git a/new b/new
     def test_edit_recall_pairs_spans_and_checks_labels_and_budget(self) -> None:
         def sample(line: int) -> Row:
             span = Span(start=line, end=line, start_byte=line, end_byte=line + 1)
-            return changed(issue_row({'issue': ['a']}), edits={'a': [(1, 2)]}, lines=21,
-                           windows={'issue': {'rr': [span]}})
+            return changed(
+                issue_row({'issue': ['a']}), edits={'a': [(1, 2)]}, lines=21, windows={'issue': {'rr': [span]}}
+            )
+
         rows, old = {'x': sample(2)}, {'x': sample(3)}
         result = decode(dict[str, object], summarize(rows, old)['passages']['queries']['issue']['rr_vs_baseline'])
         self.assertEqual(result['edit_recall_delta_ci95'], [1, 1])
         self.assertEqual((result['wins'], result['losses']), (1, 0))
-        changes: list[dict[str, object]] = [dict(lines=20), dict(edits={'a': [(2, 3)]})]
+        changes: list[dict[str, object]] = [{'lines': 20}, {'edits': {'a': [(2, 3)]}}]
         for change in changes:
             with self.assertRaises(ValueError):
                 summarize(rows, {'x': changed(sample(3), **change)})
@@ -97,7 +114,7 @@ diff --git a/new b/new
         summary = summarize(shared, old, compare_allocation=True)['passages']['queries']['issue']
         self.assertEqual(summary['short_rankings'], 1)
         self.assertEqual(decode(dict[str, object], summary['baseline'])['edit_recall'], 0)
-        changes = [dict(lines=22), dict(ranked={'issue': ['b']})]
+        changes = [{'lines': 22}, {'ranked': {'issue': ['b']}}]
         for change in changes:
             with self.assertRaises(ValueError):
                 summarize(shared, {'x': changed(sample(3), **change)}, compare_allocation=True)
@@ -111,6 +128,7 @@ diff --git a/new b/new
     def test_repo_weighting_and_pairing_by_task_id(self) -> None:
         def case(repo: str, ranking: list[str]) -> Row:
             return issue_row({'issue': ranking}, repo)
+
         rows = {'one': case('big', ['a']), 'two': case('big', ['a']), 'three': case('small', [])}
         baseline = {key: case(rows[key]['repo'], []) for key in reversed(rows)}
         summary = summarize(rows, baseline, 1)['queries']['issue']

@@ -1,4 +1,5 @@
 """Argument types and defaults shared by the command-line entry points."""
+
 import argparse
 from pathlib import Path
 

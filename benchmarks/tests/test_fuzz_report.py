@@ -1,11 +1,11 @@
 import contextlib
 import io
 import json
-from pathlib import Path
 import shlex
 import tempfile
-from typing import Optional
 import unittest
+from pathlib import Path
+from typing import override
 from unittest import mock
 
 from benchmarks.common.data import decode
@@ -17,26 +17,67 @@ Fields = dict[str, object]
 
 
 def timing(stage: str = 'rank', ns: int = 1000, growth: float = 1.0) -> Fields:
-    return dict(stage=stage, small_units=1, large_units=4, small_ns=250, large_ns=ns, normalized_growth=growth,
-                votes=0, flagged=False)
+    return {
+        'stage': stage,
+        'small_units': 1,
+        'large_units': 4,
+        'small_ns': 250,
+        'large_ns': ns,
+        'normalized_growth': growth,
+        'votes': 0,
+        'flagged': False,
+    }
 
 
 def case(digest: str, suite: str = 'ir', **changes: object) -> Fields:
-    row: Fields = dict(suite=suite, seed=7, id=3, kind='phrase', language='rust', bytes=[1024, 4096], files=8,
-                       query_bytes=9, pattern_bytes=9, targets=2, ranked=4, regex_hits=2, mode='Lexical', k=10,
-                       deep=False, literal_ranks=[2] if suite == 'ir' else None, actions=[], samples=3,
-                       timings=[timing()], factor=2, floor_us=100, slow_us=10000, growth=[], slow=[],
-                       digest=digest)
+    row: Fields = {
+        'suite': suite,
+        'seed': 7,
+        'id': 3,
+        'kind': 'phrase',
+        'language': 'rust',
+        'bytes': [1024, 4096],
+        'files': 8,
+        'query_bytes': 9,
+        'pattern_bytes': 9,
+        'targets': 2,
+        'ranked': 4,
+        'regex_hits': 2,
+        'mode': 'Lexical',
+        'k': 10,
+        'deep': False,
+        'literal_ranks': [2] if suite == 'ir' else None,
+        'actions': [],
+        'samples': 3,
+        'timings': [timing()],
+        'factor': 2,
+        'floor_us': 100,
+        'slow_us': 10000,
+        'growth': [],
+        'slow': [],
+        'digest': digest,
+    }
     return {**row, **changes}
 
 
-def action(cumulative: tuple[float, float, float], issued: bool = True, first: Optional[int] = 1,
-           files: int = 2) -> Fields:
+def action(
+    cumulative: tuple[float, float, float], issued: bool = True, first: int | None = 1, files: int = 2
+) -> Fields:
     file, passage, line = cumulative
     hit = first is not None
-    return dict(mode='literal', issued=issued, files=files, first_relevant=first, precision=.5 * hit,
-                recall=.5 * hit, f1=.5 * hit, cumulative_recall=file, cumulative_span_recall=passage,
-                cumulative_focus_recall=line, distinct_files_seen=files)
+    return {
+        'mode': 'literal',
+        'issued': issued,
+        'files': files,
+        'first_relevant': first,
+        'precision': 0.5 * hit,
+        'recall': 0.5 * hit,
+        'f1': 0.5 * hit,
+        'cumulative_recall': file,
+        'cumulative_span_recall': passage,
+        'cumulative_focus_recall': line,
+        'distinct_files_seen': files,
+    }
 
 
 def checked(row: Fields) -> FuzzRow:
@@ -49,8 +90,8 @@ def index(*rows: Fields) -> dict[str, FuzzRow]:
     return {row['digest']: row for row in map(checked, rows)}
 
 
-def only_run(rows: list[Fields], baseline: Optional[list[Fields]] = None) -> Run:
-    run, = summarize(index(*rows), None if baseline is None else index(*baseline))['runs']
+def only_run(rows: list[Fields], baseline: list[Fields] | None = None) -> Run:
+    (run,) = summarize(index(*rows), None if baseline is None else index(*baseline))['runs']
     return run
 
 
@@ -67,6 +108,7 @@ def agent_quality(run: Run) -> AgentQuality:
 
 
 class FuzzReportTest(unittest.TestCase):
+    @override
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -93,8 +135,7 @@ class FuzzReportTest(unittest.TestCase):
         rows[9].update(kind='nested', growth=['rank'], capture='out dir/9.json')
         run = only_run(rows)
         rank = run['stages']['rank']
-        self.assertEqual((rank['cases'], rank['median_ns'], rank['p95_ns'], rank['max_ns']),
-                         (20, 10500, 19000, 20000))
+        self.assertEqual((rank['cases'], rank['median_ns'], rank['p95_ns'], rank['max_ns']), (20, 10500, 19000, 20000))
         self.assertEqual((rank['growth_alarms'], rank['slow_alarms'], run['alarm_cases']), (1, 0, 1))
         self.assertEqual(rank['worst']['id'], 20)
         self.assertEqual((rank['worst_alarm'] or rank['worst'])['id'], 10)
@@ -110,49 +151,64 @@ class FuzzReportTest(unittest.TestCase):
         old = case('b', mode='Ranked', timings=[timing('build')])
         del old['deep']
         command = fuzz_rows.replay(checked(old))
-        self.assertIn('--suite ir --seed 7 --start 3 --cases 1 --small 1024 --large 4096 --top-n 10 --fields',
-                      command)
+        self.assertIn('--suite ir --seed 7 --start 3 --cases 1 --small 1024 --large 4096 --top-n 10 --fields', command)
         self.assertTrue(command.endswith(' --deep'))
 
     def test_literal_scores_keep_misses_and_report_unscored_cases(self) -> None:
         old = case('old')
         del old['literal_ranks']
-        quality = ir_quality(only_run([case('hit'), case('miss', ranked=0, literal_ranks=[]),
-                                       case('none', targets=0, literal_ranks=[]), old]))
-        self.assertEqual((quality['cases'], quality['scored'], quality['unlabeled'], quality['unmeasured']),
-                         (4, 2, 1, 1))
-        self.assertEqual([quality['hit'], quality['mrr'], quality['precision'], quality['recall'], quality['f1']],
-                         [.5, .25, .125, .25, 1 / 6])
+        quality = ir_quality(
+            only_run(
+                [case('hit'), case('miss', ranked=0, literal_ranks=[]), case('none', targets=0, literal_ranks=[]), old]
+            )
+        )
+        self.assertEqual(
+            (quality['cases'], quality['scored'], quality['unlabeled'], quality['unmeasured']), (4, 2, 1, 1)
+        )
+        self.assertEqual(
+            [quality['hit'], quality['mrr'], quality['precision'], quality['recall'], quality['f1']],
+            [0.5, 0.25, 0.125, 0.25, 1 / 6],
+        )
 
     def test_unavailable_searches_are_neither_hits_nor_misses(self) -> None:
         unavailable = action((0, 0, 0), issued=False, first=None, files=0)
-        rows = [case('a', 'agent', actions=[action((.5, .5, 0)), action((1, 1, .5))]),
-                case('b', 'agent', actions=[action((0, 0, 0), first=None), unavailable])]
+        rows = [
+            case('a', 'agent', actions=[action((0.5, 0.5, 0)), action((1, 1, 0.5))]),
+            case('b', 'agent', actions=[action((0, 0, 0), first=None), unavailable]),
+        ]
         quality = agent_quality(only_run(rows))
         first, last = quality['steps']
         self.assertEqual((first['searches'], first['hits'], first['misses'], first['empty']), (2, 1, 1, 0))
         self.assertEqual((last['searches'], last['unavailable'], last['hits'], last['misses']), (1, 1, 1, 0))
-        self.assertEqual(last['per_search']['precision'], .5)
-        self.assertEqual(quality['issue'], dict(file=.25, passage=.25, line=0))
-        self.assertEqual(quality['final'], dict(file=.5, passage=.5, line=.25))
-        for credit in (dict(files=1), dict(first_relevant=1), dict(cumulative_recall=1)):
+        self.assertEqual(last['per_search']['precision'], 0.5)
+        self.assertEqual(quality['issue'], {'file': 0.25, 'passage': 0.25, 'line': 0})
+        self.assertEqual(quality['final'], {'file': 0.5, 'passage': 0.5, 'line': 0.25})
+        for credit in ({'files': 1}, {'first_relevant': 1}, {'cumulative_recall': 1}):
             row = case('b', 'agent', actions=[action((0, 0, 0), first=None), {**unavailable, **credit}])
             with self.subTest(credit), self.assertRaisesRegex(ValueError, 'not issued'):
                 checked(row)
 
     def test_shorter_episodes_stay_in_the_denominator(self) -> None:
-        quality = agent_quality(only_run([case('a', 'agent', actions=[action((0, 0, 0)), action((1, 1, 1))]),
-                                          case('b', 'agent', actions=[action((0, 0, 0))])]))
+        quality = agent_quality(
+            only_run(
+                [
+                    case('a', 'agent', actions=[action((0, 0, 0)), action((1, 1, 1))]),
+                    case('b', 'agent', actions=[action((0, 0, 0))]),
+                ]
+            )
+        )
         self.assertEqual(quality['steps'][1]['absent'], 1)
-        self.assertEqual(quality['final']['file'], .5)
+        self.assertEqual(quality['final']['file'], 0.5)
 
     def test_scripted_upper_bound_is_a_separate_run(self) -> None:
         old = action((1, 1, 0))
         del old['issued'], old['cumulative_focus_recall']
         rows = [case('new', 'agent', actions=[action((0, 0, 0), first=None)]), case('old', 'agent', actions=[old])]
         runs = summarize(index(*rows))['runs']
-        self.assertEqual([(run['settings']['gated'], agent_quality(run)['final']) for run in runs],
-                         [(True, dict(file=0, passage=0, line=0)), (False, dict(file=1, passage=1, line=None))])
+        self.assertEqual(
+            [(run['settings']['gated'], agent_quality(run)['final']) for run in runs],
+            [(True, {'file': 0, 'passage': 0, 'line': 0}), (False, {'file': 1, 'passage': 1, 'line': None})],
+        )
         output, error = self.run_main(self.write('runs', *rows))
         self.assertEqual(error, '')
         self.assertIn('Availability-gated cumulative recall', output)
@@ -174,8 +230,16 @@ class FuzzReportTest(unittest.TestCase):
         report = summarize(index(*rows), index(*baseline))
         change = report['runs'][0]['comparison']
         self.assertEqual(report['baseline_only'], 1)
-        self.assertEqual((change['matched'], change['current_only'], change['timed'], change['different_settings'],
-                          change['scored']), (2, 1, 1, 1, 2))
+        self.assertEqual(
+            (
+                change['matched'],
+                change['current_only'],
+                change['timed'],
+                change['different_settings'],
+                change['scored'],
+            ),
+            (2, 1, 1, 1, 2),
+        )
         self.assertEqual(change['stages']['rank']['median_ratio'], 3)
         self.assertEqual((change['quality']['mrr']['wins'], change['quality']['mrr']['losses']), (1, 0))
         untimed = only_run([case('same', timings=[])], baseline)['comparison']
@@ -192,8 +256,12 @@ class FuzzReportTest(unittest.TestCase):
         path.write_text(json.dumps(case('a')) + '\n{"suite":')
         with self.assertRaisesRegex(ValueError, 'runs:2: '):
             fuzz_rows.load(path)
-        invalid: list[Fields] = [dict(suite='agent'), dict(literal_ranks=[2, 1]), dict(literal_ranks=[5]),
-                                 dict(timings=[], slow=['rank'])]
+        invalid: list[Fields] = [
+            {'suite': 'agent'},
+            {'literal_ranks': [2, 1]},
+            {'literal_ranks': [5]},
+            {'timings': [], 'slow': ['rank']},
+        ]
         for changes in invalid:
             with self.subTest(changes), self.assertRaises(ValueError):
                 checked({**case('a'), **changes})

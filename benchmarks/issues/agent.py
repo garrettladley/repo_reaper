@@ -1,11 +1,12 @@
 """Rank actual ripgrep output for a sequence of fixed strings under a fixed context budget."""
-from collections import Counter
-from collections.abc import Sequence
-from pathlib import Path
+
 import subprocess
 import tempfile
 import time
-from typing import IO, Optional, TypedDict
+from collections import Counter
+from collections.abc import Sequence
+from pathlib import Path
+from typing import IO, TypedDict
 
 from benchmarks.common.data import decode, parse_json
 from benchmarks.common.process import check_search
@@ -14,8 +15,7 @@ from benchmarks.issues.passages import Budget, budget_args, fixed_window, line_c
 from benchmarks.issues.queries import by_count
 
 CONTEXT = 3
-RG = ['rg', '--no-config', '--encoding', 'none', '--threads=2', '--no-ignore',
-      '--hidden', '--fixed-strings']
+RG = ['rg', '--no-config', '--encoding', 'none', '--threads=2', '--no-ignore', '--hidden', '--fixed-strings']
 
 
 class Excerpt(Span):
@@ -37,6 +37,7 @@ class MatchData(TypedDict):
 
 class Session(TypedDict):
     """Rankings, their excerpts and the cost of one replayed session."""
+
     ranked: dict[str, list[str]]
     candidates: int
     candidate_hits: int
@@ -47,23 +48,29 @@ class Session(TypedDict):
     input_bytes: int
     json_bytes: int
     count_rg_seconds: float
-    spans: dict[str, list[Optional[Span]]]
+    spans: dict[str, list[Span | None]]
 
 
 def suggest(binary: Path, issue: str, timeout: float) -> list[str]:
     """Ask the CLI for literals using only the raw issue."""
-    result = subprocess.run([str(binary), '--suggest', '--json', '-n3', '--', issue],
-                            stdout=subprocess.PIPE, timeout=timeout)
+    result = subprocess.run(
+        [str(binary), '--suggest', '--json', '-n3', '--', issue], stdout=subprocess.PIPE, timeout=timeout, check=False
+    )
     found = check_search(result, 'suggestion')
     words = parse_json(list[str], result.stdout)
-    if (len(words) > 3 or len(set(words)) != len(words) or bool(words) != found
-            or any(not word or len(word) > 64 or any(c in word for c in '\x00\r\n') for word in words)):
+    if (
+        len(words) > 3
+        or len(set(words)) != len(words)
+        or bool(words) != found
+        or any(not word or len(word) > 64 or any(c in word for c in '\x00\r\n') for word in words)
+    ):
         raise ValueError('invalid suggested search strings')
     return words
 
 
-def replay(root: Path, literals: Sequence[str], stream: IO[bytes],
-           timeout: float) -> tuple[list[str], list[int], float]:
+def replay(
+    root: Path, literals: Sequence[str], stream: IO[bytes], timeout: float
+) -> tuple[list[str], list[int], float]:
     """Execute one independent fixed-string command per literal without shell interpolation."""
     counts: Counter[str] = Counter()
     steps = []
@@ -71,7 +78,7 @@ def replay(root: Path, literals: Sequence[str], stream: IO[bytes],
     for word in literals:
         command = [*RG, '--json', '-C', str(CONTEXT), '-e', word, '.']
         start = time.perf_counter()
-        result = subprocess.run(command, cwd=root, stdout=stream, stderr=subprocess.PIPE, timeout=timeout)
+        result = subprocess.run(command, cwd=root, stdout=stream, stderr=subprocess.PIPE, timeout=timeout, check=False)
         seconds += time.perf_counter() - start
         check_search(result, 'rg')
         steps.append(stream.tell())
@@ -97,8 +104,9 @@ def path_stream(root: Path, literals: Sequence[str], stream: IO[bytes], timeout:
         return set(), 0.0
     flags = [arg for word in literals for arg in ('-e', word)]
     start = time.perf_counter()
-    result = subprocess.run([*RG, '-l', '-0', *flags, '.'], cwd=root, stdout=stream,
-                            stderr=subprocess.PIPE, timeout=timeout)
+    result = subprocess.run(
+        [*RG, '-l', '-0', *flags, '.'], cwd=root, stdout=stream, stderr=subprocess.PIPE, timeout=timeout, check=False
+    )
     elapsed = time.perf_counter() - start
     found = check_search(result, 'rg')
     stream.seek(0)
@@ -109,9 +117,9 @@ def path_stream(root: Path, literals: Sequence[str], stream: IO[bytes], timeout:
     return {name.decode().removeprefix('./') for name in names}, elapsed
 
 
-def check_excerpts(root: Path, rows: list[dict[str, object]], budget: Budget) -> list[Optional[Span]]:
+def check_excerpts(root: Path, rows: list[dict[str, object]], budget: Budget) -> list[Span | None]:
     """Check each excerpt against its source file and the remaining line budget."""
-    spans: list[Optional[Span]] = []
+    spans: list[Span | None] = []
     for row in rows:
         width = budget.limit()
         if not width:
@@ -124,14 +132,13 @@ def check_excerpts(root: Path, rows: list[dict[str, object]], budget: Budget) ->
         text = (root / decode(Hit, row)['path']).read_bytes()
         validate(text, hit, width)
         budget.consume(line_count(hit))
-        if text[hit['start_byte']:hit['end_byte']].decode() != hit['content']:
+        if text[hit['start_byte'] : hit['end_byte']].decode() != hit['content']:
             raise ValueError('reranker returned incorrect content')
-        spans.append(Span(start=hit['start'], end=hit['end'],
-                          start_byte=hit['start_byte'], end_byte=hit['end_byte']))
+        spans.append(Span(start=hit['start'], end=hit['end'], start_byte=hit['start_byte'], end_byte=hit['end_byte']))
     return spans
 
 
-def count_excerpts(root: Path, paths: Sequence[str], literals: Sequence[str], budget: Budget) -> list[Optional[Span]]:
+def count_excerpts(root: Path, paths: Sequence[str], literals: Sequence[str], budget: Budget) -> list[Span | None]:
     """A raw fixed-string search starts with a single match plus its context."""
     spans = []
     for path in paths:
@@ -159,10 +166,21 @@ def evaluate(job: RunConfig, root: Path, issue: str, literals: Sequence[str], re
             flag = '--paths0'
         input_bytes = stream.seek(0, 2)
         stream.seek(0)
-        command = [str(job.binary.resolve()), flag, '--json', *budget_args(job.lines, job.context_lines),
-                   '--top-n', '10', *(['--ranking-algorithm', job.algo] if job.algo else []), '--', issue]
+        command = [
+            str(job.binary.resolve()),
+            flag,
+            '--json',
+            *budget_args(job.lines, job.context_lines),
+            '--top-n',
+            '10',
+            *(['--ranking-algorithm', job.algo] if job.algo is not None else []),
+            '--',
+            issue,
+        ]
         start = time.perf_counter()
-        result = subprocess.run(command, cwd=root, stdin=stream, stdout=subprocess.PIPE, timeout=job.timeout)
+        result = subprocess.run(
+            command, cwd=root, stdin=stream, stdout=subprocess.PIPE, timeout=job.timeout, check=False
+        )
         rerank_seconds = time.perf_counter() - start
     found = check_search(result, 'pipeline')
     hits = parse_json(list[dict[str, object]], result.stdout)
@@ -172,11 +190,19 @@ def evaluate(job: RunConfig, root: Path, issue: str, literals: Sequence[str], re
     if len(paths) > 10 or len(paths) != len(set(paths)) or not set(paths).issubset(candidates):
         raise ValueError('reranking introduced duplicate, extra or unknown candidates')
     top = candidates[:10]
-    return dict(
-        ranked={'agent': paths, 'count': top},
-        spans={'agent': check_excerpts(root, hits, Budget(len(hits), job.lines, job.context_lines)),
-               'count': count_excerpts(root, top, literals, Budget(len(top), job.lines, job.context_lines))},
-        candidates=len(candidates), candidate_hits=len(set(candidates) & relevant.keys()),
-        seconds=rg_seconds + rerank_seconds, rg_seconds=rg_seconds, rerank_seconds=rerank_seconds,
-        candidate_counts=cumulative, input_bytes=input_bytes, json_bytes=json_bytes,
-        count_rg_seconds=count_seconds)
+    return {
+        'ranked': {'agent': paths, 'count': top},
+        'spans': {
+            'agent': check_excerpts(root, hits, Budget(len(hits), job.lines, job.context_lines)),
+            'count': count_excerpts(root, top, literals, Budget(len(top), job.lines, job.context_lines)),
+        },
+        'candidates': len(candidates),
+        'candidate_hits': len(set(candidates) & relevant.keys()),
+        'seconds': rg_seconds + rerank_seconds,
+        'rg_seconds': rg_seconds,
+        'rerank_seconds': rerank_seconds,
+        'candidate_counts': cumulative,
+        'input_bytes': input_bytes,
+        'json_bytes': json_bytes,
+        'count_rg_seconds': count_seconds,
+    }

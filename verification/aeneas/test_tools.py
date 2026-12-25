@@ -1,9 +1,10 @@
 import hashlib
-from pathlib import Path
 import sys
 import tarfile
 import tempfile
 import unittest
+from pathlib import Path
+from typing import override
 
 from verification.aeneas.tools import AENEAS_RELEASE, HERE, attempt, fetch, mathlib_imports, run, tool_environment
 
@@ -31,6 +32,7 @@ class CommandTest(unittest.TestCase):
 
 
 class FetchTest(unittest.TestCase):
+    @override
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -43,6 +45,7 @@ class FetchTest(unittest.TestCase):
         self.dest.mkdir()
         (self.dest / 'stale').touch()
 
+    @override
     def tearDown(self) -> None:
         self.assertCountEqual(self.work.iterdir(), [self.work / 'tool', self.archive, self.dest])
 
@@ -58,11 +61,11 @@ class FetchTest(unittest.TestCase):
 
 class ImportTest(unittest.TestCase):
     def test_every_import_form_counts(self) -> None:
-        source = '''\
+        source = """\
 import Mathlib.Data.Nat
 public import Mathlib.A
 public meta import all Mathlib.B_1
 import Aeneas.Std
 -- import Mathlib.Comment
-'''
+"""
         self.assertEqual(mathlib_imports(source), {'Mathlib.Data.Nat', 'Mathlib.A', 'Mathlib.B_1'})

@@ -1,13 +1,14 @@
 """Build paired release binaries. Train on a separate, deterministic synthetic tree."""
+
 import argparse
-from collections.abc import Iterator, Mapping, Sequence
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import time
-from typing import NamedTuple, Optional
+from collections.abc import Iterator, Mapping, Sequence
+from pathlib import Path
+from typing import NamedTuple
 
 from benchmarks.common.data import encode_jsonl, file_sha256, parse_json, sha256
 from benchmarks.generated.fixture import Fixture, load_fixture, patterns
@@ -19,6 +20,7 @@ Replies = dict[str, list[str]]
 
 class Request(NamedTuple):
     """Workload arguments, input bytes and the expected number of JSON responses."""
+
     name: str
     args: list[str]
     data: bytes = b''
@@ -28,7 +30,7 @@ class Request(NamedTuple):
 class Args(argparse.Namespace):
     work: Path
     build_dir: Path
-    profdata: Optional[Path]
+    profdata: Path | None
     scale: str
     minimal: bool
 
@@ -61,10 +63,18 @@ def requests(fixture: Fixture, index: Path) -> Iterator[Request]:
 def exercise(binary: Path, fixture: Fixture, cache: Path, env: Mapping[str, str]) -> dict[str, str]:
     """Run every workload and return a digest of each output."""
     binary, cache = binary.resolve(), cache.resolve()
-    results, replies = {}, {}
+    results: dict[str, str] = {}
+    replies: Replies = {}
     for name, args, data, expected in requests(fixture, cache):
-        proc = subprocess.run([str(binary), *args], input=data, cwd=fixture['local_root'],
-                              env=env, stdout=subprocess.PIPE, check=True, timeout=180)
+        proc = subprocess.run(
+            [str(binary), *args],
+            input=data,
+            cwd=fixture['local_root'],
+            env=env,
+            stdout=subprocess.PIPE,
+            check=True,
+            timeout=180,
+        )
         responses = proc.stdout.splitlines()
         if len(responses) != expected or not all(parse_json(list[object], row) for row in responses):
             raise ValueError(f'invalid response to {name}')
@@ -76,7 +86,7 @@ def exercise(binary: Path, fixture: Fixture, cache: Path, env: Mapping[str, str]
 
 def validate(replies: Replies) -> None:
     for name in ('identifier', 'build', 'validate', 'frozen'):
-        if replies[name] != replies['ranked'][:len(replies[name])]:
+        if replies[name] != replies['ranked'][: len(replies[name])]:
             raise ValueError(f'{name} differs from ranked batch')
     if replies['regex'] != replies['regex-batch'][:1]:
         raise ValueError('single regex differs from regex batch')
@@ -96,8 +106,20 @@ class Builder:
     def build(self, name: str, flags: Sequence[str] = ()) -> Path:
         print(f'Building {name}', flush=True)
         start = time.monotonic()
-        command = ['cargo', 'build', '--locked', '--release', '--target', self.host,
-                   '--target-dir', str(self.build_dir), '-p', 'repo-reaper-cli', '--bin', 'rr']
+        command = [
+            'cargo',
+            'build',
+            '--locked',
+            '--release',
+            '--target',
+            self.host,
+            '--target-dir',
+            str(self.build_dir),
+            '-p',
+            'repo-reaper-cli',
+            '--bin',
+            'rr',
+        ]
         if name == 'release':
             command += ['-p', 'repo-reaper-workload', '--bin', 'repo-reaper-workload']
         if self.minimal:
@@ -105,8 +127,12 @@ class Builder:
         subprocess.run(command, env={**self.env, 'CARGO_ENCODED_RUSTFLAGS': '\x1f'.join(flags)}, check=True)
         binary = self.work / f'rr-{name}'
         shutil.copy2(self.build_dir / self.host / 'release' / 'rr', binary)
-        self.report[name] = dict(seconds=time.monotonic() - start, bytes=binary.stat().st_size,
-                                 sha256=file_sha256(binary), rustflags=list(flags))
+        self.report[name] = {
+            'seconds': time.monotonic() - start,
+            'bytes': binary.stat().st_size,
+            'sha256': file_sha256(binary),
+            'rustflags': list(flags),
+        }
         return binary
 
     def generate(self, name: str, scale: str, seed: int) -> Fixture:
@@ -128,17 +154,24 @@ def main() -> None:
     tool = (args.profdata or libdir.parent / 'bin' / 'llvm-profdata').resolve()
     if not tool.is_file():
         parser.error('install the llvm-tools-preview rustup component or supply --profdata')
-    if os.environ.get('RUSTFLAGS') or os.environ.get('CARGO_ENCODED_RUSTFLAGS'):
+    if os.environ.get('RUSTFLAGS', '') or os.environ.get('CARGO_ENCODED_RUSTFLAGS', ''):
         parser.error('unset custom compiler flags before comparing the paired builds')
     env = {'CARGO_BUILD_JOBS': '2', 'RAYON_NUM_THREADS': '2', **os.environ}
     env.pop('RR_TRACE', None)
     env.pop('LLVM_PROFILE_FILE', None)
     report: dict[str, object] = {}
     builder = Builder(args, env, report)
-    report.update(rustc=subprocess.check_output(['rustc', '-vV'], text=True),
-                  llvm=subprocess.check_output([tool, '--version'], text=True),
-                  host=builder.host, minimal=args.minimal, scale=args.scale, train_seed=TRAIN_SEED,
-                  check_seed=CHECK_SEED, workers=env['RAYON_NUM_THREADS'], jobs=env['CARGO_BUILD_JOBS'])
+    report.update(
+        rustc=subprocess.check_output(['rustc', '-vV'], text=True),
+        llvm=subprocess.check_output([tool, '--version'], text=True),
+        host=builder.host,
+        minimal=args.minimal,
+        scale=args.scale,
+        train_seed=TRAIN_SEED,
+        check_seed=CHECK_SEED,
+        workers=env['RAYON_NUM_THREADS'],
+        jobs=env['CARGO_BUILD_JOBS'],
+    )
     work = builder.work
     work.mkdir(parents=True)
     raw = work / 'raw'
@@ -148,8 +181,9 @@ def main() -> None:
     train = builder.generate('train', args.scale, TRAIN_SEED)
     check = builder.generate('check', 'small', CHECK_SEED)
     instrumented = builder.build('instrumented', [f'-Cprofile-generate={raw}'])
-    report['training'] = exercise(instrumented, train, work / 'index-train',
-                                  {**env, 'LLVM_PROFILE_FILE': str(raw / '%m.profraw')})
+    report['training'] = exercise(
+        instrumented, train, work / 'index-train', {**env, 'LLVM_PROFILE_FILE': str(raw / '%m.profraw')}
+    )
     if not list(raw.glob('*.profraw')):
         raise ValueError('instrumentation produced no profile')
     merged = work / 'merged.profdata'

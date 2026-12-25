@@ -1,9 +1,10 @@
 """Run one binary, or a candidate and its reference, over the same selected tasks."""
-from contextlib import ExitStack
-from dataclasses import replace
+
 import json
 import sys
-from typing import IO, NamedTuple, Optional
+from contextlib import ExitStack
+from dataclasses import replace
+from typing import IO, NamedTuple
 
 from benchmarks.common.data import file_sha256, read_jsonl
 from benchmarks.common.process import alternate
@@ -43,7 +44,7 @@ def read_previous(job: RunConfig, tag: str, selected: list[Task]) -> dict[str, R
     return previous
 
 
-def open_run(job: RunConfig, selected: list[Task], streams: 'ExitStack[Optional[bool]]') -> OpenRun:
+def open_run(job: RunConfig, selected: list[Task], streams: ExitStack[bool | None]) -> OpenRun:
     tag = file_sha256(job.binary)
     previous = read_previous(job, tag, selected) if job.resume and job.output.exists() else {}
     output = streams.enter_context(job.output.open('a' if job.resume else 'x'))
@@ -71,16 +72,21 @@ def run(config: RunConfig, selected: list[Task]) -> None:
                 old = current.previous.get(task['id'])
                 if old is None:
                     pending.append(current)
-                elif (old['base'] != task['base']
-                      or old['query_hash'] != (shared or select(current.job, task)).fingerprint):
+                elif (
+                    old['base'] != task['base']
+                    or old['query_hash'] != (shared or select(current.job, task)).fingerprint
+                ):
                     raise ValueError('cannot resume a different benchmark')
             if not pending:
                 continue
             with evaluation_tree(config.cache, task, config.transient) as dest:
                 probes = direct_probes(dest / 'tree', shared) if shared else None
                 for job, tag, _, stream in alternate(pending, turn):
-                    row = (evaluate_agent(job, task, dest) if job.action == 'agent'
-                           else evaluate_direct(job, task, dest, probes))
+                    row = (
+                        evaluate_agent(job, task, dest)
+                        if job.action == 'agent'
+                        else evaluate_direct(job, task, dest, probes)
+                    )
                     row['binary'] = tag
                     print(json.dumps(row), file=stream, flush=True)
-                    print(task['id'], job.output.name, f"{row['seconds']:.3f}s", file=sys.stderr, flush=True)
+                    print(task['id'], job.output.name, f'{row["seconds"]:.3f}s', file=sys.stderr, flush=True)

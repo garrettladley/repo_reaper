@@ -1,26 +1,31 @@
 """Introduce kernel bugs one at a time and check that Verus rejects each with a failed proof."""
-from pathlib import Path
+
 import re
 import shutil
 import subprocess
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from verification.verus import proofs
 from verification.verus.cases import MUTANTS, Mutant
 
-VERDICT = re.compile(r'^verification results:: \d+ verified, [1-9]\d* errors', re.M)
+VERDICT = re.compile(r'^verification results:: \d+ verified, [1-9]\d* errors', re.MULTILINE)
 FAILED_PROOF = re.compile(
     r'^error: (postcondition not satisfied|invariant not satisfied|precondition not (met|satisfied)|assertion failed'
-    r'|could not prove termination|possible arithmetic).*', re.M)
+    r'|could not prove termination|possible arithmetic).*',
+    re.MULTILINE,
+)
 # A compile error or an exhausted solver says nothing about the mutant.
-OTHER_ERROR = re.compile(r'^error(\[E\d+\]|: .*resource limit)', re.M)
+OTHER_ERROR = re.compile(r'^error(\[E\d+\]|: .*resource limit)', re.MULTILINE)
 
 
 def mutate(source: str, mutant: Mutant) -> str:
     """Apply a mutant to a module, or raise ValueError unless it changes exactly one place."""
     function = re.search(
         rf'^([ \t]*)(?:pub(?:\(crate\))? )?fn {re.escape(mutant.function)}(?:<[^>]+>)?\(.*?^\1\}}\n',
-        source, re.M | re.S)
+        source,
+        re.MULTILINE | re.DOTALL,
+    )
     if function is None:
         raise ValueError(f'no function {mutant.function}')
     count = function[0].count(mutant.before)
@@ -28,7 +33,7 @@ def mutate(source: str, mutant: Mutant) -> str:
         raise ValueError(f'text to replace occurs {count} times in {mutant.function}')
     if mutant.before == mutant.after:
         raise ValueError('mutation changes nothing')
-    return source[:function.start()] + function[0].replace(mutant.before, mutant.after) + source[function.end():]
+    return source[: function.start()] + function[0].replace(mutant.before, mutant.after) + source[function.end() :]
 
 
 def failed_proof(status: int, output: str) -> str:
@@ -47,8 +52,13 @@ def check(verus: Path, kernel: str, mutant: Mutant) -> str:
         shutil.copytree(proofs.kernel_source(kernel), source)
         module = source / f'{mutant.module}.rs'
         module.write_text(mutate(module.read_text(encoding='utf-8'), mutant), encoding='utf-8')
-        result = subprocess.run(proofs.command(verus, kernel, source), stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, encoding='utf-8')
+        result = subprocess.run(
+            proofs.command(verus, kernel, source),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            encoding='utf-8',
+            check=False,
+        )
     return failed_proof(result.returncode, result.stdout)
 
 

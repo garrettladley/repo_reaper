@@ -1,18 +1,19 @@
 """Read old-side labels from a reference patch."""
-from collections.abc import Iterator
+
 import re
+from collections.abc import Iterator
 
 from benchmarks.issues.models import Labels, LineRange
 
 
 def old_files(patch: str) -> Iterator[tuple[str, list[str]]]:
     """Yield each pre-existing file and its hunks, starting after the @@ - marker."""
-    for section in re.split(r'(?m)^diff --git ', patch)[1:]:
-        header, *hunks = re.split(r'(?m)^@@ -', section)
+    for section in ('\n' + patch).split('\ndiff --git ')[1:]:
+        header, *hunks = section.split('\n@@ -')
         match = re.search(r'(?m)^--- a/(.+?)\t?$', header)
         if not match:
             continue  # /dev/null, rename-only and binary changes have no old text to localize.
-        path = match[1]
+        path = header[match.start(1) : match.end(1)]
         if any(part in ('', '..', '.') for part in path.split('/')):
             raise ValueError('invalid patch path')
         yield path, hunks

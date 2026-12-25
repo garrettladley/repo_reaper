@@ -1,10 +1,12 @@
 """Assign repositories to splits and panels without reading any retrieval score."""
-from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator, Set
-from pathlib import Path
+
 import re
 import subprocess
 import sys
+from collections import defaultdict
+from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Set as AbstractSet
+from pathlib import Path
 
 from benchmarks.common.data import sha256
 from benchmarks.issues.models import Labels, SampleMode, Split, Task
@@ -31,7 +33,9 @@ def cohort(tasks: Iterable[Task], sample: SampleMode, cap: int = PER_REPO) -> li
     return ordered
 
 
-def panel(sources: Iterable[tuple[str, Iterable[Task]]], excluded: Set[str], sample: SampleMode) -> Iterator[Task]:
+def panel(
+    sources: Iterable[tuple[str, Iterable[Task]]], excluded: AbstractSet[str], sample: SampleMode
+) -> Iterator[Task]:
     """Lock each repository to its first source. Never select using retrieval scores."""
     seen = set(excluded)
     for name, tasks in sources:
@@ -52,10 +56,13 @@ def panel(sources: Iterable[tuple[str, Iterable[Task]]], excluded: Set[str], sam
 PATH = re.compile(r'(?<![\w./-])(?:\./)?((?:[\w@.+-]+/)+[\w@.+-]+\.\w+)(?![\w/-])')
 
 
-def references(prompt: str, answer: str, files: Set[str]) -> Labels:
+def references(prompt: str, answer: str, files: AbstractSet[str]) -> Labels:
     question = prompt.casefold()
-    return {path: [] for path in sorted(set(PATH.findall(answer)) & files)
-            if path.rsplit('/', 1)[-1].casefold() not in question}
+    return {
+        path: []
+        for path in sorted(set(PATH.findall(answer)) & files)
+        if path.rsplit('/', 1)[-1].casefold() not in question
+    }
 
 
 def questions(tasks: list[Task], git_dir: Callable[[str], Path]) -> list[Task]:

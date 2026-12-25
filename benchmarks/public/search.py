@@ -1,9 +1,10 @@
 """Run the CLI over prepared questions and write the predictions that each adapter scores."""
+
 import argparse
-from collections.abc import Iterator
 import json
-from pathlib import Path
 import subprocess
+from collections.abc import Iterator
+from pathlib import Path
 from typing import Literal, TypedDict
 
 from benchmarks.common.cli import BINARY
@@ -36,19 +37,22 @@ def cosqa(binary: Path, bundle: Path) -> Iterator[dict[str, object]]:
     rows = subprocess.check_output(command, input=encode_jsonl(q['query'] for q in questions)).splitlines()
     if len(rows) != len(questions):
         raise ValueError('expected one response per question')
-    for question, row in zip(questions, rows):
-        yield dict(id=question['id'], paths=[hit['path'] for hit in parse_json(list[Hit], row)])
+    for question, row in zip(questions, rows, strict=True):
+        yield {'id': question['id'], 'paths': [hit['path'] for hit in parse_json(list[Hit], row)]}
 
 
 def repoqa(binary: Path, questions: Path) -> Iterator[dict[str, object]]:
     """Return 50 passages per question from its own repository. A failed search is a miss."""
     for question in read_jsonl(RootedQuestion, questions):
-        proc = subprocess.run([str(binary), '--json', '-n', '50', '-d', question['root'], '--', question['query']],
-                              stdout=subprocess.PIPE)
+        proc = subprocess.run(
+            [str(binary), '--json', '-n', '50', '-d', question['root'], '--', question['query']],
+            stdout=subprocess.PIPE,
+            check=False,
+        )
         if proc.returncode in (0, 1):
-            yield dict(id=question['id'], status='complete', results=parse_json(list[object], proc.stdout))
+            yield {'id': question['id'], 'status': 'complete', 'results': parse_json(list[object], proc.stdout)}
         else:
-            yield dict(id=question['id'], status='error')
+            yield {'id': question['id'], 'status': 'error'}
 
 
 def main() -> None:

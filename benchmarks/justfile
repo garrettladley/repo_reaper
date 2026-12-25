@@ -2,29 +2,17 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 set positional-arguments
 set working-directory := '..'
 
-python := ".tools/benchmarks/bin/python -B"
 seed := "1592642302"
 
 [private]
 default:
     @just --list bench
 
-# install the pinned tools in .tools/benchmarks
-setup:
-    test -x .tools/benchmarks/bin/python || python3 -m venv .tools/benchmarks
-    {{ python }} -m pip install --quiet --disable-pip-version-check --only-binary=:all: -r benchmarks/requirements.txt
-
-# test and type check the benchmark and verification Python
-check: setup
-    {{ python }} -m unittest discover -s benchmarks -t .
-    {{ python }} -m unittest discover -s verification -t .
-    {{ python }} -m mypy --config-file benchmarks/mypy.ini
-
 # replay seeded search and edit cases in a debug build
-replay: setup
+replay:
     mkdir -p target
     cargo run --locked --quiet -p repo-reaper-core --example perf_fuzz -- --check-only --cases 32 --small 1024 --large 4096 --seed {{ seed }} > target/generated.jsonl 2> target/generated.log || { cat target/generated.log >&2; exit 1; }
-    {{ python }} -m benchmarks.generated.fuzz_report target/generated.jsonl --log target/generated.log
+    uv run --locked --no-dev -m benchmarks.generated.fuzz_report target/generated.jsonl --log target/generated.log
 
 # time seeded cases in a release build, or replay a saved pair, as JSONL
 perf-fuzz *ARGS:

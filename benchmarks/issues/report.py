@@ -3,14 +3,15 @@
 Labels are the existing files changed by a fix. Useful unchanged files are unjudged,
 so scores measure localization, not whether an agent can fix the issue.
 """
+
 import argparse
-from collections import defaultdict
-from collections.abc import Mapping
 import json
-from pathlib import Path
 import random
 import statistics
-from typing import Optional, TypedDict, Union
+from collections import defaultdict
+from collections.abc import Mapping
+from pathlib import Path
+from typing import TypedDict
 
 from benchmarks.common.metrics import Scores, means, metrics
 from benchmarks.issues.models import Row
@@ -19,12 +20,13 @@ from benchmarks.issues.runs import Rows, load, validate, validate_pair
 
 # Scores by task or repository.
 Table = Mapping[str, Scores]
-Change = dict[str, Union[float, list[float]]]
-QuerySummary = dict[str, Union[float, list[float], Change]]
+Change = dict[str, float | list[float]]
+QuerySummary = dict[str, float | list[float] | Change]
 
 
 class Summary(TypedDict, total=False):
     """The JSON report lists each query at the top level in place of queries."""
+
     tasks: int
     repositories: int
     excluded_targets: int
@@ -34,7 +36,7 @@ class Summary(TypedDict, total=False):
     seconds: float
     k: int
     checked_file_counts: int
-    passages: 'PassageSummary'
+    passages: PassageSummary
     probes: str
     tasks_with_probes: int
     suggest_seconds: float
@@ -52,10 +54,10 @@ class Summary(TypedDict, total=False):
 
 
 class PassageSummary(TypedDict):
-    lines: Optional[int]
-    context_lines: Optional[int]
+    lines: int | None
+    context_lines: int | None
     edits: int
-    queries: dict[str, dict[str, Union[int, Scores, Change]]]
+    queries: dict[str, dict[str, int | Scores | Change]]
 
 
 def interval(deltas: Mapping[str, list[float]]) -> list[float]:
@@ -81,8 +83,12 @@ def paired(repos: Mapping[str, str], current: Table, previous: Table, key: str) 
     for ident, repo in repos.items():
         deltas[repo].append(current[ident][key] - previous[ident][key])
     flat = [delta for group in deltas.values() for delta in group]
-    return {key + '_delta': statistics.mean(flat), key + '_delta_ci95': interval(deltas),
-            'wins': sum(delta > 0 for delta in flat), 'losses': sum(delta < 0 for delta in flat)}
+    return {
+        key + '_delta': statistics.mean(flat),
+        key + '_delta_ci95': interval(deltas),
+        'wins': sum(delta > 0 for delta in flat),
+        'losses': sum(delta < 0 for delta in flat),
+    }
 
 
 def paired_files(repos: Mapping[str, str], current: Table, previous: Table) -> Change:
@@ -116,22 +122,24 @@ def check_passages(rows: Rows, baseline: Rows, compare_allocation: bool) -> None
             raise ValueError(f'different passage allocation for {ident}')
 
 
-def passages(rows: Rows, repos: Mapping[str, str], k: int, baseline: Optional[Rows],
-             compare_allocation: bool) -> PassageSummary:
+def passages(
+    rows: Rows, repos: Mapping[str, str], k: int, baseline: Rows | None, compare_allocation: bool
+) -> PassageSummary:
     passage_budget(rows)
     if baseline is not None:
         check_passages(rows, baseline, compare_allocation)
 
     def scores(table: Rows, query: str, source: str) -> dict[str, Scores]:
-        return {ident: score_spans(row['ranked'][query], row['windows'][query][source], row['edits'], k)
-                for ident, row in table.items()}
+        return {
+            ident: score_spans(row['ranked'][query], row['windows'][query][source], row['edits'], k)
+            for ident, row in table.items()
+        }
 
     sample = next(iter(rows.values()))
     queries = {}
     for query, sources in sample['windows'].items():
         variants = {source: scores(rows, query, source) for source in sources}
-        result: dict[str, Union[int, Scores, Change]] = {
-            source: means(table.values()) for source, table in variants.items()}
+        result: dict[str, int | Scores | Change] = {source: means(table.values()) for source, table in variants.items()}
         for source in variants.keys() - {'rr'}:
             result['rr_vs_' + source] = paired(repos, variants['rr'], variants[source], 'edit_recall')
         if baseline is not None:
@@ -141,17 +149,20 @@ def passages(rows: Rows, repos: Mapping[str, str], k: int, baseline: Optional[Ro
                 result['baseline'] = means(prior.values())
                 result['short_rankings'] = sum(len(row['ranked'][query]) < k for row in rows.values())
         queries[query] = result
-    return PassageSummary(lines=sample['lines'], context_lines=sample.get('context_lines'),
-                          edits=sum(len(blocks) for row in rows.values() for blocks in row['edits'].values()),
-                          queries=queries)
+    return PassageSummary(
+        lines=sample['lines'],
+        context_lines=sample.get('context_lines'),
+        edits=sum(len(blocks) for row in rows.values() for blocks in row['edits'].values()),
+        queries=queries,
+    )
 
 
-def agent_summary(rows: Rows, repos: Mapping[str, str], tables: Mapping[str, Table],
-                  baseline: Optional[Rows]) -> Summary:
+def agent_summary(rows: Rows, repos: Mapping[str, str], tables: Mapping[str, Table], baseline: Rows | None) -> Summary:
     summary = Summary()
     if baseline is not None:
-        summary['changed_sessions'] = sum(row['query_hash'] != baseline[ident]['query_hash']
-                                          for ident, row in rows.items())
+        summary['changed_sessions'] = sum(
+            row['query_hash'] != baseline[ident]['query_hash'] for ident, row in rows.items()
+        )
     formats = {row.get('transport', 'lines') for row in rows.values()}
     if len(formats) != 1:
         raise ValueError('mixed agent input formats')
@@ -168,20 +179,31 @@ def agent_summary(rows: Rows, repos: Mapping[str, str], tables: Mapping[str, Tab
         steps = row['candidate_counts']
         return steps[min(step, len(steps) - 1)] if steps else 0
 
-    summary['candidate_funnel'] = [statistics.mean(candidates(row, step) for row in rows.values())
-                                   for step in range(3)]
+    summary['candidate_funnel'] = [statistics.mean(candidates(row, step) for row in rows.values()) for step in range(3)]
     return summary
 
 
-def summarize(rows: Rows, baseline: Optional[Rows] = None, k: int = 10, *, compare_probes: bool = False,
-              compare_allocation: bool = False) -> Summary:
+def summarize(
+    rows: Rows,
+    baseline: Rows | None = None,
+    k: int = 10,
+    *,
+    compare_probes: bool = False,
+    compare_allocation: bool = False,
+) -> Summary:
     if not 1 <= k <= 10:
         raise ValueError('expected k in 1..10')
     if compare_probes and baseline is None:
         raise ValueError('comparing probe selection requires an agent baseline')
-    if compare_allocation and (k != 10 or compare_probes or not rows or not baseline
-                               or 'windows' not in next(iter(rows.values()))
-                               or 'windows' not in next(iter(baseline.values()))):
+    if compare_allocation and (
+        k != 10
+        or compare_probes
+        or not rows
+        or baseline is None
+        or not baseline
+        or 'windows' not in next(iter(rows.values()))
+        or 'windows' not in next(iter(baseline.values()))
+    ):
         raise ValueError('comparing allocation requires paired passages for the same queries at k=10')
     if baseline is not None:
         validate_pair(rows, baseline, compare_probes)
@@ -189,16 +211,19 @@ def summarize(rows: Rows, baseline: Optional[Rows] = None, k: int = 10, *, compa
     first = next(iter(rows.values()))
     repos = {ident: row['repo'] for ident, row in rows.items()}
     summary = Summary(
-        tasks=len(rows), repositories=len(set(repos.values())),
+        tasks=len(rows),
+        repositories=len(set(repos.values())),
         excluded_targets=sum(len(row['missing']) for row in rows.values()),
         targets=sum(len(row['relevant']) for row in rows.values()),
         mean_rg_candidates=statistics.mean(row['candidates'] for row in rows.values()),
         rg_uncapped_recall=statistics.mean(row['candidate_hits'] / len(row['relevant']) for row in rows.values()),
-        seconds=sum(row['seconds'] for row in rows.values()), k=k)
+        seconds=sum(row['seconds'] for row in rows.values()),
+        k=k,
+    )
     if first.get('mode') == 'run':
         summary['checked_file_counts'] = sum(bool(row.get('checked_count')) for row in rows.values())
     if 'windows' in first:
-        compared = baseline if baseline and 'windows' in next(iter(baseline.values())) else None
+        compared = baseline if baseline is not None and 'windows' in next(iter(baseline.values())) else None
         summary['passages'] = passages(rows, repos, k, compared, compare_allocation)
 
     def scores(table: Rows, query: str) -> dict[str, Scores]:
@@ -207,12 +232,13 @@ def summarize(rows: Rows, baseline: Optional[Rows] = None, k: int = 10, *, compa
     tables = {query: scores(rows, query) for query in first['ranked']}
     if 'agent' in tables or 'first_probe' in tables:
         summary['probes'] = first.get('probes', 'fixed')
-        active = [ident for ident, row in rows.items() if row.get('candidate_counts') or row.get('probe_count')]
+        active = [ident for ident, row in rows.items() if row.get('candidate_counts', []) or row.get('probe_count', 0)]
         summary['tasks_with_probes'] = len(active)
         summary['suggest_seconds'] = sum(row.get('suggest_seconds', 0.0) for row in rows.values())
         if 0 < len(active) < len(rows):
-            summary['given_probes'] = {query: means([table[ident] for ident in active])
-                                       for query, table in tables.items()}
+            summary['given_probes'] = {
+                query: means([table[ident] for ident in active]) for query, table in tables.items()
+            }
     queries: dict[str, QuerySummary] = {}
     for query, table in tables.items():
         by_repo = repo_scores(repos, table)
@@ -229,24 +255,20 @@ def summarize(rows: Rows, baseline: Optional[Rows] = None, k: int = 10, *, compa
     return summary
 
 
-def flatten(summary: Mapping[str, object]) -> dict[str, object]:
+def flatten(summary: Summary | PassageSummary) -> dict[str, object]:
     """Splice the queries into the top level of the JSON report."""
-    result: dict[str, object] = {}
-    for key, value in summary.items():
-        if key == 'queries' and isinstance(value, dict):
-            result.update(value)
-        else:
-            result[key] = value
+    result = {key: value for key, value in summary.items() if key != 'queries'}
+    result.update(summary['queries'])
     return result
 
 
 class Args(argparse.Namespace):
     run: Path
-    baseline: Optional[Path]
+    baseline: Path | None
     compare_probes: bool
     compare_allocation: bool
-    dataset: Optional[str]
-    language: Optional[str]
+    dataset: str | None
+    language: str | None
     k: int
 
 
@@ -254,22 +276,34 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('run', type=Path)
     parser.add_argument('--baseline', type=Path)
-    parser.add_argument('--compare-probes', action='store_true',
-                        help='compare agent sessions for the same issue with different probes')
-    parser.add_argument('--compare-allocation', action='store_true',
-                        help='compare fixed and shared budgets at the same maximum and ranking')
+    parser.add_argument(
+        '--compare-probes', action='store_true', help='compare agent sessions for the same issue with different probes'
+    )
+    parser.add_argument(
+        '--compare-allocation',
+        action='store_true',
+        help='compare fixed and shared budgets at the same maximum and ranking',
+    )
     parser.add_argument('--dataset', help='select a source within a suite')
     parser.add_argument('--language', help='select a task language for fixes or Q&A')
     parser.add_argument('-k', type=int, choices=range(1, 11), default=10)
     args = parser.parse_args(namespace=Args())
 
     def read(path: Path) -> dict[str, Row]:
-        return {key: row for key, row in load(path).items()
-                if (args.dataset is None or row['dataset'] == args.dataset)
-                and (args.language is None or row.get('language') == args.language)}
+        return {
+            key: row
+            for key, row in load(path).items()
+            if (args.dataset is None or row['dataset'] == args.dataset)
+            and (args.language is None or row.get('language') == args.language)
+        }
 
-    summary = summarize(read(args.run), read(args.baseline) if args.baseline else None, args.k,
-                        compare_probes=args.compare_probes, compare_allocation=args.compare_allocation)
+    summary = summarize(
+        read(args.run),
+        read(args.baseline) if args.baseline else None,
+        args.k,
+        compare_probes=args.compare_probes,
+        compare_allocation=args.compare_allocation,
+    )
     report = flatten(summary)
     if 'passages' in summary:
         report['passages'] = flatten(summary['passages'])

@@ -61,7 +61,13 @@ target/release/rr --suggest 'Handle readPacket errors in parse_header'
 ## Development
 
 Run `just` to list the recipes. Pull requests run `just ci`, `just verify` and
-each target listed by `just fuzz targets`. To see what each crate does, run
+each target listed by `just fuzz targets`.
+
+Install [uv](https://docs.astral.sh/uv/) for the Python tools and ripgrep for
+the integration tests. Run `just py-fmt` to format Python and
+`just py-fmt-check py-lint py-test py-typecheck` to run the Python checks.
+
+To see what each crate does, run
 
 ```sh
 cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | "\(.name): \(.description)"'

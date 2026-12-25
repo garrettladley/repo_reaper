@@ -1,9 +1,10 @@
 """Local issue-to-code retrieval. No builds, installs or tests in the target repositories."""
+
 import argparse
 import itertools
-from pathlib import Path
 import subprocess
-from typing import Literal, Optional
+from pathlib import Path
+from typing import Literal
 
 from benchmarks.common.cli import BINARY, positive
 from benchmarks.issues import trajectories
@@ -22,43 +23,68 @@ class Args(argparse.Namespace):
     sample: SampleMode
     repo: list[str]
     binary: Path
-    algo: Optional[str]
-    output: Optional[Path]
+    algo: str | None
+    output: Path | None
     resume: bool
     formats: bool
     transient: bool
-    reference: Optional[list[Path]]
+    reference: list[Path] | None
     probes: Strategy
     transport: Transport
     timeout: int
-    lines: Optional[int]
-    context_lines: Optional[int]
+    lines: int | None
+    context_lines: int | None
 
 
 def parse() -> tuple[argparse.ArgumentParser, Args]:
-    parser = argparse.ArgumentParser(prog='python3 -m benchmarks.issues', description=__doc__)
+    parser = argparse.ArgumentParser(prog='uv run --locked -m benchmarks.issues', description=__doc__)
     parser.add_argument('action', choices=['fetch', 'list', 'prepare', 'run', 'agent'])
     parser.add_argument('--cache', type=Path, default=Path('target/swe'))
     parser.add_argument('--split', choices=['dev', 'test'], required=True)
-    parser.add_argument('--suite', choices=['swe', 'fixes', 'qa'], default='swe',
-                        help='original issues, additional fix tasks, or repository Q&A')
-    parser.add_argument('--sample', choices=['balanced', 'remaining', 'all'], default='balanced',
-                        help='use capped issues per repo, the disjoint remainder, or their union')
+    parser.add_argument(
+        '--suite',
+        choices=['swe', 'fixes', 'qa'],
+        default='swe',
+        help='original issues, additional fix tasks, or repository Q&A',
+    )
+    parser.add_argument(
+        '--sample',
+        choices=['balanced', 'remaining', 'all'],
+        default='balanced',
+        help='use capped issues per repo, the disjoint remainder, or their union',
+    )
     parser.add_argument('--repo', action='append', default=[])
     parser.add_argument('--binary', type=Path, default=BINARY)
     parser.add_argument('--algo')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--resume', action='store_true')
-    parser.add_argument('--formats', action='store_true',
-                        help='also search five presentations of each issue in the same index')
-    parser.add_argument('--transient', action='store_true',
-                        help='materialize missing pre-fix trees one at a time and release them after scoring')
-    parser.add_argument('--reference', nargs=2, type=Path, metavar=('BINARY', 'OUTPUT'),
-                        help='also run a default file-only reference against the same input')
-    parser.add_argument('--probes', choices=['fixed', 'recorded', 'suggested'], default='fixed',
-                        help='fixed issue-only literals, archived searches or CLI suggestions')
-    parser.add_argument('--transport', choices=['lines', 'paths'], default='lines',
-                        help='rank matching lines and context or whole files from rg -l -0')
+    parser.add_argument(
+        '--formats', action='store_true', help='also search five presentations of each issue in the same index'
+    )
+    parser.add_argument(
+        '--transient',
+        action='store_true',
+        help='materialize missing pre-fix trees one at a time and release them after scoring',
+    )
+    parser.add_argument(
+        '--reference',
+        nargs=2,
+        type=Path,
+        metavar=('BINARY', 'OUTPUT'),
+        help='also run a default file-only reference against the same input',
+    )
+    parser.add_argument(
+        '--probes',
+        choices=['fixed', 'recorded', 'suggested'],
+        default='fixed',
+        help='fixed issue-only literals, archived searches or CLI suggestions',
+    )
+    parser.add_argument(
+        '--transport',
+        choices=['lines', 'paths'],
+        default='lines',
+        help='rank matching lines and context or whole files from rg -l -0',
+    )
     parser.add_argument('--timeout', type=int, default=240)
     budget = parser.add_mutually_exclusive_group()
     budget.add_argument('--lines', type=positive, help='measure predicted ranges at this per-file line budget')
@@ -68,7 +94,7 @@ def parse() -> tuple[argparse.ArgumentParser, Args]:
         parser.error('--formats requires run with fixed probes')
     if args.transient and args.action not in ('run', 'agent'):
         parser.error('--transient requires run or agent')
-    if args.reference and args.action != 'run':
+    if args.reference is not None and args.action != 'run':
         parser.error('--reference requires run')
     if args.transport != 'lines' and args.action != 'agent':
         parser.error('--transport paths requires agent')
@@ -79,7 +105,7 @@ def parse() -> tuple[argparse.ArgumentParser, Args]:
     if args.probes == 'recorded' and args.suite != 'swe':
         parser.error('recorded trajectories exist only for the original suite')
     if args.suite == 'qa':
-        if args.action == 'run' and (args.lines or args.context_lines):
+        if args.action == 'run' and (args.lines is not None or args.context_lines is not None):
             parser.error('Q&A provides file references only, without edit locations')
         if args.sample == 'remaining':
             parser.error('Q&A always uses every eligible question')
@@ -89,8 +115,11 @@ def parse() -> tuple[argparse.ArgumentParser, Args]:
 
 
 def select_tasks(args: Args) -> list[Task]:
-    selected = [case for case in cases(args.cache, args.action == 'fetch', args.sample, args.suite)
-                if split(case['repo']) == args.split and (not args.repo or case['repo'] in args.repo)]
+    selected = [
+        case
+        for case in cases(args.cache, args.action == 'fetch', args.sample, args.suite)
+        if split(case['repo']) == args.split and (not args.repo or case['repo'] in args.repo)
+    ]
     if args.suite == 'qa' and args.action != 'fetch':
         selected = questions(selected, lambda repo: git_dir(args.cache, repo))
     return trajectories.recorded_tasks(selected) if args.probes == 'recorded' else selected
@@ -127,12 +156,27 @@ def main() -> None:
     else:
         if not args.output:
             parser.error('--output is required for run and agent')
-        reference = (args.reference[0], args.reference[1]) if args.reference else None
-        run(RunConfig(
-            cache=args.cache, binary=args.binary, output=args.output, split=args.split, action=args.action,
-            algo=args.algo, lines=args.lines, context_lines=args.context_lines, probes=args.probes,
-            transport=args.transport, timeout=args.timeout, resume=args.resume, transient=args.transient,
-            formats=args.formats, reference=reference), selected)
+        reference = (args.reference[0], args.reference[1]) if args.reference is not None else None
+        run(
+            RunConfig(
+                cache=args.cache,
+                binary=args.binary,
+                output=args.output,
+                split=args.split,
+                action=args.action,
+                algo=args.algo,
+                lines=args.lines,
+                context_lines=args.context_lines,
+                probes=args.probes,
+                transport=args.transport,
+                timeout=args.timeout,
+                resume=args.resume,
+                transient=args.transient,
+                formats=args.formats,
+                reference=reference,
+            ),
+            selected,
+        )
 
 
 if __name__ == '__main__':

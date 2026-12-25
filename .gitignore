@@ -3,6 +3,8 @@ target/
 /data/
 query_log.txt
 .tools/
+.venv/
+.ruff_cache/
 fuzz/target/
 fuzz/artifacts/
 fuzz/corpus/

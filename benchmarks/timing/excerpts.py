@@ -1,10 +1,11 @@
 """Isolate excerpt retrieval after indexing. Require exact JSON equality and --frozen-index."""
+
 import argparse
-from collections.abc import Iterator, Sequence
 import json
-from pathlib import Path
 import subprocess
 import tempfile
+from collections.abc import Iterator, Sequence
+from pathlib import Path
 
 from benchmarks.common.cli import BINARY, add_runs
 from benchmarks.common.data import parse_json
@@ -49,15 +50,19 @@ def measure(binaries: Sequence[str], runs: int, name: str, text: bytes, query: s
             if built != warm or (expected is not None and expected != warm):
                 raise ValueError(f'inconsistent output on {name}')
             expected = warm
-            hit, = parse_json(list[Excerpt], warm)
+            (hit,) = parse_json(list[Excerpt], warm)
             validate(text, hit, 21)
-            if (text[hit['start_byte']:hit['end_byte']].decode() != hit['content']
-                    or 'needleMarker' not in hit['content']):
+            if (
+                text[hit['start_byte'] : hit['end_byte']].decode() != hit['content']
+                or 'needleMarker' not in hit['content']
+            ):
                 raise ValueError(f'missing or incorrect evidence on {name}')
             commands.append(cmd)
-        for command, result in zip(commands, interleave(commands, runs)):
-            print(json.dumps(dict(workload=name, binary=command[0], bytes=len(text),
-                                  lines=text.count(b'\n'), **result)), flush=True)
+        for command, result in zip(commands, interleave(commands, runs), strict=True):
+            print(
+                json.dumps(dict(workload=name, binary=command[0], bytes=len(text), lines=text.count(b'\n'), **result)),
+                flush=True,
+            )
 
 
 def main() -> None:

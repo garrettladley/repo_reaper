@@ -1,17 +1,19 @@
 """Aggregate checked perf_fuzz rows and pair runs on identical inputs."""
+
+import statistics
 from collections import Counter, defaultdict
 from collections.abc import Sequence
-import statistics
-from typing import NamedTuple, Optional, TypedDict, Union, final
+from typing import NamedTuple, TypedDict
 
 from benchmarks.common.metrics import means
 from benchmarks.generated.fuzz_rows import FuzzRow, FuzzRows, Settings, Timing, has_alarm, recall, replay, settings
 
-MaybeScores = dict[str, Optional[float]]
+MaybeScores = dict[str, float | None]
 
 
 class Case(TypedDict):
     """An input worth inspecting and the command that reproduces it."""
+
     id: int
     kind: str
     language: str
@@ -39,7 +41,7 @@ class StageTimes(TypedDict):
     growth_alarms: int
     slow_alarms: int
     worst: SlowCase
-    worst_alarm: Optional[SlowCase]
+    worst_alarm: SlowCase | None
 
 
 class RequiredIrQuality(TypedDict):
@@ -51,9 +53,9 @@ class RequiredIrQuality(TypedDict):
     more_labels_than_k: int
 
 
-@final
-class IrQuality(RequiredIrQuality, total=False):
+class IrQuality(RequiredIrQuality, total=False, closed=True):
     """The means are present when at least one case is scored."""
+
     hit: float
     mrr: float
     precision: float
@@ -74,8 +76,7 @@ class Step(TypedDict):
     cumulative: MaybeScores
 
 
-@final
-class AgentQuality(TypedDict):
+class AgentQuality(TypedDict, closed=True):
     episodes: int
     file_labels: int
     issue: MaybeScores
@@ -85,9 +86,9 @@ class AgentQuality(TypedDict):
 
 class Section(TypedDict):
     cases: int
-    alarm_cases: Optional[int]
+    alarm_cases: int | None
     stages: dict[str, StageTimes]
-    quality: Union[IrQuality, AgentQuality]
+    quality: IrQuality | AgentQuality
 
 
 class StageChange(TypedDict):
@@ -159,7 +160,7 @@ def slowest(samples: Sequence[tuple[Timing, FuzzRow]]) -> SlowCase:
 
 
 def stage_times(rows: Sequence[FuzzRow]) -> dict[str, StageTimes]:
-    stages = defaultdict(list)
+    stages: defaultdict[str, list[tuple[Timing, FuzzRow]]] = defaultdict(list)
     for row in rows:
         for timing in row['timings']:
             stages[timing['stage']].append((timing, row))
@@ -168,11 +169,16 @@ def stage_times(rows: Sequence[FuzzRow]) -> dict[str, StageTimes]:
         times = [timing['large_ns'] for timing, _ in samples]
         alarms = [(timing, row) for timing, row in samples if stage in row['growth'] or stage in row['slow']]
         result[stage] = StageTimes(
-            cases=len(samples), median_ns=statistics.median(times), p95_ns=p95(times), max_ns=max(times),
+            cases=len(samples),
+            median_ns=statistics.median(times),
+            p95_ns=p95(times),
+            max_ns=max(times),
             median_growth=statistics.median(timing['normalized_growth'] for timing, _ in samples),
             growth_alarms=sum(stage in row['growth'] for _, row in samples),
             slow_alarms=sum(stage in row['slow'] for _, row in samples),
-            worst=slowest(samples), worst_alarm=slowest(alarms) if alarms else None)
+            worst=slowest(samples),
+            worst_alarm=slowest(alarms) if alarms else None,
+        )
     return result
 
 
@@ -185,17 +191,22 @@ def average(rows: Sequence[MaybeScores]) -> MaybeScores:
     return result
 
 
-def ir_scores(row: FuzzRow) -> Optional[dict[str, float]]:
+def ir_scores(row: FuzzRow) -> dict[str, float] | None:
     """Return None if the case has no measurements or no labels."""
     ranks, labels = row.get('literal_ranks'), row['targets']
     if ranks is None or not labels:
         return None
     hits = len(ranks)
-    return dict(hit=float(hits > 0), mrr=1 / ranks[0] if ranks else 0.0, precision=hits / max(row['ranked'], 1),
-                recall=hits / labels, f1=2 * hits / (row['ranked'] + labels))
+    return {
+        'hit': float(hits > 0),
+        'mrr': 1 / ranks[0] if ranks else 0.0,
+        'precision': hits / max(row['ranked'], 1),
+        'recall': hits / labels,
+        'f1': 2 * hits / (row['ranked'] + labels),
+    }
 
 
-def score(row: FuzzRow) -> Optional[MaybeScores]:
+def score(row: FuzzRow) -> MaybeScores | None:
     if row['suite'] == 'agent':
         return recall(row['actions'][-1])
     scores = ir_scores(row)
@@ -205,13 +216,25 @@ def score(row: FuzzRow) -> Optional[MaybeScores]:
 def ir_quality(rows: Sequence[FuzzRow]) -> IrQuality:
     measured = [row for row in rows if row.get('literal_ranks') is not None]
     scored = [row for row in measured if row['targets']]
-    quality = IrQuality(cases=len(rows), scored=len(scored), unlabeled=len(measured) - len(scored),
-                        unmeasured=len(rows) - len(measured), labels=sum(row['targets'] for row in scored),
-                        more_labels_than_k=sum(row['targets'] > row['k'] for row in scored))
+    quality = IrQuality(
+        cases=len(rows),
+        scored=len(scored),
+        unlabeled=len(measured) - len(scored),
+        unmeasured=len(rows) - len(measured),
+        labels=sum(row['targets'] for row in scored),
+        more_labels_than_k=sum(row['targets'] > row['k'] for row in scored),
+    )
     if scored:
         mean = means([scores for row in scored if (scores := ir_scores(row)) is not None])
-        quality.update({'hit': mean['hit'], 'mrr': mean['mrr'], 'precision': mean['precision'],
-                        'recall': mean['recall'], 'f1': mean['f1']})
+        quality.update(
+            {
+                'hit': mean['hit'],
+                'mrr': mean['mrr'],
+                'precision': mean['precision'],
+                'recall': mean['recall'],
+                'f1': mean['f1'],
+            }
+        )
     return quality
 
 
@@ -221,29 +244,61 @@ def agent_quality(rows: Sequence[FuzzRow]) -> AgentQuality:
         present = [row['actions'][i] for row in rows if i < len(row['actions'])]
         issued = [action for action in present if action.get('issued', True)]
         hits = sum(action['first_relevant'] is not None for action in issued)
-        steps.append(Step(
-            step=i + 1, modes=dict(Counter(action['mode'] for action in present)),
-            absent=len(rows) - len(present), unavailable=len(present) - len(issued), searches=len(issued),
-            hits=hits, misses=len(issued) - hits, empty=sum(not action['files'] for action in issued),
-            per_search=average([dict(precision=action['precision'], recall=action['recall'], f1=action['f1'])
-                                for action in issued]),
-            cumulative=average([recall(row['actions'][min(i, len(row['actions']) - 1)]) for row in rows])))
-    return AgentQuality(episodes=len(rows), file_labels=sum(row['targets'] for row in rows),
-                        issue=steps[0]['cumulative'], final=steps[-1]['cumulative'], steps=steps)
+        steps.append(
+            Step(
+                step=i + 1,
+                modes=dict(Counter(action['mode'] for action in present)),
+                absent=len(rows) - len(present),
+                unavailable=len(present) - len(issued),
+                searches=len(issued),
+                hits=hits,
+                misses=len(issued) - hits,
+                empty=sum(not action['files'] for action in issued),
+                per_search=average(
+                    [
+                        {'precision': action['precision'], 'recall': action['recall'], 'f1': action['f1']}
+                        for action in issued
+                    ]
+                ),
+                cumulative=average([recall(row['actions'][min(i, len(row['actions']) - 1)]) for row in rows]),
+            )
+        )
+    return AgentQuality(
+        episodes=len(rows),
+        file_labels=sum(row['targets'] for row in rows),
+        issue=steps[0]['cumulative'],
+        final=steps[-1]['cumulative'],
+        steps=steps,
+    )
 
 
 def section(rows: Sequence[FuzzRow]) -> Section:
     timed = any(row['timings'] for row in rows)
-    return Section(cases=len(rows), alarm_cases=sum(map(has_alarm, rows)) if timed else None,
-                   stages=stage_times(rows),
-                   quality=agent_quality(rows) if rows[0]['suite'] == 'agent' else ir_quality(rows))
+    return Section(
+        cases=len(rows),
+        alarm_cases=sum(map(has_alarm, rows)) if timed else None,
+        stages=stage_times(rows),
+        quality=agent_quality(rows) if rows[0]['suite'] == 'agent' else ir_quality(rows),
+    )
 
 
 def identity(row: FuzzRow) -> dict[str, object]:
     """Properties of the input that a digest must determine."""
-    return dict(suite=row['suite'], seed=row['seed'], id=row['id'], kind=row['kind'], language=row['language'],
-                bytes=row['bytes'], files=row['files'], targets=row['targets'], mode=row['mode'], k=row['k'],
-                query_bytes=row['query_bytes'], pattern_bytes=row['pattern_bytes'], regex_hits=row['regex_hits'])
+    return {
+        'suite': row['suite'],
+        'seed': row['seed'],
+        'id': row['id'],
+        'kind': row['kind'],
+        'language': row['language'],
+        'bytes': row['bytes'],
+        'files': row['files'],
+        'targets': row['targets'],
+        'mode': row['mode'],
+        'k': row['k'],
+        'query_bytes': row['query_bytes'],
+        'pattern_bytes': row['pattern_bytes'],
+        'regex_hits': row['regex_hits'],
+    }
 
 
 class StagePair(NamedTuple):
@@ -260,33 +315,41 @@ def stage_change(pairs: Sequence[StagePair]) -> StageChange:
     ratios = [pair.ratio for pair in pairs]
     worst = max(pairs, key=lambda pair: pair.ns - pair.baseline_ns)
     return StageChange(
-        cases=len(pairs), median_ratio=statistics.median(ratios), p95_ratio=p95(ratios),
-        slower=sum(ratio > 1 for ratio in ratios), faster=sum(ratio < 1 for ratio in ratios),
-        worst=SlowerCase(**describe(worst.row), ratio=worst.ratio, ns=worst.ns, baseline_ns=worst.baseline_ns))
+        cases=len(pairs),
+        median_ratio=statistics.median(ratios),
+        p95_ratio=p95(ratios),
+        slower=sum(ratio > 1 for ratio in ratios),
+        faster=sum(ratio < 1 for ratio in ratios),
+        worst=SlowerCase(**describe(worst.row), ratio=worst.ratio, ns=worst.ns, baseline_ns=worst.baseline_ns),
+    )
 
 
-def quality_change(pairs: Sequence[tuple[Optional[float], Optional[float]]]) -> QualityChange:
+def quality_change(pairs: Sequence[tuple[float | None, float | None]]) -> QualityChange:
     """Older rows can lack one metric while still measuring the others."""
     values = [(after, before) for after, before in pairs if after is not None and before is not None]
     change = QualityChange(cases=len(values), unmeasured=len(pairs) - len(values))
     if values:
-        change.update({'current': statistics.mean(after for after, _ in values),
-                       'baseline': statistics.mean(before for _, before in values),
-                       'wins': sum(after > before for after, before in values),
-                       'losses': sum(after < before for after, before in values)})
+        change.update(
+            {
+                'current': statistics.mean(after for after, _ in values),
+                'baseline': statistics.mean(before for _, before in values),
+                'wins': sum(after > before for after, before in values),
+                'losses': sum(after < before for after, before in values),
+            }
+        )
     return change
 
 
 def compare(rows: Sequence[FuzzRow], baseline: FuzzRows) -> Comparison:
     pairs = [(row, baseline[row['digest']]) for row in rows if row['digest'] in baseline]
     counts: Counter[str] = Counter()
-    stages = defaultdict(list)
+    stages: defaultdict[str, list[StagePair]] = defaultdict(list)
     scores = []
     for row, old in pairs:
         current, previous = identity(row), identity(old)
         changed = [key for key in current if current[key] != previous[key]]
         if changed:
-            raise ValueError(f"same digest {row['digest']} with different {', '.join(changed)}")
+            raise ValueError(f'same digest {row["digest"]} with different {", ".join(changed)}')
         after, before = score(row), score(old)
         if settings(row)['gated'] == settings(old)['gated'] and after is not None and before is not None:
             scores.append((after, before))
@@ -298,26 +361,31 @@ def compare(rows: Sequence[FuzzRow], baseline: FuzzRows) -> Comparison:
             counts['timed'] += 1
             times, olds = [{t['stage']: t['large_ns'] for t in r['timings']} for r in (row, old)]
             if times.keys() != olds.keys():
-                raise ValueError(f"different stages for {row['digest']}")
+                raise ValueError(f'different stages for {row["digest"]}')
             for stage, ns in times.items():
                 stages[stage].append(StagePair(row, ns, olds[stage]))
     keys = scores[0][0] if scores else ()
     return Comparison(
-        matched=len(pairs), current_only=len(rows) - len(pairs), timed=counts['timed'],
-        check_only=counts['check_only'], different_settings=counts['different_settings'],
-        scored=len(scores), unscored=len(pairs) - len(scores),
+        matched=len(pairs),
+        current_only=len(rows) - len(pairs),
+        timed=counts['timed'],
+        check_only=counts['check_only'],
+        different_settings=counts['different_settings'],
+        scored=len(scores),
+        unscored=len(pairs) - len(scores),
         stages={stage: stage_change(group) for stage, group in stages.items()},
-        quality={key: quality_change([(after[key], before[key]) for after, before in scores]) for key in keys})
+        quality={key: quality_change([(after[key], before[key]) for after, before in scores]) for key in keys},
+    )
 
 
 def grouped(rows: Sequence[FuzzRow], names: Sequence[str]) -> dict[str, Section]:
     groups = defaultdict(list)
-    for row, name in zip(rows, names):
+    for row, name in zip(rows, names, strict=True):
         groups[name].append(row)
     return {name: section(groups[name]) for name in sorted(groups)}
 
 
-def summarize(rows: FuzzRows, baseline: Optional[FuzzRows] = None) -> Report:
+def summarize(rows: FuzzRows, baseline: FuzzRows | None = None) -> Report:
     """Report each combination of settings separately."""
     groups = defaultdict(list)
     for row in rows.values():
@@ -325,11 +393,16 @@ def summarize(rows: FuzzRows, baseline: Optional[FuzzRows] = None) -> Report:
     runs = []
     for group in groups.values():
         overall = section(group)
-        run = Run(settings=settings(group[0]), seeds=sorted({row['seed'] for row in group}),
-                  cases=overall['cases'], alarm_cases=overall['alarm_cases'], stages=overall['stages'],
-                  quality=overall['quality'],
-                  kind=grouped(group, [row['kind'] for row in group]),
-                  language=grouped(group, [row['language'] for row in group]))
+        run = Run(
+            settings=settings(group[0]),
+            seeds=sorted({row['seed'] for row in group}),
+            cases=overall['cases'],
+            alarm_cases=overall['alarm_cases'],
+            stages=overall['stages'],
+            quality=overall['quality'],
+            kind=grouped(group, [row['kind'] for row in group]),
+            language=grouped(group, [row['language'] for row in group]),
+        )
         if baseline is not None:
             run['comparison'] = compare(group, baseline)
         runs.append(run)

@@ -11,8 +11,9 @@ class ProofsTest(unittest.TestCase):
         intersect = REPORT.format('intersect_spec', STANDARD)
         self.assertEqual(missing_axiom_reports(intersect + REPORT.format('union_spec', STANDARD)), [])
         self.assertEqual(missing_axiom_reports(intersect), ['union_spec'])
-        self.assertEqual(missing_axiom_reports(intersect + REPORT.format('union_spec', f'{STANDARD}, sorryAx')),
-                         ['union_spec'])
+        self.assertEqual(
+            missing_axiom_reports(intersect + REPORT.format('union_spec', f'{STANDARD}, sorryAx')), ['union_spec']
+        )
 
     def test_any_difference_makes_the_generated_file_stale(self) -> None:
         self.assertEqual(stale_diff('a\nb\n', 'a\nb\n'), '')

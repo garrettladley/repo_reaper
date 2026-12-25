@@ -1,13 +1,13 @@
 """Fetch base revisions and materialize them as isolated trees of regular text files."""
-from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from typing import Optional
+from collections.abc import Generator, Iterable
+from contextlib import contextmanager
+from pathlib import Path
 
 from benchmarks.common.data import read_json
 from benchmarks.issues.models import Prepared, Revision, Task, TreeSize
@@ -33,17 +33,31 @@ def fetch_bases(cache: Path, repo: str, tasks: Iterable[Revision]) -> None:
     if not dest.exists():
         subprocess.run(['git', 'init', '--bare', '-q', dest], check=True)
     git = ['git', '-C', str(dest)]
-    known = subprocess.check_output([*git, 'for-each-ref', '--format=%(objectname)', 'refs/tasks/'],
-                                    text=True).splitlines()
+    known = subprocess.check_output(
+        [*git, 'for-each-ref', '--format=%(objectname)', 'refs/tasks/'], text=True
+    ).splitlines()
     missing = sorted({task['base'] for task in tasks}.difference(known))
     if not missing:
         return
     print(f'{repo}: fetching {len(missing)} base revisions', file=sys.stderr, flush=True)
-    subprocess.run([*git, '-c', 'fetch.fsckObjects=true', '-c', 'pack.threads=2', 'fetch',
-                    '-q', '--depth=1', '--no-tags', '--no-recurse-submodules',
-                    f'https://github.com/{MIRRORS.get(repo, repo)}.git',
-                    *(f'{sha}:refs/tasks/{sha}' for sha in missing)],
-                   check=True, env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'})
+    subprocess.run(
+        [
+            *git,
+            '-c',
+            'fetch.fsckObjects=true',
+            '-c',
+            'pack.threads=2',
+            'fetch',
+            '-q',
+            '--depth=1',
+            '--no-tags',
+            '--no-recurse-submodules',
+            f'https://github.com/{MIRRORS.get(repo, repo)}.git',
+            *(f'{sha}:refs/tasks/{sha}' for sha in missing),
+        ],
+        check=True,
+        env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'},
+    )
 
 
 def is_text(data: bytes) -> bool:
@@ -89,10 +103,10 @@ def materialize(repo: Path, base: str, root: Path) -> TreeSize:
         reader.stdin.close()
         if reader.wait() != 0:
             raise RuntimeError('git cat-file failed')
-    return dict(files=count, bytes=size)
+    return {'files': count, 'bytes': size}
 
 
-def prepare(cache: Path, task: Task, dest: Optional[Path] = None) -> None:
+def prepare(cache: Path, task: Task, dest: Path | None = None) -> None:
     """Materialize a tree once, then save the queries, labels and ripgrep baseline for a task."""
     dest = dest or task_dir(cache, task)
     root = dest / 'tree'
@@ -108,22 +122,29 @@ def prepare(cache: Path, task: Task, dest: Optional[Path] = None) -> None:
     candidates = ripgrep(root, literals)
     labels = task['evidence'] if 'evidence' in task else targets(task['patch'])
     if not labels:
-        raise ValueError(f"no pre-existing patch targets for {task['id']}")
+        raise ValueError(f'no pre-existing patch targets for {task["id"]}')
     size = read_json(TreeSize, dest / 'size.json')
-    data = Prepared(queries=queries, literals=literals, relevant=labels, rg=candidates[:10],
-                    candidates=len(candidates), candidate_hits=len(set(candidates) & labels.keys()),
-                    missing=sorted(path for path in labels if not (root / path).is_file()),
-                    files=size['files'], bytes=size['bytes'])
+    data = Prepared(
+        queries=queries,
+        literals=literals,
+        relevant=labels,
+        rg=candidates[:10],
+        candidates=len(candidates),
+        candidate_hits=len(set(candidates) & labels.keys()),
+        missing=sorted(path for path in labels if not (root / path).is_file()),
+        files=size['files'],
+        bytes=size['bytes'],
+    )
     prepared_path(dest, task).write_text(json.dumps(data))
     print(task['id'], data['files'], data['bytes'], 'excluded targets:', data['missing'], flush=True)
 
 
 def prepared_path(dest: Path, task: Revision) -> Path:
-    return dest / f"{task['id']}.json"
+    return dest / f'{task["id"]}.json'
 
 
 @contextmanager
-def evaluation_tree(cache: Path, task: Task, transient: bool) -> Iterator[Path]:
+def evaluation_tree(cache: Path, task: Task, transient: bool) -> Generator[Path]:
     """Reuse a prepared input or materialize one private revision for all variants."""
     dest = task_dir(cache, task)
     if not transient or prepared_path(dest, task).is_file():
