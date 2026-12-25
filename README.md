@@ -177,7 +177,7 @@ use ASCII transitions, and underscores and hyphens split components in any scrip
 Canonical Unicode equivalents with different spellings can still differ.
 
 See [the measured results](benchmarks/RESULTS.md) for retrieval quality,
-latency, peak memory and known regressions. The [benchmark protocol](benchmarks/README.md)
+latency, peak memory and known regressions. The [benchmark guide](benchmarks/README.md)
 explains how to reproduce the issue and generated workloads.
 
 ## Tracing

@@ -16,7 +16,7 @@ generated query with both builds set to the same named ranker.
 
 The balanced test panel contains 33 [SWE-bench Verified](https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified)
 and 149 [SWE-bench Multilingual](https://huggingface.co/datasets/SWE-bench/SWE-bench_Multilingual)
-issues from 34 repositories. The [custom split](README.md#protocol) holds out
+issues from 34 repositories. The [custom split](issues/README.md#protocol) holds out
 entire repositories and caps each project at six issues. Development used
 19 different repositories, including Django. These scores measure local
 issue-to-file retrieval. They do not measure whether an agent can fix a bug.
@@ -76,13 +76,13 @@ equivalent excerpt report.
 
 ### A different kind of search
 
-On [CoSQA development](README.md#cosqa) the default ranker trailed
+On [CoSQA development](public/README.md#cosqa) the default ranker trailed
 `-r bm25-proximity` on the same build. Out of 500 questions the default
 returned the labeled snippet in the top ten 240 times (48.0%, MRR@10
 0.2834). BM25 proximity did so 258 times (51.6%, MRR@10 0.3137).
 Both completed all 500 searches over the same 6,267 snippets in hash order.
 
-A single [RepoQA integration check](README.md#repoqa) ranked the correct
+A single [RepoQA integration check](public/README.md#repoqa) ranked the correct
 file first but missed all target lines. Neither suite has a test score here.
 
 ## Time and memory
@@ -98,7 +98,7 @@ repeated CLI measurements below.
 
 ### Fresh processes on real projects
 
-The [timing panel](README.md#compare-fresh-searches-across-repositories)
+The [timing panel](timing/README.md#real-projects)
 selects one issue per project by the size of its pre-fix tree, before looking
 at scores or timings. Each build ran the full issue once to warm up and
 then seven times in alternating order. Each run started a new process with
@@ -159,7 +159,7 @@ measures their combined effect with the other changes on the branch.
   1,167 declarations. The verification scripts rejected 129 Verus and four
   Lean mutations. These proofs cover specified kernels and model properties.
   They do not certify the entire CLI or retrieval quality.
-* The [seeded checks](SEEDED.md) covered 608 retrieval pairs and 288 scripted
+* The [seeded checks](generated/README.md#seeded-search-and-replay) covered 608 retrieval pairs and 288 scripted
   issue pairs across 32 language profiles. All 48 saved pairs reproduced every
   non-timing field. These are generated workloads without a model in the loop.
 * All 17 [fuzz targets](../.github/workflows/verification.yml) finished with
@@ -176,46 +176,48 @@ about duplicate versions of four dependencies and one unused license entry.
 
 ## Reproduce the comparison
 
-Use the [benchmark prerequisites](README.md#reproduce) and the code at
-`290a985a287e70ed744c9052062ac1970909bbd3`. The commands use a fresh output
-directory and build the reference from its own archive and lockfile.
+Use the [benchmark setup](README.md#quick-start). The commands use a fresh output
+directory and build each side from its own archive and lockfile, `cbff210` for
+main and `290a985` for the branch.
 We measured release builds on an Apple M3 Max with 36 GB of RAM using
 macOS arm64, Rust 1.99.1, Python 3.9.6 and DuckDB 1.4.3.
 
 ```sh
 set -eu
-export RAYON_NUM_THREADS=2 PYTHONPATH=.tools/python PYTHONDONTWRITEBYTECODE=1
+export RAYON_NUM_THREADS=2 PYTHONDONTWRITEBYTECODE=1
 mkdir -p target
 out=$(mktemp -d "$PWD/target/comparison.XXXXXX")
-mkdir "$out/base"
-git archive cbff2101c6166a2d832e61a4b3eb7c72cc211471 Cargo.toml Cargo.lock crates |
-  tar -x -C "$out/base"
-cargo build --release --locked --manifest-path "$out/base/Cargo.toml" \
-  --target-dir "$out/baseline" -p repo-reaper-cli --bin repo-reaper-cli
-cargo build --release --locked -p repo-reaper-cli --bin rr
-base="$out/baseline/release/repo-reaper-cli"
-rr=target/release/rr
+build() {
+  mkdir "$out/$1"
+  git archive "$2" Cargo.toml Cargo.lock crates | tar -x -C "$out/$1"
+  cargo build --release --locked --manifest-path "$out/$1/Cargo.toml" \
+    --target-dir "$out/$1/target" -p repo-reaper-cli --bin "$3"
+}
+build base cbff2101c6166a2d832e61a4b3eb7c72cc211471 repo-reaper-cli
+build branch 290a985a287e70ed744c9052062ac1970909bbd3 rr
+base="$out/base/target/release/repo-reaper-cli"
+rr="$out/branch/target/release/rr"
 
 for scale in micro small medium large xl; do
   just corpus "$out/$scale" "$scale" 1592642302
-  python3 benchmarks/measure.py --runs 7 --baseline "$base" "$rr" \
+  python3 -m benchmarks.timing.command --runs 7 --baseline "$base" "$rr" \
     -d "$out/$scale/tree" 'order status job' > "$out/$scale.jsonl"
 done
-python3 benchmarks/measure.py --runs 7 --baseline "$base" "$rr" \
+python3 -m benchmarks.timing.command --runs 7 --baseline "$base" "$rr" \
   -r bm25-proximity -d "$out/xl/tree" 'order status job' > "$out/same-xl.jsonl"
 
-python3 benchmarks/swebench.py fetch --split test --sample balanced
-python3 benchmarks/swebench.py prepare --split test --sample balanced
-python3 benchmarks/swebench.py run --split test --sample balanced \
+python3 -m benchmarks.issues fetch --split test --sample balanced
+python3 -m benchmarks.issues prepare --split test --sample balanced
+python3 -m benchmarks.issues run --split test --sample balanced \
   --binary "$rr" --context-lines 210 --output "$out/branch.jsonl" \
   --reference "$base" "$out/main.jsonl"
-python3 benchmarks/report.py "$out/main.jsonl" -k 10
-python3 benchmarks/report.py "$out/branch.jsonl" --baseline "$out/main.jsonl" -k 10
-python3 benchmarks/measure_repos.py "$out/branch.jsonl" --query issue --runs 7 \
+python3 -m benchmarks.issues.report "$out/main.jsonl" -k 10
+python3 -m benchmarks.issues.report "$out/branch.jsonl" --baseline "$out/main.jsonl" -k 10
+python3 -m benchmarks.timing.repos "$out/branch.jsonl" --query issue --runs 7 \
   --baseline "$base" --binary "$rr" --allow-output-change > "$out/repos.json"
 ```
 
-The datasets and their source revisions are pinned in [the runner](swebench.py).
+The datasets and their source revisions are pinned in [the dataset module](issues/datasets.py).
 Only the fetch step needs network access once the dependencies are installed.
 Keep future tuning on development issues. Use a fresh, disjoint sample to
 assess changes suggested by these results.

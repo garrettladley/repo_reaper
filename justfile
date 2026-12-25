@@ -4,7 +4,7 @@ default:
 
 # run the same quality gates as the pull request CI workflow
 [group("ci")]
-ci: fmt-check lint test deny
+ci: fmt-check lint test bench-check deny
 
 # alias for the full local quality gate
 [group("ci")]
@@ -39,6 +39,18 @@ test-crate crate *ARGS:
 [group("ci")]
 deny:
     cargo deny check
+
+# install the pinned benchmark tools in an ignored environment
+[group("dev")]
+bench-setup:
+    test -x .tools/benchmarks/bin/python || python3 -m venv .tools/benchmarks
+    .tools/benchmarks/bin/python -m pip install --quiet --disable-pip-version-check --only-binary=:all: -r benchmarks/requirements.txt
+
+# test and type check the benchmark harness
+[group("ci")]
+bench-check: bench-setup
+    .tools/benchmarks/bin/python -B -m unittest discover -s benchmarks -t .
+    .tools/benchmarks/bin/python -B -m mypy --config-file benchmarks/mypy.ini
 
 # run the scheduled advisory-only security audit
 [group("ci")]
