@@ -1,16 +1,17 @@
 set positional-arguments
+set working-directory := '../..'
 
 [private]
 default:
-    @just --list
+    @just --list aeneas
 
 # run the proofs, then check that they reject known bugs
 check: proofs mutants
 
 # check the proofs. Pass --update to regenerate the Lean first
 proofs *ARGS:
-    ./run.sh "$@"
+    python3 -B -m verification.aeneas.proofs "$@"
 
 # check that the proofs reject known bugs
 mutants:
-    ./mutants.sh
+    python3 -B -m verification.aeneas.mutants
