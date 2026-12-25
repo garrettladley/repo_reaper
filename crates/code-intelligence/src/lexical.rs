@@ -10,8 +10,9 @@ use repo_reaper_types::{DocumentField, FileType};
 /// Only [`Hints::for_file_type`] adapts them to a language. A name counts as declared
 /// when it follows a keyword such as `fn`, `def` or `class` at the start of a line,
 /// after any modifiers such as `pub` or `async`. Comments open with `//`, `#` or `/*`,
-/// or with `--` at the start of a line or after whitespace. Strings use single, double,
-/// triple or backtick quotes; only triple and backtick strings may span lines.
+/// or with `--` at the start of a line or after whitespace, but not with `#[` or
+/// `#include`. Strings use single, double, triple or backtick quotes; only triple and
+/// backtick strings may span lines.
 ///
 /// ```
 /// use repo_reaper_code_intelligence::Hints;
@@ -37,7 +38,7 @@ pub struct Hints<'a> {
     file_type: FileType,
 }
 
-/// Scans as [`FileType::UnknownText`], so `//`, `/*` and `--` can open a comment.
+/// Scans as [`FileType::UnknownText`], so `//`, `/*`, `#` and `--` can open a comment.
 impl Default for Hints<'_> {
     fn default() -> Self {
         Self::for_file_type(FileType::UnknownText)
@@ -59,17 +60,30 @@ impl<'a> Hints<'a> {
     /// In Rust, a single quote opens a string only if it starts a char or byte
     /// literal. Lifetimes and loop labels are skipped. A double-quoted string may span
     /// lines, a raw string has no escapes and ends at its own hashes, and either one runs
-    /// to the end of the file if unclosed. `#` does not open a comment. Block comments
-    /// nest, and the text of an outer one keeps the markers of those inside it. A raw
-    /// identifier such as `r#type` is declared as `type`.
+    /// to the end of the file if unclosed. Block comments nest, and the text of an outer
+    /// one keeps the markers of those inside it. A raw identifier such as `r#type` is
+    /// declared as `type`.
     ///
     /// `--` opens a comment only in [`FileType::UnknownText`], the type of SQL, Lua and
     /// Haskell files. In every other type it is an operator, a flag or plain text.
     ///
     /// `//` and `/*` open comments in every type but Python, Shell, YAML, TOML and
     /// Markdown. There they are an operator or part of a path, glob or URL, so a comment
-    /// in a Markdown code block is not found either. The remaining rules are the same for
-    /// every type but Rust.
+    /// in a Markdown code block is not found either.
+    ///
+    /// Where `#` opens a comment also depends on the type:
+    ///
+    /// - Python and TOML: anywhere outside a string.
+    /// - Shell: at the start of a word, so not in `$#`, `${#name}` or `a#b`.
+    /// - YAML: at the start of a line or after whitespace.
+    /// - JavaScript and TypeScript: only in a line that starts with `#!`.
+    /// - Markdown: only in a heading such as `## Usage`, whose text is recorded as a
+    ///   comment.
+    /// - Rust, Go and JSON: nowhere.
+    /// - [`FileType::UnknownText`]: anywhere outside a string, except in `#[` and
+    ///   `#include`.
+    ///
+    /// The remaining rules are the same for every type but Rust.
     ///
     /// ```
     /// use repo_reaper_code_intelligence::Hints;
@@ -101,7 +115,7 @@ impl<'a> Hints<'a> {
     /// assert_eq!(hints.fragments(DocumentField::Symbol), ["split", "type"]);
     ///
     /// let mut shell = Hints::for_file_type(FileType::Shell);
-    /// shell.push_line("grep --include \"*.rs\" # search");
+    /// shell.push_line("grep --include \"*.rs\" ${#dirs} # search");
     ///
     /// assert_eq!(shell.fragments(DocumentField::StringLiteral), ["*.rs"]);
     /// assert_eq!(shell.fragments(DocumentField::Comment), [" search"]);
@@ -125,9 +139,10 @@ impl<'a> Hints<'a> {
     /// Scans all of `text` in one pass, trimming leading ASCII whitespace per line.
     ///
     /// The language is unknown here, so the text scans as [`FileType::UnknownText`]. A
-    /// shell flag such as `--name` or a glob such as `dist/*` can pass for a comment, a
-    /// Rust lifetime for an open quote, a raw string for a comment and the end of a nested
-    /// comment for code. Use [`Hints::for_file_type`] when the file type is known.
+    /// shell flag such as `--name`, a glob such as `dist/*` or a private field such as
+    /// `#name` can pass for a comment, a Rust lifetime for an open quote, a raw string for
+    /// a comment and the end of a nested comment for code. Use [`Hints::for_file_type`]
+    /// when the file type is known.
     ///
     /// Malformed input is accepted. An unclosed comment, triple-quoted string or
     /// backtick string runs to the end of the text. Any other unclosed quote
@@ -305,11 +320,7 @@ impl<'a> Hints<'a> {
                             self.comments.push(&line[cursor + 2..]);
                             return;
                         }
-                        (b'#', _)
-                            if !rust
-                                && next != Some(b'[')
-                                && !bytes[cursor..].starts_with(b"#include") =>
-                        {
+                        (b'#', _) if hash_opens_comment(self.file_type, bytes, cursor) => {
                             self.comments.push(&line[cursor + 1..]);
                             return;
                         }
@@ -374,6 +385,32 @@ fn has_slash_comments(file_type: FileType) -> bool {
         // outnumber the comments in fenced code, and a glob would hide the rest of the
         // file. HTML comments do not use slashes, and `.mdx` files are `UnknownText`.
         FileType::Shell | FileType::Yaml | FileType::Toml | FileType::Markdown => false,
+    }
+}
+
+/// Whether the `#` at `at` in `line` opens a comment, or a heading in Markdown.
+/// The line has no leading whitespace, and the `#` is outside any string.
+fn hash_opens_comment(file_type: FileType, line: &[u8], at: usize) -> bool {
+    let next = line.get(at + 1);
+    match file_type {
+        // An attribute, a private field, or a syntax error.
+        FileType::Rust | FileType::Go | FileType::Json => false,
+        // A hashbang. Any other `#` names a private member.
+        FileType::JavaScript | FileType::TypeScript => at == 0 && next == Some(&b'!'),
+        FileType::Python | FileType::Toml => true,
+        FileType::Yaml => at == 0 || line[at - 1].is_ascii_whitespace(),
+        // These bytes end the word before them.
+        FileType::Shell => {
+            at == 0 || line[at - 1].is_ascii_whitespace() || b";&|()<>".contains(&line[at - 1])
+        }
+        // One to six hashes before a space or the end of the line.
+        FileType::Markdown if at == 0 => {
+            let level = line.iter().take_while(|&&b| b == b'#').count();
+            level <= 6 && line.get(level).is_none_or(u8::is_ascii_whitespace)
+        }
+        FileType::Markdown => false,
+        // Ruby, Perl and others, except for attributes in PHP and includes in C.
+        FileType::UnknownText => next != Some(&b'[') && !line[at..].starts_with(b"#include"),
     }
 }
 
@@ -700,13 +737,15 @@ mod tests {
             (FileType::Toml, "-- \"arg\" #"),
             (FileType::Yaml, "run: test --name \"arg\" #"),
             (FileType::Json, "-- \"arg\" //"),
-            (FileType::Markdown, "Pass --name \"arg\" #"),
         ] {
             let text = format!("{code} note");
             let hints = scan_as(file_type, &text);
             assert_eq!(hints.fragments(StringLiteral), ["arg"], "{file_type:?}");
             assert_eq!(hints.fragments(Comment), [" note"], "{file_type:?}");
         }
+        let hints = scan_as(FileType::Markdown, "Pass --name \"arg\" twice");
+        assert_eq!(hints.fragments(StringLiteral), ["arg"]);
+        assert!(hints.fragments(Comment).is_empty());
         // SQL, Lua and Haskell have no file type of their own.
         let text = "-- a\nx = 1 -- \"b\"\ny--z";
         for hints in [scan_as(FileType::UnknownText, text), Hints::scan(text)] {
@@ -740,6 +779,50 @@ mod tests {
             let hints = scan_as(file_type, "/* a\n*/ \"b\" // c");
             assert_eq!(hints.fragments(Comment), [" a", "", " c"], "{file_type:?}");
             assert_eq!(hints.fragments(StringLiteral), ["b"], "{file_type:?}");
+        }
+    }
+
+    #[test]
+    fn hashes_open_comments_only_where_the_language_allows() {
+        use FileType::*;
+        for (file_types, code, comments) in [
+            (&[JavaScript, TypeScript][..], "this.#n = #n in", &[][..]),
+            (&[JavaScript, TypeScript], "#n = 1; f()", &[]),
+            (
+                &[JavaScript, TypeScript],
+                "#!/usr/bin/env node",
+                &["!/usr/bin/env node"],
+            ),
+            (&[Go, Json, Rust], "# a #b #!c", &[]),
+            (&[Python, Toml, UnknownText], "a# b", &[" b"]),
+            (&[Python, Toml, Yaml, Shell], "#[a]", &["[a]"]),
+            (&[Python, Toml, Yaml, Shell], "#include", &["include"]),
+            (&[UnknownText], "#[a] #include", &[]),
+            (&[Yaml, Shell], "# a", &[" a"]),
+            (&[Yaml, Shell], "a #b", &["b"]),
+            (&[Yaml, Shell], "a\t## b", &["# b"]),
+            (&[Yaml, Shell], "a#b \\# 'c'#d", &[]),
+            (&[Shell], "$# ${#a} ${a#b} ${a##*/} ${a/#b} $((2#1))", &[]),
+            (&[Shell], "a;#b", &["b"]),
+            (&[Shell], "(#b", &["b"]),
+            (&[Yaml], "a;#b (#c", &[]),
+            (&[Markdown], "# a", &[" a"]),
+            (&[Markdown], "### a (#1)", &["## a (#1)"]),
+            (&[Markdown], "#\ta", &["\ta"]),
+            (&[Markdown], "#1 and #a, C# (#5802) # b", &[]),
+            (&[Markdown], "####### a", &[]),
+        ] {
+            for &file_type in file_types {
+                let hints = scan_as(file_type, code);
+                assert_eq!(hints.fragments(Comment), comments, "{file_type:?} {code}");
+                if comments.is_empty() {
+                    // The rest of the line is still scanned.
+                    let text = format!("{code} \"after\"");
+                    let hints = scan_as(file_type, &text);
+                    let last = hints.fragments(StringLiteral).last();
+                    assert_eq!(last, Some(&"after"), "{file_type:?} {code}");
+                }
+            }
         }
     }
 
@@ -793,11 +876,7 @@ mod tests {
     #[test]
     fn other_languages_keep_single_quoted_strings() {
         let text = "f('one', 'b') # note\nx = '''two\nthree'''\ndon't 'open # hidden";
-        for file_type in [
-            FileType::Python,
-            FileType::JavaScript,
-            FileType::UnknownText,
-        ] {
+        for file_type in [FileType::Python, FileType::Toml, FileType::UnknownText] {
             let hints = scan_as(file_type, text);
             assert_eq!(hints.fragments(StringLiteral), ["one", "b", "two", "three"]);
             assert_eq!(hints.fragments(Comment), [" note"]);
