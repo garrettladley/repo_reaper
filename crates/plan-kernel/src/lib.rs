@@ -21,7 +21,7 @@
 //! );
 //! ```
 
-// Checked by `verification/verus/run.sh`, which sets `verus_only`.
+// `just verus proofs` enables the proof modules with `verus_only`.
 #![cfg_attr(verus_only, feature(proc_macro_hygiene))]
 
 #[cfg(verus_only)]

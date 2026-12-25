@@ -44,40 +44,7 @@ test *ARGS:
 # require docs and a runnable example on every public item: just doc-check ranking
 [group("ci")]
 doc-check crate="":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    crates=({{ if crate == "" { "$(ls crates)" } else { crate } }})
-    if grep -nE '^ *doctest *= *false' crates/*/Cargo.toml; then
-        echo "error: doctests must stay enabled" >&2
-        exit 1
-    fi
-    if grep -rnE '//[/!] *(```|~~~).*(ignore|no_run)' crates/*/src; then
-        echo "error: examples must run" >&2
-        exit 1
-    fi
-    # Nightly can write the docs as JSON. rustdoc's own missing example lint
-    # skips items re-exported from private modules, so check the JSON instead.
-    RUSTDOCFLAGS="-Zunstable-options --output-format json -Dmissing_docs -Dwarnings" \
-        cargo +nightly doc --locked --no-deps --all-features "${crates[@]/#/-prepo-reaper-}" --target-dir target/doc-check
-    missing=""
-    for crate in "${crates[@]}"; do
-        missing+="$(jq -r '
-            def has_example:
-                [(.docs // "") | splits("(^|\n) *(```|~~~)")] as $parts
-                | any(range(1; $parts | length; 2); $parts[.] | split("\n")[0]
-                    | test("^[ ,]*((rust|should_panic|compile_fail|standalone_crate|edition[0-9]+)[ ,]*)*$"));
-            .index as $items
-            # Methods in trait impls share the docs of the trait.
-            | ([$items[].inner.impl? // empty | select(.trait != null) | .items[] | {key: tostring, value: true}]
-                | from_entries) as $inherited
-            | $items[.root | tostring], ($items[]
-                | select(.inner | has("struct") or has("enum") or has("union") or has("trait") or has("function") or has("macro"))
-                | select($inherited[.id | tostring] | not))
-            | select(has_example | not)
-            | "\(.span.filename):\(.span.begin[0]): \(.name)\n"
-        ' "target/doc-check/doc/repo_reaper_${crate//-/_}.json")"
-    done
-    if [[ -n "$missing" ]]; then printf 'error: public items without an example:\n%s\n' "$missing" >&2; exit 1; fi
+    python3 -B -m verification.doc_check "$1"
 
 # check dependency licenses, sources, bans and advisories
 [group("ci")]
