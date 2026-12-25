@@ -45,6 +45,8 @@ repo-reaper-types.workspace = true
 
 anyhow.workspace = true
 clap.workspace = true
+clap_complete.workspace = true
+clap_mangen.workspace = true
 jiff.workspace = true
 notify.workspace = true
 rayon.workspace = true

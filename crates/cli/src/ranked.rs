@@ -78,11 +78,8 @@ pub(crate) fn run(args: &Args, config: &ReaperConfig, text: &str) -> Result<bool
     };
     let session = Session::open(args, config, projection)?;
     let stdout = io::stdout();
-    session.write(
-        &query,
-        &mut BufWriter::new(stdout.lock()),
-        Terminal::new(args.color, args.theme, stdout.is_terminal()),
-    )
+    let terminal = Terminal::new(args.color, args.theme, stdout.is_terminal());
+    session.write(&query, &mut BufWriter::new(stdout.lock()), terminal)
 }
 
 fn analyze(args: &Args, config: &ReaperConfig, text: &str) -> AnalyzedQuery {
@@ -351,16 +348,15 @@ impl<'a> Session<'a> {
 impl Hit<'_> {
     fn write_text(&self, out: &mut impl Write, terminal: Terminal) -> io::Result<()> {
         terminal.path(out, self.path)?;
-        if let Some(p) = &self.excerpt {
-            terminal.range(out, p)?;
-            terminal.excerpt(out, self.path, p, self.source)?;
-            if !p.content.ends_with('\n') {
-                writeln!(out)?;
-            }
-            writeln!(out)
-        } else {
-            writeln!(out, " score={:.6}", self.score)
+        let Some(p) = &self.excerpt else {
+            return terminal.score(out, self.score);
+        };
+        terminal.range(out, p)?;
+        terminal.excerpt(out, self.path, p, self.source)?;
+        if !p.content.ends_with('\n') {
+            writeln!(out)?;
         }
+        writeln!(out)
     }
 }
 

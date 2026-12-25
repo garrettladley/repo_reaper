@@ -57,9 +57,15 @@ impl Scope {
     /// # Ok::<(), anyhow::Error>(())
     /// ```
     pub fn new(path: &Path) -> Result<Self> {
-        let root = path.canonicalize().context("invalid search root")?;
+        let root = path
+            .canonicalize()
+            .with_context(|| format!("invalid search root '{}'", path.display()))?;
         let single = root.is_file();
-        ensure!(single || root.is_dir(), "expected a file or directory");
+        ensure!(
+            single || root.is_dir(),
+            "invalid search root '{}': expected a file or directory",
+            path.display()
+        );
         Ok(Self { root, single })
     }
 

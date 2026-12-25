@@ -1,4 +1,6 @@
+set minimum-version := '1.55.0'
 set shell := ["bash", "-euo", "pipefail", "-c"]
+set script-interpreter := ["bash", "-euo", "pipefail"]
 set positional-arguments
 
 # benchmarks, seeded replays and generated corpora
@@ -17,44 +19,60 @@ mod aeneas 'verification/aeneas'
 default:
     @just --list --list-submodules
 
-# run the checks in the CI workflow
+# run everything a merge requires, one stage at a time because fuzzing uses every core
 [group("ci")]
-ci: fmt-check lint test doc-check deny py-fmt-check py-lint py-test py-typecheck bench::replay
+ci: check verify fuzz::all
+
+# run the checks in the CI workflow, without the slower proofs and fuzzing
+[group("ci")]
+[parallel]
+check: fmt-check lint test doctest doc-check deny py-fmt-check py-lint py-test py-typecheck bench::replay
 
 # check the Verus and Lean proofs and run their mutation tests
 [group("ci")]
+[parallel]
 verify: verus::check aeneas::check
 
 # check formatting
 [group("ci")]
 fmt-check:
     cargo +nightly fmt --all -- --check
+    cargo +nightly fmt --manifest-path fuzz/Cargo.toml -- --check
 
-# run clippy with all workspace lints as errors
+# run clippy on the workspace and the fuzz targets with warnings as errors
 [group("ci")]
 lint:
     cargo clippy --workspace --all-targets --all-features -- -D warnings
+    cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets --all-features -- -D warnings
 
-# run all workspace tests with warnings as errors: just test -- --nocapture
+# run all workspace tests except doctests, with warnings as errors: just test -- --nocapture
 [env("CARGO_BUILD_WARNINGS", "deny")]
 [group("ci")]
 test *ARGS:
-    cargo test --workspace "$@"
+    cargo test --workspace --lib --bins --tests --examples "$@"
+
+# run the examples in the documentation, with warnings as errors
+[env("CARGO_BUILD_WARNINGS", "deny")]
+[group("ci")]
+doctest *ARGS:
+    cargo test --workspace --doc "$@"
 
 # check public API examples in all libraries or one crate, e.g. just doc-check ranking
 [group("ci")]
 doc-check crate="":
     uv run --locked --no-dev -m verification.doc_check "$1"
 
-# check dependency licenses, sources, bans and advisories
+# check dependency licenses, sources, bans and advisories, and the fuzz targets' sources and advisories
 [group("ci")]
 deny:
     cargo deny check
+    cargo deny --manifest-path fuzz/Cargo.toml check advisories sources
 
 # check advisories only, as the scheduled audit does
 [group("ci")]
 audit:
     cargo deny check advisories
+    cargo deny --manifest-path fuzz/Cargo.toml check advisories
 
 # print a recipe's dependencies as JSON, the job matrix the workflows run
 [group("ci")]
@@ -89,6 +107,7 @@ py-typecheck:
 # format with nightly, which rustfmt.toml needs
 fmt:
     cargo +nightly fmt --all
+    cargo +nightly fmt --manifest-path fuzz/Cargo.toml
 
 # compile the workspace
 build:
@@ -99,9 +118,8 @@ test-crate crate *ARGS:
     cargo test -p "repo-reaper-$1" "${@:2}"
 
 # score a fresh seeded corpus, e.g. just eval --ranking-algorithm bm25f
+[script]
 eval *ARGS:
-    #!/usr/bin/env bash
-    set -euo pipefail
     mkdir -p target
     work="$(mktemp -d target/eval.XXXXXXXX)"
     trap 'rm -rf -- "$work"' EXIT

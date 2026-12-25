@@ -8,6 +8,8 @@ pub fn run(root: &Path, args: &[&str], input: &str) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_rr"))
         .current_dir(root)
         .env_remove("RR_TRACE")
+        .env_remove("RR_THEME")
+        .env_remove("COLORTERM")
         .env("RAYON_NUM_THREADS", "2")
         .args(args)
         .stdin(Stdio::piped())

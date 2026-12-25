@@ -1,11 +1,8 @@
+set default-list
 set positional-arguments
 set working-directory := '../..'
 
-[private]
-default:
-    @just --list aeneas
-
-# run the proofs, then check that they reject known bugs
+# run the proofs, then check that they reject known bugs. Not parallel: both write .lake
 check: proofs mutants
 
 # check the proofs. Pass --update to regenerate the Lean first

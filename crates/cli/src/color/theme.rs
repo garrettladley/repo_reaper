@@ -49,7 +49,7 @@ impl Style {
         }
     }
 
-    const DIM: Self = Self {
+    pub(crate) const DIM: Self = Self {
         fg: None,
         dim: true,
         italic: false,
@@ -138,8 +138,8 @@ pub(crate) struct Theme {
 /// The default: the terminal's own palette, readable on light and dark backgrounds.
 pub(crate) static ANSI: Theme = Theme {
     name: "ansi",
-    path: Style::fg(Color::Palette(6)),
-    range: Style::DIM,
+    path: Style::fg(Color::Palette(5)),
+    range: Style::fg(Color::Palette(2)),
     attribute: Style::fg(Color::Palette(6)),
     comment: Style::DIM,
     constant: Style::fg(Color::Palette(6)),

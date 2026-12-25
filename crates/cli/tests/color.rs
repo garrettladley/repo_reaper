@@ -1,4 +1,5 @@
-//! Checks when ranked text is colored and that every other output is unchanged.
+//! Checks syntax highlighting and themes in ranked text, and that JSON never changes.
+//! `cli.rs` checks when color is on.
 
 use std::{fs, path::Path, process::Output};
 
@@ -24,16 +25,6 @@ fn corpus() -> tempfile::TempDir {
     fs::write(dir.path().join("keeper.rs"), source).unwrap();
     fs::write(dir.path().join("notes.toml"), "lighthouse = \"keeper\"\n").unwrap();
     dir
-}
-
-#[test]
-fn piped_text_has_no_color_unless_asked() {
-    let dir = corpus();
-    let query = ["lighthouse keeper", "--lines", "3"];
-    let piped = rr(dir.path(), &query);
-    assert!(!piped.stdout.contains(&0x1b), "{piped:?}");
-    let never = rr(dir.path(), &[&query[..], &["--color", "never"]].concat());
-    assert_eq!(never.stdout, piped.stdout);
 }
 
 #[test]
@@ -63,7 +54,7 @@ fn always_colors_an_excerpt_that_starts_inside_a_comment_as_comment() {
         .find(|hit| hit.contains("keeper.rs"))
         .expect("keeper.rs is a hit");
     assert!(
-        rust.starts_with("\x1b[36mkeeper.rs\x1b[0m\x1b[2m:"),
+        rust.starts_with("\x1b[35mkeeper.rs\x1b[0m:\x1b[32m"),
         "{rust:?}"
     );
     assert!(
@@ -81,6 +72,7 @@ fn always_overrides_no_color_and_paths_without_a_grammar_stay_plain() {
         .current_dir(dir.path())
         .env("NO_COLOR", "1")
         .env_remove("RR_TRACE")
+        .env_remove("RR_THEME")
         .args(["lighthouse keeper", "--color", "always"])
         .output()
         .unwrap();
@@ -91,22 +83,8 @@ fn always_overrides_no_color_and_paths_without_a_grammar_stay_plain() {
         .expect("notes.toml is a hit");
     assert_eq!(
         toml,
-        "\x1b[36mnotes.toml\x1b[0m\x1b[2m:1-1\x1b[0m\nlighthouse = \"keeper\""
+        "\x1b[35mnotes.toml\x1b[0m:\x1b[32m1-1\x1b[0m\nlighthouse = \"keeper\""
     );
-}
-
-#[test]
-fn files_mode_colors_only_the_path() {
-    let dir = corpus();
-    let out = rr(
-        dir.path(),
-        &["lighthouse keeper", "--files", "--color", "always"],
-    );
-    let text = String::from_utf8(out.stdout).unwrap();
-    for line in text.lines() {
-        assert!(line.starts_with("\x1b[36m"), "{line:?}");
-        assert!(line.contains("\x1b[0m score="), "{line:?}");
-    }
 }
 
 #[test]

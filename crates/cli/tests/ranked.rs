@@ -293,7 +293,7 @@ fn explanations_preserve_keyword_and_declaration_weights() {
         let fields = exact["matched_fields"].as_array().unwrap();
         let symbol = fields
             .iter()
-            .find(|field| field["field"] == "Symbol")
+            .find(|field| field["field"] == "symbols")
             .unwrap();
         assert!(
             (exact["query_weight"].as_f64().unwrap() - identifier).abs() < 1e-12,
@@ -371,7 +371,7 @@ fn statuses_distinguish_misses_from_invalid_arguments() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     fs::write(root.join("x"), "needle").unwrap();
-    for query in [vec!["notfound"], vec!["regex", "notfound"]] {
+    for query in [vec!["notfound"], vec!["-E", "notfound"]] {
         let out = search(root, &query);
         assert_eq!(out.status.code(), Some(1));
         assert!(out.stdout.is_empty());
@@ -387,14 +387,16 @@ fn statuses_distinguish_misses_from_invalid_arguments() {
         &["needle", "--files", "--lines", "3"],
         &["needle", "missing"],
         &["needle", "--cache-dir", "cache", "--no-cache"],
-        &["regex", "("],
+        &["-E", "("],
+        &["-E", "needle", "-n", "3"],
+        &["-E", "needle", "--files"],
     ] {
         let out = search(root, bad);
         assert_eq!(out.status.code(), Some(2), "{bad:?} {out:?}");
         assert!(!out.stderr.is_empty());
         assert!(out.stdout.is_empty());
     }
-    let out = search(root, &["regex", "needle", "x"]);
+    let out = search(root, &["-E", "needle", "x"]);
     assert!(out.status.success(), "{out:?}");
 }
 

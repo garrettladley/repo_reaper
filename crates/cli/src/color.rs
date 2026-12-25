@@ -1,7 +1,9 @@
-//! Terminal escaping and colors for ranked text output.
+//! Terminal escaping and colors for text output.
 //!
-//! A [`theme::Theme`] picks the style of each part. Every styled run ends with
-//! a reset before its newline, so a pager or `head` never inherits a color.
+//! Ranked hits take each part's style from a [`theme::Theme`]. Regex matches
+//! use the fixed ripgrep colors below, which the default theme shares. Every
+//! styled run ends with a reset before its newline, so a pager or `head` never
+//! inherits a color.
 
 use std::{
     env,
@@ -9,14 +11,18 @@ use std::{
     path::Path,
 };
 
-use clap::ColorChoice;
 use repo_reaper_passages::Passage;
+
+use crate::ColorChoice;
 
 pub(crate) mod theme;
 
 use theme::{Style, Theme};
 
-const RESET: &[u8] = b"\x1b[0m";
+pub(crate) const PATH_COLOR: &str = "\x1b[35m";
+pub(crate) const LOCATION_COLOR: &str = "\x1b[32m";
+pub(crate) const MATCH_COLOR: &str = "\x1b[1;31m";
+pub(crate) const RESET: &str = "\x1b[0m";
 
 /// How ranked text is written for its reader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,11 +52,7 @@ impl Default for Terminal {
 impl Terminal {
     /// Escapes for a terminal, and colors it unless `choice` or `NO_COLOR` says not to.
     pub(crate) fn new(choice: ColorChoice, theme: &'static Theme, is_terminal: bool) -> Self {
-        let color = match choice {
-            ColorChoice::Always => true,
-            ColorChoice::Never => false,
-            ColorChoice::Auto => is_terminal && env::var_os("NO_COLOR").is_none(),
-        };
+        let color = choice.enabled(is_terminal);
         let truecolor = env::var("COLORTERM").is_ok_and(|v| v == "truecolor" || v == "24bit");
         Self {
             escape: is_terminal,
@@ -74,9 +76,17 @@ impl Terminal {
 
     /// Writes `:start-end` and a newline.
     pub(crate) fn range(self, out: &mut impl Write, passage: &Passage<'_>) -> io::Result<()> {
+        out.write_all(b":")?;
         self.paint(out, self.theme.range, |out| {
-            write!(out, ":{}-{}", passage.start, passage.end)
+            write!(out, "{}-{}", passage.start, passage.end)
         })?;
+        writeln!(out)
+    }
+
+    /// Writes ` score=S` and a newline, for a hit printed without an excerpt.
+    pub(crate) fn score(self, out: &mut impl Write, score: f64) -> io::Result<()> {
+        out.write_all(b" ")?;
+        self.paint(out, Style::DIM, |out| write!(out, "score={score:.6}"))?;
         writeln!(out)
     }
 
@@ -114,7 +124,7 @@ impl Terminal {
         }
         style.start(out, self.truecolor)?;
         write(out)?;
-        out.write_all(RESET)
+        out.write_all(RESET.as_bytes())
     }
 
     fn styled(self, out: &mut impl Write, style: Style, text: &str) -> io::Result<()> {
@@ -290,10 +300,10 @@ mod syntax {
 mod tests {
     use std::path::Path;
 
-    use clap::ColorChoice;
     use repo_reaper_passages::Passage;
 
-    use super::{Terminal, list_themes, theme};
+    use super::{LOCATION_COLOR, PATH_COLOR, RESET, Terminal, list_themes, theme};
+    use crate::ColorChoice;
 
     fn passage(content: &str) -> Passage<'_> {
         Passage {
@@ -349,7 +359,7 @@ mod tests {
         let out = render(colored(false), "a.rs", "/* two\nlines */ fn run() {}\n");
         assert_eq!(
             out,
-            "\x1b[36ma.rs\x1b[0m\x1b[2m:1-2\x1b[0m\n\
+            "\x1b[35ma.rs\x1b[0m:\x1b[32m1-2\x1b[0m\n\
              \x1b[2m/* two\x1b[0m\n\
              \x1b[2mlines */\x1b[0m \x1b[35mfn\x1b[0m \x1b[34mrun\x1b[0m() {}\n"
         );
@@ -390,7 +400,7 @@ mod tests {
             "a\x1b.rs",
             "let s = \"\x1b[2J\"; // \x07\x1b]0;x\x07\n",
         );
-        let ours = ["\x1b[0m", "\x1b[2m", "\x1b[32m", "\x1b[35m", "\x1b[36m"];
+        let ours = ["\x1b[0m", "\x1b[2m", "\x1b[32m", "\x1b[35m"];
         let mut rest = out.clone();
         for code in ours {
             rest = rest.replace(code, "");
@@ -398,6 +408,23 @@ mod tests {
         assert!(!rest.contains('\x1b') && !rest.contains('\x07'), "{out:?}");
         assert!(rest.starts_with("a\\u{1b}.rs:1-1\n"), "{rest:?}");
         assert!(rest.contains("\"\\u{1b}[2J\""), "{rest:?}");
+    }
+
+    #[test]
+    fn the_default_theme_draws_paths_and_lines_as_regex_matches_do() {
+        let out = render(colored(false), "notes.toml", "a = 1\n");
+        assert_eq!(
+            out,
+            format!("{PATH_COLOR}notes.toml{RESET}:{LOCATION_COLOR}1-1{RESET}\na = 1\n")
+        );
+        let mut files = Vec::new();
+        let terminal = colored(false);
+        terminal.path(&mut files, Path::new("a.rs")).unwrap();
+        terminal.score(&mut files, 0.5).unwrap();
+        assert_eq!(
+            String::from_utf8(files).unwrap(),
+            format!("{PATH_COLOR}a.rs{RESET} \x1b[2mscore=0.500000{RESET}\n")
+        );
     }
 
     #[test]
