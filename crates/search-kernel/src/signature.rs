@@ -12,6 +12,8 @@ verus! {
         ((((pack as int * 2654435761) % 4294967296) as u32) >> 16u32) as u16
     }
 
+    // Opaque so loop proofs track window keys by position, without unfolding the nonlinear hash.
+    #[verifier::opaque]
     pub open spec fn key_at(bytes:Seq<u8>,i:int) -> u16 {
         gram(bytes[i],bytes[i+1],bytes[i+2])
     }
@@ -199,7 +201,7 @@ pub fn record_windows(words: &mut [u16], bytes: &[u8]) {
         let key = triple_key(bytes[i], bytes[i + 1], bytes[i + 2]);
         mark_key(words, key);
         proof! {
-            assert(key == key_at(bytes@, i as int));
+            assert(key == key_at(bytes@, i as int)) by { reveal(key_at); }
             assert forall|j:int| 0 <= j <= i implies possible(words@,#[trigger] key_at(bytes@,j)) by {
                 if j == i {
                     assert(key == key_at(bytes@,j));
