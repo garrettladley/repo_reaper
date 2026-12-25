@@ -53,7 +53,7 @@ use repo_reaper_types::{DocId, Term};
 
 /// Version of the file layout and analyzers. A snapshot with any other version is
 /// rejected, and the value also feeds [`config_hash`].
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 13;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 14;
 const SNAPSHOT_FILE: &str = "snapshot.json";
 
 /// Describes a snapshot: what it was built from, and when.

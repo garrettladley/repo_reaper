@@ -144,7 +144,9 @@ thread_local! {
 ///
 /// In Markdown, `#` headings are symbols and fenced code blocks are strings. A
 /// frontmatter block opened by `---` on the first line is added last, without
-/// its fences. It is recognized only with `\n` line endings.
+/// its fences. It ends at the next line that is exactly `---`. Both fences may
+/// have trailing whitespace and end in `\n` or `\r\n`. An empty or unclosed block
+/// is not recorded.
 ///
 /// The first call for a language compiles its query. Later calls reuse it, and
 /// each thread reuses its parser.
@@ -302,28 +304,32 @@ fn field_for_capture(name: &str) -> Option<DocumentField> {
     }
 }
 
-fn markdown_frontmatter(content: &str) -> Vec<DocumentFeature> {
-    let Some(rest) = content.strip_prefix("---\n") else {
-        return Vec::new();
-    };
-    let Some(end) = rest.find("\n---") else {
-        return Vec::new();
-    };
-    let start = 4;
-    let end_byte = start + end;
-    let text = content[start..end_byte].trim().to_string();
-    if text.is_empty() {
-        return Vec::new();
+fn markdown_frontmatter(content: &str) -> Option<DocumentFeature> {
+    let is_delimiter = |line: &str| line.trim_ascii_end() == "---";
+    let mut lines = content.split_inclusive('\n');
+    let start = lines.next().filter(|line| is_delimiter(line))?.len();
+    let mut end = start;
+    loop {
+        let line = lines.next()?;
+        if is_delimiter(line) {
+            break;
+        }
+        end += line.len();
     }
 
-    vec![DocumentFeature {
+    // The line ending before the closing delimiter is not part of the block.
+    let block = &content[start..end];
+    let block = block.strip_suffix('\n').unwrap_or(block);
+    let block = block.strip_suffix('\r').unwrap_or(block);
+    let text = block.trim();
+    (!text.is_empty()).then(|| DocumentFeature {
         field: DocumentField::Frontmatter,
-        text,
+        text: text.to_string(),
         span: Some(ByteSpan {
             start,
-            end: end_byte,
+            end: start + block.len(),
         }),
-    }]
+    })
 }
 
 #[cfg(test)]
@@ -446,6 +452,75 @@ impl Scorer for SearchHit {
                 let span = feature.span.unwrap();
                 assert_eq!(feature.text, content[span.start..span.end].trim());
             }
+        }
+    }
+
+    /// Checks the frontmatter text, its span in `source`, and its first line.
+    #[track_caller]
+    fn assert_frontmatter(source: &str, expected: Option<&str>) {
+        let extracted = extract(FileType::Markdown, Path::new("a.md"), source)
+            .unwrap()
+            .unwrap();
+        let blocks: Vec<_> = extracted
+            .features()
+            .iter()
+            .filter(|feature| feature.field == DocumentField::Frontmatter)
+            .collect();
+        let texts: Vec<_> = blocks.iter().map(|block| block.text.as_str()).collect();
+        assert_eq!(texts, Vec::from_iter(expected), "{source:?}");
+        for block in blocks {
+            let span = block.span.unwrap();
+            assert_eq!(&source[span.start..span.end], block.text, "{source:?}");
+            assert_eq!(source[..span.start].lines().count(), 1, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn frontmatter_accepts_either_line_ending() {
+        for (source, expected) in [
+            ("---\na: 1\nb: 2\n---\n# T\n", "a: 1\nb: 2"),
+            ("---\r\na: 1\r\nb: 2\r\n---\r\n# T\r\n", "a: 1\r\nb: 2"),
+            ("---\r\na: 1\nb: 2\r\n---\n# T\n", "a: 1\nb: 2"),
+            ("---\na: 1\r\nb: 2\n---\r\n# T\n", "a: 1\r\nb: 2"),
+            ("---\na: é\n---", "a: é"),
+            ("---\r\na: é\r\n---", "a: é"),
+            ("--- \t\r\na: 1\n---  \n# T\n", "a: 1"),
+        ] {
+            assert_frontmatter(source, Some(expected));
+        }
+    }
+
+    #[test]
+    fn frontmatter_ends_only_at_an_exact_delimiter_line() {
+        for (source, expected) in [
+            ("---\na: 1\n----\nb: 2\n---\n", "a: 1\n----\nb: 2"),
+            ("---\na: 1\n---x\nb: 2\n---\n", "a: 1\n---x\nb: 2"),
+            ("---\na: 1\n ---\nb: 2\n---\n", "a: 1\n ---\nb: 2"),
+            ("---\r\na: 1\r\n----\r\n---\r\n", "a: 1\r\n----"),
+            ("---\na: 1\n---\nbody\n---\n", "a: 1"),
+        ] {
+            assert_frontmatter(source, Some(expected));
+        }
+    }
+
+    #[test]
+    fn missing_or_empty_frontmatter_is_not_recorded() {
+        for source in [
+            "",
+            "---",
+            "---\n",
+            "---\na: 1\n# T\n",
+            "---\r\na: 1\r\n----\r\n",
+            "---\n---\n",
+            "---\r\n---\r\n",
+            "---\n\n---\n",
+            "---\n---\nbody\n---\n",
+            "----\na: 1\n---\n",
+            "----\r\na: 1\r\n---\r\n",
+            "---x\na: 1\n---\n",
+            "\n---\na: 1\n---\n",
+        ] {
+            assert_frontmatter(source, None);
         }
     }
 }
