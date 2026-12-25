@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{BufWriter, Write},
+    io::{self, BufWriter, Write},
     path::Path,
     process::Command as ProcessCommand,
 };
@@ -237,15 +237,17 @@ pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Re
         comparison.file_retrieval.regressions =
             collect_regressions(&comparison, args.eval_regression_threshold);
 
-        match args.eval_format {
-            EvalOutputFormat::Pretty => print_evaluation_comparison(&comparison),
+        let mut out = io::stdout().lock();
+        let printed = match args.eval_format {
+            EvalOutputFormat::Pretty => print_evaluation_comparison(&mut out, &comparison),
             EvalOutputFormat::Json => {
                 let json = serde_json::to_string_pretty(&comparison)
                     .context("failed to serialize evaluation comparison")?;
-                println!("{json}");
+                writeln!(out, "{json}")
             }
-        }
+        };
 
+        // Report regressions even if nobody read the comparison.
         if !comparison.file_retrieval.regressions.is_empty() {
             bail!(
                 "evaluation regressed beyond threshold {}: {}",
@@ -263,7 +265,7 @@ pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Re
             );
         }
 
-        return Ok(());
+        return Ok(printed?);
     }
 
     let mut json_report = JsonReport {
@@ -271,8 +273,9 @@ pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Re
         corpus: coverage,
         passages: None,
     };
+    let mut out = io::stdout().lock();
     match args.eval_format {
-        EvalOutputFormat::Pretty => print_pretty_evaluation(&evaluation_report),
+        EvalOutputFormat::Pretty => print_pretty_evaluation(&mut out, &evaluation_report)?,
         EvalOutputFormat::Json if args.eval_passages => {
             let scope = repo_reaper_rg_input::Scope::new(&index_root)?;
             let passages = evaluation_data
@@ -307,12 +310,12 @@ pub(crate) fn evaluate_training(args: &crate::Args, config: &ReaperConfig) -> Re
                 })
                 .collect::<Result<Vec<_>>>()?;
             json_report.passages = Some(passages);
-            serde_json::to_writer(std::io::stdout().lock(), &json_report)?;
+            serde_json::to_writer(out, &json_report)?;
         }
         EvalOutputFormat::Json => {
             let json = serde_json::to_string_pretty(&json_report)
                 .context("failed to serialize evaluation report")?;
-            println!("{json}");
+            writeln!(out, "{json}")?;
         }
     }
 
@@ -343,20 +346,21 @@ struct JsonReport<'a> {
     passages: Option<Vec<Vec<Option<PredictedRange>>>>,
 }
 
-fn print_pretty_evaluation(evaluation: &repo_reaper_evaluation::metrics::EvaluationReport) {
-    println!("{}", evaluation.file_retrieval.aggregate);
-    println!("\ngroundedness:");
-    println!("{}", evaluation.evidence.groundedness);
-    println!("\ntoken efficiency:");
-    println!("{}", evaluation.evidence.token_efficiency);
+fn print_pretty_evaluation(out: &mut impl Write, evaluation: &EvaluationReport) -> io::Result<()> {
+    writeln!(out, "{}", evaluation.file_retrieval.aggregate)?;
+    writeln!(out, "\ngroundedness:")?;
+    writeln!(out, "{}", evaluation.evidence.groundedness)?;
+    writeln!(out, "\ntoken efficiency:")?;
+    writeln!(out, "{}", evaluation.evidence.token_efficiency)?;
 
     if evaluation.file_retrieval.slices.is_empty() {
-        return;
+        return Ok(());
     }
 
-    println!("\nquery-shape slices:");
+    writeln!(out, "\nquery-shape slices:")?;
     for slice in &evaluation.file_retrieval.slices {
-        println!(
+        writeln!(
+            out,
             "  {shape} ({family}, n={count}): MAP@{k}: {map:.4}, MRR@{k}: {mrr:.4}, NDCG@{k}: {ndcg:.4}",
             shape = slice.query_shape,
             family = slice.metric_family,
@@ -365,8 +369,9 @@ fn print_pretty_evaluation(evaluation: &repo_reaper_evaluation::metrics::Evaluat
             map = slice.metrics.mean_average_precision,
             mrr = slice.metrics.mean_reciprocal_rank,
             ndcg = slice.metrics.normalized_discounted_cumulative_gain,
-        );
+        )?;
     }
+    Ok(())
 }
 
 fn read_evaluation_baseline(path: &Path) -> Result<EvaluationReport> {
@@ -559,53 +564,66 @@ fn push_key_metric_regressions(
     }
 }
 
-fn print_evaluation_comparison(comparison: &EvaluationComparison) {
-    println!("file retrieval aggregate deltas:");
-    print_metric_delta("P", &comparison.file_retrieval.aggregate.precision_at_k);
-    print_metric_delta("R", &comparison.file_retrieval.aggregate.recall_at_k);
+fn print_evaluation_comparison(
+    out: &mut impl Write,
+    comparison: &EvaluationComparison,
+) -> io::Result<()> {
+    writeln!(out, "file retrieval aggregate deltas:")?;
+    print_metric_delta(
+        out,
+        "P",
+        &comparison.file_retrieval.aggregate.precision_at_k,
+    )?;
+    print_metric_delta(out, "R", &comparison.file_retrieval.aggregate.recall_at_k)?;
     if let Some(f1) = &comparison.file_retrieval.aggregate.f1_at_k {
-        print_metric_delta("F1", f1);
+        print_metric_delta(out, "F1", f1)?;
     }
     print_metric_delta(
+        out,
         "MAP",
         &comparison.file_retrieval.aggregate.mean_average_precision,
-    );
+    )?;
     print_metric_delta(
+        out,
         "MRR",
         &comparison.file_retrieval.aggregate.mean_reciprocal_rank,
-    );
+    )?;
     print_metric_delta(
+        out,
         "NDCG",
         &comparison
             .file_retrieval
             .aggregate
             .normalized_discounted_cumulative_gain,
-    );
+    )?;
 
     if comparison.file_retrieval.queries.is_empty() {
-        println!("per-query deltas: no comparable query baselines");
+        writeln!(out, "per-query deltas: no comparable query baselines")?;
     } else {
-        println!("per-query deltas:");
+        writeln!(out, "per-query deltas:")?;
         for query in &comparison.file_retrieval.queries {
-            println!("  {}", query.query);
-            print_metric_delta("  MAP", &query.metrics.mean_average_precision);
-            print_metric_delta("  MRR", &query.metrics.mean_reciprocal_rank);
+            writeln!(out, "  {}", query.query)?;
+            print_metric_delta(out, "  MAP", &query.metrics.mean_average_precision)?;
+            print_metric_delta(out, "  MRR", &query.metrics.mean_reciprocal_rank)?;
             print_metric_delta(
+                out,
                 "  NDCG",
                 &query.metrics.normalized_discounted_cumulative_gain,
-            );
+            )?;
         }
     }
 
-    println!(
+    writeln!(
+        out,
         "evidence metrics: {} (queries with evidence: {} -> {}, spans: {} -> {})",
         comparison.evidence.status,
         comparison.evidence.baseline_queries_with_evidence,
         comparison.evidence.current_queries_with_evidence,
         comparison.evidence.baseline_total_evidence_spans,
         comparison.evidence.current_total_evidence_spans
-    );
-    println!(
+    )?;
+    writeln!(
+        out,
         "token efficiency: returned bytes {} -> {}, estimated tokens {} -> {}, evidence density {:.4} -> {:.4}",
         comparison.evidence.token_efficiency.baseline_returned_bytes,
         comparison.evidence.token_efficiency.current_returned_bytes,
@@ -625,16 +643,17 @@ fn print_evaluation_comparison(comparison: &EvaluationComparison) {
             .evidence
             .token_efficiency
             .current_evidence_density
-    );
+    )
 }
 
-fn print_metric_delta(name: &str, delta: &MetricDelta) {
-    println!(
+fn print_metric_delta(out: &mut impl Write, name: &str, delta: &MetricDelta) -> io::Result<()> {
+    writeln!(
+        out,
         "  {name}: {baseline:.4} -> {current:.4} ({delta:+.4})",
         baseline = delta.baseline,
         current = delta.current,
         delta = delta.delta
-    );
+    )
 }
 
 fn prepare_git_eval_workdir(path: &Path, fresh: bool) -> Result<()> {

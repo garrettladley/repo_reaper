@@ -302,8 +302,9 @@ fn init_tracing(requested: bool) -> Result<()> {
 /// A single search returns 0 for hits, 1 for no results and 2 for errors, which it prints to stderr.
 /// `--batch`, `--stats`, `--evaluate` and interactive sessions return 0 when they finish, even if
 /// nothing matched. A search root that is missing or cannot be read is an error in all of them, not an
-/// empty result. `--batch` reports it at the first request. Searches also return 0 if stdout is closed
-/// early, as in `rr regex fn | head -1`.
+/// empty result. `--batch` reports it at the first request. Every mode also returns 0 if stdout is
+/// closed before it finishes printing, as in `rr regex fn | head -1`. Regressions found by
+/// `--eval-compare` are still errors.
 ///
 /// Invalid arguments, `--help` and `--version` end the process here instead of returning. The codes
 /// are 2 for invalid arguments and 0 for the other two.
@@ -360,9 +361,9 @@ pub fn main() -> ExitCode {
 
 /// Runs the command like [`main`], but returns errors instead of printing them.
 ///
-/// The code is the one [`main`] would return, 0 or 1. Errors include a search whose stdout is closed
-/// early, which [`main`] treats as success. Returning an error from a binary's own `main` makes it exit
-/// with 1, the code for no results.
+/// The code is the one [`main`] would return, 0 or 1. Errors include stdout being closed early,
+/// which [`main`] treats as success. Returning an error from a binary's own `main` makes it exit with
+/// 1, the code for no results.
 ///
 /// Invalid arguments, `--help` and `--version` still end the process, as in [`main`].
 ///
@@ -438,7 +439,7 @@ pub fn run_cli() -> Result<ExitCode> {
         }
         CliMode::Stats => {
             root::check(args.root())?;
-            print_directory_stats(args.root(), &config(), args.respect_gitignore);
+            print_directory_stats(args.root(), &config(), args.respect_gitignore)?;
             true
         }
         CliMode::Batch => {
@@ -489,35 +490,42 @@ fn live_search_options(args: &Args) -> live_search::LiveSearchOptions {
     }
 }
 
-fn print_directory_stats(directory: &Path, config: &ReaperConfig, respect_gitignore: bool) {
-    println!("Indexing files in {}", directory.display());
+fn print_directory_stats(
+    directory: &Path,
+    config: &ReaperConfig,
+    respect_gitignore: bool,
+) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    writeln!(out, "Indexing files in {}", directory.display())?;
     let corpus = repo_reaper_corpus::FileSystemIndexCorpus::new(directory, None::<&Path>)
         .with_respect_gitignore(respect_gitignore);
     let index =
         InvertedIndex::from_corpus(&corpus, |content: &str| n_gram_transform(content, config))
             .index;
-    println!("Successfully indexed {} files", index.num_docs());
-    print_corpus_stats(&index.corpus_stats(10));
+    writeln!(out, "Successfully indexed {} files", index.num_docs())?;
+    print_corpus_stats(&mut out, &index.corpus_stats(10))
 }
 
-fn print_corpus_stats(stats: &CorpusStats) {
-    println!("documents: {}", stats.document_count);
-    println!("total tokens: {}", stats.total_token_count);
-    println!("vocabulary size: {}", stats.vocabulary_size);
-    println!("singleton terms: {}", stats.singleton_term_count);
-    println!("high-frequency terms:");
+fn print_corpus_stats(out: &mut impl Write, stats: &CorpusStats) -> io::Result<()> {
+    writeln!(out, "documents: {}", stats.document_count)?;
+    writeln!(out, "total tokens: {}", stats.total_token_count)?;
+    writeln!(out, "vocabulary size: {}", stats.vocabulary_size)?;
+    writeln!(out, "singleton terms: {}", stats.singleton_term_count)?;
+    writeln!(out, "high-frequency terms:")?;
 
     if stats.high_frequency_terms.is_empty() {
-        println!("  none");
-        return;
+        writeln!(out, "  none")?;
+        return Ok(());
     }
 
     for summary in &stats.high_frequency_terms {
-        println!(
+        writeln!(
+            out,
             "  {}: collection_frequency={}, document_frequency={}",
             summary.term, summary.collection_frequency, summary.document_frequency
-        );
+        )?;
     }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     env,
     fs::OpenOptions,
-    io::{IsTerminal, Write},
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -153,7 +153,7 @@ fn run_repl(
             .read_line(&mut query)
             .context("failed to read from stdin")?;
         if bytes_read == 0 {
-            ui.notice("bye");
+            ui.notice("bye")?;
             break;
         }
 
@@ -162,7 +162,7 @@ fn run_repl(
             break;
         }
         if trimmed_query.is_empty() {
-            println!();
+            writeln!(io::stdout())?;
             continue;
         }
 
@@ -184,12 +184,12 @@ fn run_repl(
 
         match ranking {
             Some(ranking) => {
-                print_results(&ranking, &ui);
-                println!();
+                print_results(&ranking, &ui)?;
+                writeln!(io::stdout())?;
             }
             None => {
-                ui.notice("no results found");
-                println!();
+                ui.notice("no results found")?;
+                writeln!(io::stdout())?;
             }
         }
     }
@@ -233,10 +233,12 @@ fn search_ranked(
     }
 }
 
-fn print_results(ranking: &Scored, ui: &TerminalUi) {
+fn print_results(ranking: &Scored, ui: &TerminalUi) -> io::Result<()> {
+    let mut out = io::stdout().lock();
     for score in &ranking.0 {
-        println!("{}", ui.format_score(score));
+        writeln!(out, "{}", ui.format_score(score))?;
     }
+    Ok(())
 }
 
 struct TerminalUi {
@@ -266,12 +268,13 @@ impl TerminalUi {
         );
     }
 
-    fn notice(&self, message: &str) {
-        println!(
+    fn notice(&self, message: &str) -> io::Result<()> {
+        writeln!(
+            io::stdout(),
             "{} {}",
             self.style_stdout(&format!("{:<6}", "notice"), Style::YellowBold),
             message
-        );
+        )
     }
 
     fn detail(&self, message: &str) {
@@ -279,8 +282,9 @@ impl TerminalUi {
     }
 
     fn prompt(&self) -> Result<()> {
-        print!("{} ", self.style_stdout("query>", Style::CyanBold));
-        std::io::stdout().flush().context("failed to flush prompt")
+        let mut out = io::stdout().lock();
+        write!(out, "{} ", self.style_stdout("query>", Style::CyanBold))?;
+        out.flush().context("failed to flush prompt")
     }
 
     fn format_score(&self, score: &Score) -> String {
