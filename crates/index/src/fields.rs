@@ -333,6 +333,31 @@ mod tests {
     }
 
     #[test]
+    fn raw_identifiers_are_symbols_under_their_bare_name() {
+        let source = "fn r#type() {}";
+        for mode in [
+            IndexMode::Lexical,
+            #[cfg(feature = "tree-sitter")]
+            IndexMode::Ranked,
+        ] {
+            let (fields, _) = Fields::analyze(
+                Path::new("a.rs"),
+                source,
+                source.len() as u64,
+                FileType::Rust,
+                mode,
+                None,
+            );
+            assert!(
+                fields.terms.iter().any(|(term, row)| {
+                    term == "type" && row.field_positions(DocumentField::Symbol).is_some()
+                }),
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
     fn unparsed_rust_quotes_open_only_char_literals() {
         let strings = |source: &str| extract_string_literals(source, FileType::Rust);
         for code in [

@@ -54,8 +54,9 @@ impl<'a> Hints<'a> {
     /// literal. Lifetimes and loop labels are skipped. A double-quoted string may span
     /// lines, a raw string has no escapes and ends at its own hashes, and either one runs
     /// to the end of the file if unclosed. `#` and `--` do not open comments. Block comments
-    /// nest, and the text of an outer one keeps the markers of those inside it. Every
-    /// other type scans like [`Hints::default`].
+    /// nest, and the text of an outer one keeps the markers of those inside it. A raw
+    /// identifier such as `r#type` is declared as `type`. Every other type scans like
+    /// [`Hints::default`].
     ///
     /// ```
     /// use repo_reaper_code_intelligence::Hints;
@@ -82,6 +83,9 @@ impl<'a> Hints<'a> {
     ///     hints.fragments(DocumentField::Comment),
     ///     [" parts", " a /* b */ c ", " negate"],
     /// );
+    ///
+    /// hints.push_line("fn r#type() {}");
+    /// assert_eq!(hints.fragments(DocumentField::Symbol), ["split", "type"]);
     /// ```
     pub fn for_file_type(file_type: FileType) -> Self {
         Self {
@@ -201,6 +205,9 @@ impl<'a> Hints<'a> {
                     }
                     if tail.starts_with(['(', '{', '[']) {
                         return;
+                    }
+                    if self.rust {
+                        tail = tail.strip_prefix("r#").unwrap_or(tail);
                     }
                     if let Some(name) = repo_reaper_tokenizer::lexemes(tail).next() {
                         self.symbols.push(name);
@@ -642,6 +649,40 @@ mod tests {
         let hints = scan_as(FileType::UnknownText, "-- a\nx = 1 -- \"b\"\ny--z");
         assert_eq!(hints.fragments(Comment), [" a", " \"b\""]);
         assert!(hints.fragments(StringLiteral).is_empty());
+    }
+
+    #[test]
+    fn rust_raw_identifiers_declare_their_bare_name() {
+        for keyword in [
+            "fn",
+            "pub(crate) async fn",
+            "struct",
+            "enum",
+            "union",
+            "trait",
+            "type",
+            "impl",
+            "macro_rules!",
+        ] {
+            for (name, symbol) in [
+                ("r#type", "type"),
+                ("r#é_1", "é_1"),
+                ("r", "r"),
+                ("r2", "r2"),
+                ("bar", "bar"),
+            ] {
+                let text = format!("{keyword} {name} () {{}} // note");
+                let hints = scan_as(FileType::Rust, &text);
+                assert_eq!(hints.fragments(Symbol), [symbol], "{text}");
+                assert_eq!(hints.fragments(Comment), [" note"], "{text}");
+            }
+        }
+        // Elsewhere, the hash still ends the name and opens a comment.
+        for file_type in [FileType::Python, FileType::UnknownText] {
+            let hints = scan_as(file_type, "class r#type");
+            assert_eq!(hints.fragments(Symbol), ["r"]);
+            assert_eq!(hints.fragments(Comment), ["type"]);
+        }
     }
 
     #[test]
