@@ -1,0 +1,25 @@
+[package]
+name = "repo-reaper-highlight"
+description = "Classify source bytes for syntax coloring with tree-sitter highlights queries"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+tracing = ["dep:tracing"]
+
+[dependencies]
+repo-reaper-types.workspace = true
+
+thiserror.workspace = true
+tracing = { workspace = true, optional = true }
+tree-sitter.workspace = true
+tree-sitter-go.workspace = true
+tree-sitter-highlight.workspace = true
+tree-sitter-javascript.workspace = true
+tree-sitter-python.workspace = true
+tree-sitter-rust.workspace = true
+tree-sitter-typescript.workspace = true
+
+[lints]
+workspace = true

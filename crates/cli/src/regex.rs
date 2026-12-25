@@ -118,7 +118,7 @@ fn print_regex_match(
     match_: RegexMatchRef<'_>,
     text: Text,
 ) -> io::Result<()> {
-    use crate::ranked::{LOCATION_COLOR, MATCH_COLOR, PATH_COLOR, RESET};
+    use crate::color::{LOCATION_COLOR, MATCH_COLOR, PATH_COLOR, RESET};
     let (path_on, line_on, match_on, off) = if text.color {
         (PATH_COLOR, LOCATION_COLOR, MATCH_COLOR, RESET)
     } else {

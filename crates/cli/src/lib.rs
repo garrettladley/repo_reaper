@@ -68,6 +68,7 @@ use repo_reaper_tokenizer::{Config as ReaperConfig, n_gram_transform};
 use rust_stemmers::{Algorithm, Stemmer};
 
 mod batch;
+mod color;
 mod eval;
 mod grep;
 mod live_search;
@@ -158,7 +159,8 @@ Examples:
 Text output:
   Ranked hits print PATH:FIRST-LAST, then the excerpt and a blank line; with -l, PATH and
   its score. Regex matches print PATH:LINE:TEXT as grep -n -o does, one line for each
-  line a match covers.
+  line a match covers. On a terminal, excerpts in Rust, Python, JavaScript, TypeScript
+  and Go are syntax highlighted in the --theme palette.
 
 JSON output:
   Ranked hits are an array of {path, score, start, end, start_byte, end_byte, content,
@@ -266,6 +268,10 @@ struct Args {
     #[arg(long, value_name = "WHEN", value_enum, default_value_t = ColorChoice::Auto, help_heading = OUTPUT)]
     color: ColorChoice,
 
+    /// Palette for colored excerpts, from --list-themes
+    #[arg(long, env = "RR_THEME", value_name = "NAME", default_value = "ansi", value_parser = color::theme::parse, help_heading = OUTPUT)]
+    theme: &'static color::theme::Theme,
+
     /// Print search strings worth passing to `rg -F`, picked from QUERY
     ///
     /// Reads no files, so it works before you know where to look. The best string comes
@@ -283,6 +289,10 @@ struct Args {
     /// Print document, token and vocabulary counts and the N most frequent terms
     #[arg(long, help_heading = MODES)]
     stats: bool,
+
+    /// Print the --theme names, each with a sample hit when output is colored
+    #[arg(long, conflicts_with_all = ["query", "regexp", "batch", "evaluate", "eval_data", "stats", "stdin", "paths0", "rg_json", "query_log"], hide_short_help = true, help_heading = MODES)]
+    list_themes: bool,
 
     /// Write shell completions or a man page to stdout
     #[arg(long, value_name = "KIND", value_enum, exclusive = true, hide_short_help = true, help_heading = MODES)]
@@ -458,6 +468,7 @@ enum CliMode<'a> {
     Evaluate { data: &'a Path },
     Stats,
     Batch,
+    ListThemes,
     Suggest { issue: &'a str },
     RankedOneShot { query: &'a str },
     Live,
@@ -487,6 +498,10 @@ impl Args {
                 },
                 None => CliMode::RegexBatch,
             };
+        }
+
+        if self.list_themes {
+            return CliMode::ListThemes;
         }
 
         if let Some(data) = self.eval_data.as_deref() {
@@ -701,6 +716,12 @@ pub fn run_cli() -> Result<ExitCode> {
         }
         CliMode::Batch => {
             ranked::batch(&args, &config())?;
+            true
+        }
+        CliMode::ListThemes => {
+            let stdout = io::stdout();
+            let terminal = color::Terminal::new(args.color, args.theme, stdout.is_terminal());
+            color::list_themes(&mut BufWriter::new(stdout.lock()), terminal)?;
             true
         }
         CliMode::Suggest { issue } => {

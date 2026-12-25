@@ -1092,6 +1092,7 @@ dependencies = [
  "repo-reaper-corpus",
  "repo-reaper-engine",
  "repo-reaper-evaluation",
+ "repo-reaper-highlight",
  "repo-reaper-index",
  "repo-reaper-passages",
  "repo-reaper-query",
@@ -1253,6 +1254,22 @@ dependencies = [
  "quickcheck",
  "tempfile",
  "tracing",
+]
+
+[[package]]
+name = "repo-reaper-highlight"
+version = "0.1.0"
+dependencies = [
+ "repo-reaper-types",
+ "thiserror",
+ "tracing",
+ "tree-sitter",
+ "tree-sitter-go",
+ "tree-sitter-highlight",
+ "tree-sitter-javascript",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
 ]
 
 [[package]]
@@ -1857,6 +1874,18 @@ checksum = "c8560a4d2f835cc0d4d2c2e03cbd0dde2f6114b43bc491164238d333e28b16ea"
 dependencies = [
  "cc",
  "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-highlight"
+version = "0.25.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "adc5f880ad8d8f94e88cb81c3557024cf1a8b75e3b504c50481ed4f5a6006ff3"
+dependencies = [
+ "regex",
+ "streaming-iterator",
+ "thiserror",
+ "tree-sitter",
 ]
 
 [[package]]

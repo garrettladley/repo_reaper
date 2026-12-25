@@ -28,7 +28,12 @@ exits with 0 for hits, 1 for no results and 2 for errors.
 
 Files that Git ignores are skipped. Pass `--no-gitignore` to include them.
 Text output is colored on a terminal; set `NO_COLOR` or pass `--color never`
-to turn it off.
+to turn it off. Excerpts in Rust, Python, JavaScript, TypeScript and Go are
+syntax highlighted. Pick a palette with `--theme` or `RR_THEME`; the default,
+`ansi`, uses the terminal's own colors, and `rr --list-themes --color always`
+previews the rest. Highlighting and the extra palettes are the default
+`highlight` and `themes` features; build with
+`--no-default-features --features tree-sitter` to leave them out.
 
 For shell completions, load them when the shell starts, for example
 `echo 'source <(COMPLETE=zsh rr)' >> ~/.zshrc` or
