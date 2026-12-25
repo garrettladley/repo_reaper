@@ -53,7 +53,7 @@ scale scales="micro,small" *ARGS:
 
 # generate a source tree and evaluation JSON
 corpus dir scale="medium" seed=seed:
-    cargo run --release -p repo-reaper-workload -- "$1" "$2" "$3"
+    cargo run --locked --release -p repo-reaper-workload -- "$1" "$2" "$3"
 
 # sample a local source manifest and label new query and file pairs
 mix dir scale sources seed=seed:
