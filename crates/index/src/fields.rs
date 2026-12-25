@@ -227,11 +227,12 @@ mod tests {
     #[test]
     fn raw_identifiers_are_symbols_under_their_bare_name() {
         let source = "fn r#type() {}";
-        for mode in [
+        let modes: &[IndexMode] = &[
             IndexMode::Lexical,
             #[cfg(feature = "tree-sitter")]
             IndexMode::Ranked,
-        ] {
+        ];
+        for &mode in modes {
             let (fields, _) = Fields::analyze(
                 Path::new("a.rs"),
                 source,
