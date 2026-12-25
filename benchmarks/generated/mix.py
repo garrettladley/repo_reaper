@@ -1,6 +1,6 @@
 """Select one isolated revision per project from a single repository split.
 
-Pass direct run files stored beside their prepared trees. Give the output to `just mix`.
+Pass direct run files stored beside their prepared trees. Give the output to `just bench mix`.
 """
 import argparse
 from collections.abc import Iterable, Iterator

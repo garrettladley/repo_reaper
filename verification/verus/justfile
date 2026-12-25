@@ -1,0 +1,14 @@
+[private]
+default:
+    @just --list
+
+# run the proofs, then check that they reject known bugs
+check: proofs mutants
+
+# check the proofs
+proofs:
+    ./run.sh
+
+# check that the proofs reject known bugs
+mutants:
+    ./mutants.sh

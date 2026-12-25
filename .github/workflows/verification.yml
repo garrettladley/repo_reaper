@@ -9,11 +9,8 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
-defaults:
-  run:
-    shell: bash
-
 jobs:
+  # One job per dependency of the `verify` recipe and per target in fuzz/Cargo.toml.
   plan:
     name: Plan
     runs-on: ubuntu-latest
@@ -25,11 +22,11 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-fuzz,just
-      # Proofs come from `just verify-all` and fuzz targets from fuzz/Cargo.toml.
       - id: plan
+        shell: bash
         run: |
-          proofs="$(just checks verify-all | jq -Rnc '[inputs]')"
-          targets="$(just fuzz-targets | jq -Rnc '[inputs]')"
+          proofs="$(just matrix verify)"
+          targets="$(just fuzz targets | jq -Rnc '[inputs]')"
           echo "proofs=$proofs" | tee -a "$GITHUB_OUTPUT"
           echo "targets=$targets" | tee -a "$GITHUB_OUTPUT"
 
@@ -68,7 +65,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-fuzz,just
-      - run: just fuzz ${{ matrix.target }} 120
+      - run: just fuzz run ${{ matrix.target }} 120
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

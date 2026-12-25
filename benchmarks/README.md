@@ -1,10 +1,10 @@
 # Benchmarks
 
-Run from the workspace root. `just bench-check` installs the pinned tools in
+Run from the workspace root. `just bench check` installs the pinned tools in
 `.tools/benchmarks`, then runs the tests and type checks.
 
 ```sh
-just bench-check
+just bench check
 . .tools/benchmarks/bin/activate
 cargo build --locked --release -p repo-reaper-cli --bin rr
 ```
@@ -12,7 +12,7 @@ cargo build --locked --release -p repo-reaper-cli --bin rr
 Time a search on generated files:
 
 ```sh
-just corpus target/example medium
+just bench corpus target/example medium
 python3 -m benchmarks.timing.command target/release/rr -d target/example/tree 'order status job'
 ```
 

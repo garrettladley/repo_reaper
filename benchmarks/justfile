@@ -1,0 +1,60 @@
+set shell := ["bash", "-euo", "pipefail", "-c"]
+set positional-arguments
+set working-directory := '..'
+
+python := ".tools/benchmarks/bin/python -B"
+seed := "1592642302"
+
+[private]
+default:
+    @just --list bench
+
+# install the pinned tools in .tools/benchmarks
+setup:
+    test -x .tools/benchmarks/bin/python || python3 -m venv .tools/benchmarks
+    {{ python }} -m pip install --quiet --disable-pip-version-check --only-binary=:all: -r benchmarks/requirements.txt
+
+# test and type check the harness
+check: setup
+    {{ python }} -m unittest discover -s benchmarks -t .
+    {{ python }} -m mypy --config-file benchmarks/mypy.ini
+
+# replay seeded search and edit cases in a debug build
+replay: setup
+    mkdir -p target
+    cargo run --locked --quiet -p repo-reaper-core --example perf_fuzz -- --check-only --cases 32 --small 1024 --large 4096 --seed {{ seed }} > target/generated.jsonl 2> target/generated.log || { cat target/generated.log >&2; exit 1; }
+    {{ python }} -m benchmarks.generated.fuzz_report target/generated.jsonl --log target/generated.log
+
+# time seeded cases in a release build, or replay a saved pair, as JSONL
+perf-fuzz *ARGS:
+    cargo run --locked --quiet --release -p repo-reaper-core --example perf_fuzz -- "$@"
+
+# run the Criterion search benchmarks: just bench search search_comparison
+search *ARGS:
+    cargo bench -p repo-reaper-core --bench search_bench -- "$@"
+
+# run the Criterion search benchmarks under samply or cargo-flamegraph
+profile *ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p target/profiles
+    if command -v samply >/dev/null; then
+        samply record --save-only -o target/profiles/search_bench.json -- cargo bench -p repo-reaper-core --bench search_bench -- "$@"
+    elif command -v cargo-flamegraph >/dev/null; then
+        cargo flamegraph -o target/profiles/search_bench.svg --bench search_bench -p repo-reaper-core -- --bench "$@"
+    else
+        echo "error: run cargo install samply, or cargo install flamegraph" >&2
+        exit 1
+    fi
+
+# benchmark indexing, ranked lookup and regex at selected scales
+scale scales="micro,small" *ARGS:
+    RR_SCALE="$1" cargo bench -p repo-reaper-core --bench scale -- "${@:2}"
+
+# generate a source tree and evaluation JSON
+corpus dir scale="medium" seed=seed:
+    cargo run --release -p repo-reaper-workload -- "$1" "$2" "$3"
+
+# sample a local source manifest and label new query and file pairs
+mix dir scale sources seed=seed:
+    cargo run --locked --release -p repo-reaper-workload -- "$1" "$2" "$4" --sources "$3"

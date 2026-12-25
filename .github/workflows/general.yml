@@ -9,65 +9,58 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
-# The main branch ruleset requires these four job names. To add a check, add it
-# to `test-all` in the justfile.
 jobs:
-  fmt:
-    name: Format
+  # One job per dependency of the `ci` recipe. Add checks there, not here.
+  plan:
+    name: Plan
     runs-on: ubuntu-latest
+    outputs:
+      checks: ${{ steps.plan.outputs.checks }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - id: plan
+        shell: bash
+        run: |
+          checks="$(just matrix ci)"
+          echo "checks=$checks" | tee -a "$GITHUB_OUTPUT"
+
+  check:
+    name: just ${{ matrix.check }}
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ${{ fromJSON(needs.plan.outputs.checks) }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
         with:
           components: rustfmt
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: just
-      - run: just fmt-check
-
-  clippy:
-    name: Clippy
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+      # Last, so that stable is the default.
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: just
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ci
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: just lint
-
-  test:
-    name: Test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      # Checks may use either toolchain. Stable is last, so it is the default.
-      - uses: dtolnay/rust-toolchain@nightly
-      - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-python@v5
         with:
           python-version: "3.9"
       - uses: taiki-e/install-action@v2
         with:
-          tool: just
+          tool: just,cargo-deny
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci
-          save-if: false
-      - run: just test-all
+          key: ${{ matrix.check }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: just ${{ matrix.check }}
 
-  deny:
-    name: Deny
+  # The one status to require. It passes only if every check above did.
+  ci:
+    name: CI
+    needs: [plan, check]
+    if: always()
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: just,cargo-deny
-      - run: just deny
+      - run: test "${{ needs.plan.result }} ${{ needs.check.result }}" = "success success"
