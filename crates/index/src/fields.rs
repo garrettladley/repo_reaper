@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use repo_reaper_code_intelligence::Hints;
+use repo_reaper_code_intelligence::{Hints, opens_char_literal};
 use repo_reaper_documents::StaticQualitySignals;
 use repo_reaper_postings::TermDocument;
 use repo_reaper_reader::IndexMode;
@@ -187,7 +187,7 @@ fn extract_features(path: &Path, content: &str, file_type: FileType) -> Vec<Docu
             span: None,
         })
         .chain(
-            extract_string_literals(content)
+            extract_string_literals(content, file_type)
                 .into_iter()
                 .map(|text| DocumentFeature {
                     field: DocumentField::StringLiteral,
@@ -260,13 +260,13 @@ fn extract_comments(content: &str) -> Vec<String> {
     comments
 }
 
-fn extract_string_literals(content: &str) -> Vec<String> {
+fn extract_string_literals(content: &str, file_type: FileType) -> Vec<String> {
     let mut literals = Vec::new();
     let mut literal = String::new();
     let mut quote = None;
     let mut escaped = false;
 
-    for character in content.chars() {
+    for (start, character) in content.char_indices() {
         if let Some(active_quote) = quote {
             if escaped {
                 literal.push(character);
@@ -286,6 +286,13 @@ fn extract_string_literals(content: &str) -> Vec<String> {
             }
 
             literal.push(character);
+            continue;
+        }
+
+        if character == '\''
+            && file_type == FileType::Rust
+            && !opens_char_literal(&content[start + 1..])
+        {
             continue;
         }
 
@@ -323,6 +330,56 @@ mod tests {
         assert_eq!(comments("a.rs"), 1);
         // Without a known language, the quote may open a string.
         assert_eq!(comments("a.unseen"), 0);
+    }
+
+    #[test]
+    fn unparsed_rust_quotes_open_only_char_literals() {
+        let strings = |source: &str| extract_string_literals(source, FileType::Rust);
+        for code in [
+            "fn f<'a, 'b: 'a>(x: &'static str, y: Ref<'_, T>) {}",
+            "impl<'é> Trait for &'é str {}",
+            "'outer: loop { break 'outer; }",
+            "fn f(x: &'a str) {} // don't",
+        ] {
+            let source = format!("{code}\nlet s = \"it's\\nafter\";");
+            assert_eq!(strings(&source), ["it'snafter"], "{code}");
+        }
+        assert_eq!(
+            strings(r#"f::<'a>('b', b'"', '\'', '\\', '\u{e9}', '😀')"#),
+            ["b", "\"", "'", "\\", "u{e9}", "😀"]
+        );
+        assert_eq!(strings("f(\"two\nlines\")"), ["two\nlines"]);
+    }
+
+    #[test]
+    fn other_unparsed_languages_keep_single_quoted_strings() {
+        for file_type in [FileType::Toml, FileType::Shell, FileType::UnknownText] {
+            assert_eq!(
+                extract_string_literals("a = 'one' + 'b' + `two` + \"three\"", file_type),
+                ["one", "b", "two", "three"]
+            );
+        }
+    }
+
+    #[cfg(not(feature = "tree-sitter"))]
+    #[test]
+    fn rust_without_a_parser_indexes_strings_and_not_lifetimes() {
+        let source = "fn f(x: &'a str) { g(\"real\") }\nfn h(y: &'b str) {}";
+        let (fields, _) = Fields::analyze(
+            Path::new("a.rs"),
+            source,
+            source.len() as u64,
+            FileType::Rust,
+            IndexMode::Ranked,
+            None,
+        );
+        let strings: Vec<_> = fields
+            .features
+            .iter()
+            .filter(|feature| feature.field == DocumentField::StringLiteral)
+            .map(|feature| feature.text.as_str())
+            .collect();
+        assert_eq!(strings, ["real"]);
     }
 
     #[test]
