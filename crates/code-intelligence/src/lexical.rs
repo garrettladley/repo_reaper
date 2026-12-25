@@ -7,11 +7,11 @@ use repo_reaper_types::{DocumentField, FileType};
 /// Declared names, import lines, comments and strings borrowed from source text.
 ///
 /// One set of rules covers almost every language, so results are approximate.
-/// Only [`Hints::for_file_type`] adapts them, for strings and `#` in Rust. A name
-/// counts as declared when it follows a keyword such as `fn`, `def` or `class`
-/// at the start of a line, after any modifiers such as `pub` or `async`.
-/// Comments open with `//`, `#`, `--` or `/*`. Strings use single, double, triple
-/// or backtick quotes; only triple and backtick strings may span lines.
+/// Only [`Hints::for_file_type`] adapts them, for strings, `#` and nested block
+/// comments in Rust. A name counts as declared when it follows a keyword such as
+/// `fn`, `def` or `class` at the start of a line, after any modifiers such as `pub`
+/// or `async`. Comments open with `//`, `#`, `--` or `/*`. Strings use single,
+/// double, triple or backtick quotes; only triple and backtick strings may span lines.
 ///
 /// ```
 /// use repo_reaper_code_intelligence::Hints;
@@ -40,7 +40,8 @@ pub struct Hints<'a> {
 
 #[derive(Clone, Copy)]
 enum Continued {
-    Comment,
+    /// A block comment and how many closers it still needs.
+    Comment(usize),
     String(u8, usize),
     /// A Rust raw string, closed by a quote and this many hashes.
     RawString(usize),
@@ -52,8 +53,9 @@ impl<'a> Hints<'a> {
     /// In Rust, a single quote opens a string only if it starts a char or byte
     /// literal. Lifetimes and loop labels are skipped. A double-quoted string may span
     /// lines, a raw string has no escapes and ends at its own hashes, and either one runs
-    /// to the end of the file if unclosed. `#` does not open a comment. Every other type
-    /// scans like [`Hints::default`].
+    /// to the end of the file if unclosed. `#` does not open a comment. Block comments
+    /// nest, and the text of an outer one keeps the markers of those inside it. Every
+    /// other type scans like [`Hints::default`].
     ///
     /// ```
     /// use repo_reaper_code_intelligence::Hints;
@@ -73,6 +75,10 @@ impl<'a> Hints<'a> {
     ///     ["/", "say \"hi\"", "fn or() // leave"],
     /// );
     /// assert_eq!(hints.fragments(DocumentField::Symbol), ["split"]);
+    ///
+    /// hints.push_line("/* a /* b */ c */ let s = \"d\";");
+    ///
+    /// assert_eq!(hints.fragments(DocumentField::Comment), [" parts", " a /* b */ c "]);
     /// ```
     pub fn for_file_type(file_type: FileType) -> Self {
         Self {
@@ -83,9 +89,9 @@ impl<'a> Hints<'a> {
 
     /// Scans all of `text` in one pass, trimming leading ASCII whitespace per line.
     ///
-    /// The language is unknown here, so a Rust lifetime can pass for an open quote and
-    /// a raw string for a comment. Use [`Hints::for_file_type`] when the file type is
-    /// known.
+    /// The language is unknown here, so a Rust lifetime can pass for an open quote, a
+    /// raw string for a comment and the end of a nested comment for code. Use
+    /// [`Hints::for_file_type`] when the file type is known.
     ///
     /// Malformed input is accepted. An unclosed comment, triple-quoted string or
     /// backtick string runs to the end of the text. Any other unclosed quote
@@ -208,13 +214,17 @@ impl<'a> Hints<'a> {
         let bytes = line.as_bytes();
         while cursor < bytes.len() {
             match *continued {
-                Some(Continued::Comment) => {
-                    let Some(end) = line[cursor..].find("*/") else {
-                        self.comments.push(&line[cursor..]);
-                        return;
+                Some(Continued::Comment(depth)) => {
+                    let end = match closing_comment(bytes, cursor, depth, self.rust) {
+                        Ok(end) => end,
+                        Err(depth) => {
+                            self.comments.push(&line[cursor..]);
+                            *continued = Some(Continued::Comment(depth));
+                            return;
+                        }
                     };
-                    self.comments.push(&line[cursor..cursor + end]);
-                    cursor += end + 2;
+                    self.comments.push(&line[cursor..end]);
+                    cursor = end + 2;
                     *continued = None;
                 }
                 Some(Continued::String(quote, width)) => {
@@ -241,7 +251,7 @@ impl<'a> Hints<'a> {
                     match (b, next) {
                         (b'/', Some(b'*')) => {
                             cursor += 2;
-                            *continued = Some(Continued::Comment);
+                            *continued = Some(Continued::Comment(1));
                         }
                         (b'-', Some(b'-'))
                             if cursor > 0 && !bytes[cursor - 1].is_ascii_whitespace() =>
@@ -304,6 +314,31 @@ impl<'a> Hints<'a> {
             }
         }
     }
+}
+
+/// The start of the `*/` in `line` from `start` that closes the last of `depth`
+/// open comments, or how many are still open at the end of the line. `/*` opens
+/// another comment only if they nest.
+fn closing_comment(
+    line: &[u8],
+    start: usize,
+    mut depth: usize,
+    nests: bool,
+) -> Result<usize, usize> {
+    let mut cursor = start;
+    while let Some(pair) = line.get(cursor..cursor + 2) {
+        match pair {
+            b"*/" if depth == 1 => return Ok(cursor),
+            b"*/" => depth -= 1,
+            b"/*" if nests => depth += 1,
+            _ => {
+                cursor += 1;
+                continue;
+            }
+        }
+        cursor += 2;
+    }
+    Err(depth)
 }
 
 /// Whether the text after a single quote in Rust continues a char or byte
@@ -495,6 +530,79 @@ mod tests {
             );
             assert!(hints.fragments(Symbol).is_empty());
             assert!(hints.fragments(Comment).is_empty());
+        }
+    }
+
+    #[test]
+    fn rust_block_comments_nest() {
+        for (comment, body) in [
+            ("/* a /* b */ c */", " a /* b */ c "),
+            ("/* a /* b /* c */ */ \" */", " a /* b /* c */ */ \" "),
+            ("/*/**//**/*/", "/**//**/"),
+            ("/*! src/**/foo.rs \" */", "! src/**/foo.rs \" "),
+            ("/** /* // */ ' */", "* /* // */ ' "),
+            ("/**/", ""),
+            ("/***/", "*"),
+            ("/****/", "**"),
+            ("/*/ */", "/ "),
+            ("/*/*/ */ */", "/*/ */ "),
+            ("/* é/*é*/é */", " é/*é*/é "),
+        ] {
+            let text = format!("{comment} f(\"b\"); // note\nfn next() {{}}");
+            let hints = scan_as(FileType::Rust, &text);
+            assert_eq!(hints.fragments(Comment), [body, " note"], "{text}");
+            assert_eq!(hints.fragments(StringLiteral), ["b"], "{text}");
+            assert_eq!(hints.fragments(Symbol), ["next"], "{text}");
+        }
+    }
+
+    #[test]
+    fn rust_block_comments_nest_across_lines() {
+        let hints = scan_as(
+            FileType::Rust,
+            "/*! first
+            src/**/foo.rs /* open
+
+            fn hidden() {} */ \"
+            */ fn_call(\"/* text\", r\"*/\", '/'); // /* note
+            fn visible() {}",
+        );
+        assert_eq!(
+            hints.fragments(Comment),
+            [
+                "! first",
+                "src/**/foo.rs /* open",
+                "fn hidden() {} */ \"",
+                "",
+                " /* note"
+            ]
+        );
+        assert_eq!(hints.fragments(StringLiteral), ["/* text", "*/", "/"]);
+        assert_eq!(hints.fragments(Symbol), ["visible"]);
+    }
+
+    #[test]
+    fn unterminated_rust_comments_run_to_the_end() {
+        for opener in ["/*", "/*/", "/* /* */", "/* /*/ */", "/* \" /*"] {
+            let text = format!("{opener}\nfn hidden() {{}} // \"text\"");
+            let hints = scan_as(FileType::Rust, &text);
+            let comments = hints.fragments(Comment);
+            assert_eq!(comments.last(), Some(&"fn hidden() {} // \"text\""));
+            assert!(hints.fragments(Symbol).is_empty(), "{opener}");
+            assert!(hints.fragments(StringLiteral).is_empty(), "{opener}");
+        }
+    }
+
+    #[test]
+    fn other_languages_end_comments_at_the_first_closer() {
+        for file_type in [FileType::JavaScript, FileType::Go, FileType::UnknownText] {
+            let hints = scan_as(file_type, "/* a /* b */ c('d') /*/ e\n/* */ // f");
+            assert_eq!(
+                hints.fragments(Comment),
+                [" a /* b ", "/ e", "/* ", " f"],
+                "{file_type:?}"
+            );
+            assert_eq!(hints.fragments(StringLiteral), ["d"], "{file_type:?}");
         }
     }
 
