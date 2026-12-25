@@ -1,4 +1,8 @@
-"""Summarize paired retrieval results. Resample whole repositories, never individual queries."""
+"""Summarize paired retrieval results. Resample whole repositories, never individual queries.
+
+Labels are the existing files changed by a fix. Useful unchanged files are unjudged,
+so scores measure localization, not whether an agent can fix the issue.
+"""
 import argparse
 from collections import defaultdict
 from collections.abc import Mapping

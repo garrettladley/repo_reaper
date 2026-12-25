@@ -1,4 +1,4 @@
-"""Isolate excerpt retrieval after indexing. Require exact JSON equality."""
+"""Isolate excerpt retrieval after indexing. Require exact JSON equality and --frozen-index."""
 import argparse
 from collections.abc import Iterator, Sequence
 import json
