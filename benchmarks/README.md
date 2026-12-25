@@ -26,5 +26,5 @@ done
 python3 -m benchmarks.issues.report target/gin.jsonl
 ```
 
-Tune on `dev` and keep `test` for a finished design. Other tools live in `timing`,
-`generated` and `public`. Run any of them with `--help`.
+Tune on `dev` and keep `test` for a finished design. The other benchmark commands
+also take `--help`. Results depend on the commit and machine, so do not commit them.

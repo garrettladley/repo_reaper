@@ -23,7 +23,7 @@ target/release/rr 'rank_with_explanations' crates -n 3 --json --explain
 target/release/rr regex 'fn (rank|score)' crates
 ```
 
-Ranked search returns the best excerpt from each of the top 10 files. Omit the
+Ranked search returns the best excerpt from each top file. Omit the
 query for an interactive session. Exit codes are 0 for hits, 1 for no results and
 2 for errors. See `rr --help` for rankers, output formats and line budgets.
 
@@ -67,19 +67,13 @@ target/release/rr --suggest 'Handle readPacket errors in parse_header'
 
 ## Development
 
-Run `just` to list the available recipes.
+Run `just` to list the recipes. `just ci` runs the checks that a pull request needs.
 
-| Command | Checks |
-| --- | --- |
-| `just ci` | Formatting, lints, tests, benchmark tools, seeded replay and dependencies |
-| `just verify` | Verus and Lean proofs of the planning, search and posting kernels |
-| `just verify-all` | The proofs, plus checks that they reject known bugs |
-| `just fuzz ranked_files 60` | One fuzz target for 60 seconds |
-| `just fuzz-all 60` | Every fuzz target for 60 seconds each |
+To list the crates and what each one does:
 
-GitHub Actions runs these same recipes. To add a check, add it to `test-all`,
-`verify` or `verify-mutants` in the [justfile](justfile). To add a fuzz target, add
-it to `fuzz/Cargo.toml`. Neither needs a workflow change.
+```sh
+cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | "\(.name): \(.description)"'
+```
 
 Regex search must find every match. Ranked search must return the same order as
 scoring and sorting every candidate. The tests, fuzzers and proofs check these
