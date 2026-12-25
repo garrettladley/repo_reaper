@@ -1,7 +1,7 @@
 import PostingsKernel.Retrieval
 
 /-! Canonical variable-byte words. The machine range checks and the short
-    header reader are verified on the executable Rust in the search kernel. -/
+    header reader are verified on the executable Rust in the position kernel. -/
 namespace Retrieval.Varint
 
 def encode (n : ℕ) : List ℕ :=

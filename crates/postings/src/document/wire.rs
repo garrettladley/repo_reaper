@@ -26,8 +26,8 @@ impl Serialize for Pairs<'_> {
 impl Serialize for TermDocument {
     fn serialize<S: Serializer>(&self, writer: S) -> Result<S::Ok, S::Error> {
         let length = self.length();
-        // Expand extended hits on the stack to the existing six on-disk
-        // words. The binary and JSON formats predate the in-memory shortcut.
+        // Expand extended hits on the stack to six packed words. The extended
+        // form exists only in memory, not in the binary or JSON format.
         let mut words = [0; 6];
         let fields = match self.fields() {
             FieldRows::Inline(word) if self.high() == 0 => FieldRows::Inline(*word),

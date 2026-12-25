@@ -43,7 +43,7 @@ theorem gather_sum (cap bound : ℕ) (hits copies : Key → ℕ) (table : List K
       omega
 
 /-- If the repetition probe declines to group, independent slots with
-    unit multiplicity also give exactly the old credit. -/
+    unit multiplicity give exactly the ungrouped credit. -/
 theorem independent (cap bound : ℕ) (fits : cap ≤ bound) (hits : Key → ℕ)
     (keys : List Key) :
     gather cap bound hits (fun _ => 1) keys 0 = TopK.collectHits cap (keys.map hits) 0 := by

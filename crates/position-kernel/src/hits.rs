@@ -227,7 +227,7 @@ pub fn prepend_extended(
 /// `last` and `position` are the low eight bits from [`pop_hit`]. `high` comes from
 /// [`prepend_extended`]; pass the returned remainder in when reading the next hit.
 ///
-/// Old inline rows have no upper bits. For them `high` is zero and the values are unchanged.
+/// Ordinary inline rows have no upper bits. For them `high` is zero and the values are unchanged.
 ///
 /// ```
 /// use repo_reaper_position_kernel::extend_hit;
