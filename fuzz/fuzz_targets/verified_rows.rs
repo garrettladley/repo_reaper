@@ -68,7 +68,7 @@ fuzz_target!(|input: &[u8]| {
     source.push_str("tail");
     bounds.push(source.len());
     let mut rows = Vec::new();
-    for spec in events.chunks_exact(3).take(64) {
+    for spec in events.as_chunks::<3>().0.iter().take(64) {
         let lo = spec[0] as usize % (bounds.len() - 1);
         let hi = (lo + 1 + spec[1] as usize % 16).min(bounds.len() - 1);
         let mut value = &source[bounds[lo]..bounds[hi]];

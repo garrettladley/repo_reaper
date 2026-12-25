@@ -1,12 +1,10 @@
+set default-list
 set shell := ["bash", "-euo", "pipefail", "-c"]
+set script-interpreter := ["bash", "-euo", "pipefail"]
 set positional-arguments
 set working-directory := '..'
 
 seed := "1592642302"
-
-[private]
-default:
-    @just --list bench
 
 # replay seeded search and edit cases in a debug build
 replay:
@@ -23,9 +21,8 @@ search *ARGS:
     cargo bench -p repo-reaper-core --bench search_bench -- "$@"
 
 # run the Criterion search benchmarks under samply or cargo-flamegraph
+[script]
 profile *ARGS:
-    #!/usr/bin/env bash
-    set -euo pipefail
     mkdir -p target/profiles
     if command -v samply >/dev/null; then
         samply record --save-only -o target/profiles/search_bench.json -- cargo bench -p repo-reaper-core --bench search_bench -- "$@"

@@ -71,7 +71,7 @@ jobs:
         with:
           workspaces: fuzz
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: just fuzz all 120
+      - run: just fuzz all
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
